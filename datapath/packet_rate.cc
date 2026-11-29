@@ -190,11 +190,11 @@ void PacketRate::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
       continue;
     }
     const PacketRateId rid(static_cast<PacketRateId::rep_type>(id));
-    const Entry *entry = entries_->Lookup(rid);
-    if (entry == nullptr) {
-      continue;
-    }
-    if (states_[id - 1].Check(entry->config, now_ns) ==
+    const auto verdict = states_[id - 1].Check(now_ns, [&] {
+      const Entry *entry = entries_->Lookup(rid);
+      return entry == nullptr ? nullptr : &entry->config;
+    });
+    if (verdict ==
         upf::datapath::PacketRateQuota::Verdict::kDrop) {
       ogates[i] = DROP_GATE;
     }

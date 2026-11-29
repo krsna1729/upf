@@ -58,8 +58,17 @@ class PacketRateQuota {
   // new profile (epoch) restarts the windows only; the seed restarts only
   // when the CP sends a new one (seed_epoch), so a profile change does not
   // grant a spent seed again.
-  Verdict Check(const PacketRateConfig &config, uint64_t now_ns) {
+  // Read the published profile while holding the quota lock. A worker that
+  // reads it before locking can otherwise reset a newer worker's counters.
+  template <typename Lookup>
+  Verdict Check(uint64_t now_ns, Lookup lookup) {
     Lock();
+    const PacketRateConfig *profile = lookup();
+    if (profile == nullptr) {
+      Unlock();
+      return Verdict::kPass;
+    }
+    const PacketRateConfig &config = *profile;
     if (instance_ != config.instance) {
       instance_ = config.instance;
       InitWindows(config, now_ns);
