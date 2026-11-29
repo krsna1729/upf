@@ -5,7 +5,7 @@ requirement, the evidence it cites and the last run's verdict are one record.
 Edit the JSON and re-run; never this file. Named tests and the narrative sit in
 the JSON, not here.
 
-**56 claims · 54 ok · 0 gap · 2 skip · 0 fail**
+**56 claims · 56 ok · 0 gap · 0 skip · 0 fail**
 
 `ok` proved by the evidence named · `gap` a documented missing capability ·
 `skip` needs an environment this run lacks · `FAIL` a regression.
@@ -13,12 +13,6 @@ the JSON, not here.
 Specs are pinned to 3GPP Release 16: every
 claim below names the specification, release version and clause it reads.
 The reference texts are in `docs/spec/`, with their official source URLs.
-
-## Not run here
-
-Claims that need an environment this run does not provide: `status-21` — the Session Deletion Response reports each URR's usage; `competition-12` — real-SMF interop (1).
-
-The code is not in question.
 
 ## Status claims
 
@@ -55,10 +49,10 @@ The code is not in question.
 
 - **status-11** · TS 29.244 V16.9.1 · no clause — a deleted session's id is not reused until the dataplane retires it · test · lane
 
-### Session Report · TS 29.244 V16.9.1 §7.5.8 · 4 claims (3 ok, 1 skip)
+### Session Report · TS 29.244 V16.9.1 §7.5.8 · 4 claims (4 ok)
 
 - **status-34** · TS 29.244 V16.9.1 §5.2.2.2.1 — a usage report's window is the one the tick decided, not the send time · test ×2
-- **status-21** · TS 29.244 V16.9.1 §5.2.2.3.1 — the Session Deletion Response reports each URR's usage · live test · **skip**
+- **status-21** · TS 29.244 V16.9.1 §5.2.2.3.1 — the Session Deletion Response reports each URR's usage · live test
 - **status-27** · TS 29.244 V16.9.1 §8.2.26 — NOCP decides the Downlink Data Report; BUFF alone buffers silently · test
 - **status-30** · TS 29.244 V16.9.1 §8.2.41 — the Usage Report Trigger is octets 5-7 of its IE · test
 
@@ -104,7 +98,7 @@ run lacks.
 | **9** IPv6: PFCP UE IP, inner PDR matching, and outer N9 transport (3) | **33** | 0 | 0 | 0 | 33 | 0 | 0 | test ×3 · lane ×2 · other |
 | **10** MAR / ATSSS-LL (2) | **50** | 50 | 0 | 0 | 50 | 0 | 0 | test ×2 · lane |
 | **11** ULCL / N9 route domains (2) | **100** | 0 | 0 | 0 | 0 | 0 | 50 | lane ×3 |
-| **12** real-SMF interop (1) · skip | **100** | 0 | 100 | 0 | 0 | 0 | 0 | lane |
+| **12** real-SMF interop (1) | **100** | 0 | 100 | 0 | 0 | 0 | 0 | lane |
 | **mean (12 blocks)** | **90** | **56** | **65** | **43** | **46** | **31** | **42** | |
 
 ### Field notes
@@ -142,7 +136,7 @@ Audited 2026-10-20 against each project's checkout; cells are lower bounds (sile
 
 **block 11** — Sub-features: Network Instance to route domain, and branching on N9. Ours: the instance selects the route domain and the egress (`ci/route-path.sh`, `ci/iface-path.sh`); one session's uplink PDRs split its traffic per packet between N6 and an N9 tunnel on one TEID (`ci/iface-path.sh` ulcl window; Mode 2 in `ci/veth-layouts.sh` on every layout), and the PSA side takes N9 arrivals to plain N6 egress (Mode 3, same process). The far end of each N9 tunnel is this UPF in the other role or a scripted peer, not a second UPF instance. OMEC has ULCL/N9 (50); nothing else claims it.
 
-**block 12** — free5GC v4.3.0 SMF drove upfd through establishment, modification and deletion unshimmed (docs/interop.md, run fixes-ccf667c; ci/interop/run.sh). open5gs 100: its UPF is the field's production interop.
+**block 12** — Stock free5GC v4.3.0 drove UPF 9d99391 with BESS ac1a17ca through establishment, modification, live traffic and deletion for two UEs, unshimmed (docs/interop.md; ci/interop/run.sh with DATAPLANE=1). open5gs 100: its UPF is the field's production interop.
 
 ## Finding numbers
 

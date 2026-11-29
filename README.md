@@ -185,15 +185,16 @@ as CI runs it, each test binary under its row.
 
 ## Status
 
-The last evidence run: **56 claims — 53 ok, 1 gap, 2 skip, 0 fail**.
+Evidence register: **56 claims passed, none skipped or failed**.
 
 - Packet Rate: the graph target enforces one packet-rate QER per PDR direction
   and reports its status on query or requested release (`status-36`).
 - MAR/ATSSS-LL implements active/standby; other Steering Modes and MPTCP
   remain open (`status-38`).
-- Skipped here: two claims whose lanes need environments this host lacks.
-- Real-SMF interop: stock free5GC v4.3.0, unshimmed, through session deletion
-  (`docs/interop.md`).
+- Live deletion usage: the SMF received a termination usage report for the
+  session's URR (`ci/session-report.sh`).
+- Real-SMF interop: stock free5GC v4.3.0, unshimmed, through establishment,
+  traffic and deletion for two UEs (`docs/interop.md`).
 - Competitive mean over twelve compliance blocks: **78**.
 
 `docs/claims.md` is the detail: one line per claim, its proof, and the field
