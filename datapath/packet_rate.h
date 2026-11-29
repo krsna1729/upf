@@ -35,6 +35,8 @@ inline constexpr uint32_t kMaxPacketRatePeriodSeconds = 604800;
 // control pays almost nothing. `get_status` answers the remaining counts and
 // their validity for the Query Packet Rate Status exchange (7.5.5.4) and the
 // release report (5.4.15.2 rule 3).
+// A worker looks up the profile while holding the quota lock, so a delayed
+// packet cannot replace counters already charged under a newer profile.
 //
 // Memory: the quotas' immutable configs are a SlotTable, and the mutable
 // window state is one fixed array, both admitted through

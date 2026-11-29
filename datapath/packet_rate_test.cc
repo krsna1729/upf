@@ -5,8 +5,11 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <ctime>
+#include <future>
+#include <latch>
 #include <thread>
 #include <vector>
 
@@ -15,8 +18,16 @@
 namespace {
 
 using upf::datapath::PacketRateConfig;
-using upf::datapath::PacketRateQuota;
-using Verdict = PacketRateQuota::Verdict;
+using Verdict = upf::datapath::PacketRateQuota::Verdict;
+
+// Most cases exercise one fixed profile, not publication.
+struct PacketRateQuota : upf::datapath::PacketRateQuota {
+  using upf::datapath::PacketRateQuota::Check;
+
+  Verdict Check(const PacketRateConfig &config, uint64_t now_ns) {
+    return Check(now_ns, [&] { return &config; });
+  }
+};
 
 constexpr uint64_t kSecond = 1000000000ull;
 constexpr uint64_t kMinute = 60 * kSecond;
@@ -128,6 +139,39 @@ TEST(PacketRateQuota, EpochChangeRestartsTheWindows) {
   config.epoch = 2;
   EXPECT_EQ(quota.Check(config, 0), Verdict::kPass);
   EXPECT_EQ(quota.Check(config, 0), Verdict::kDrop);
+}
+
+TEST(PacketRateQuota, OldProfileCannotRestoreSpentAllowance) {
+  upf::datapath::PacketRateQuota quota;
+  const auto old_profile = Primary(2, kMinute);
+  const auto new_profile = Primary(1, kMinute, 2);
+  std::atomic<const PacketRateConfig *> current{&old_profile};
+  std::latch old_loaded(1), release_old(1), new_started(1);
+  auto old_worker = std::async(std::launch::async, [&] {
+    return quota.Check(0, [&] {
+      const auto *profile = current.load();
+      old_loaded.count_down();
+      release_old.wait();
+      return profile;
+    });
+  });
+  old_loaded.wait();
+  current.store(&new_profile);
+
+  auto new_worker = std::async(std::launch::async, [&] {
+    new_started.count_down();
+    return quota.Check(0, [&] { return current.load(); });
+  });
+  new_started.wait();
+  // Give the new worker a chance to spend its allowance before the old one
+  // resumes if a lookup was moved outside the lock. A correct run's verdict
+  // is independent of thread scheduling or this wait's result.
+  new_worker.wait_for(std::chrono::milliseconds(50));
+  release_old.count_down();
+
+  EXPECT_EQ(old_worker.get(), Verdict::kPass);
+  EXPECT_EQ(new_worker.get(), Verdict::kPass);
+  EXPECT_EQ(quota.Check(0, [&] { return current.load(); }), Verdict::kDrop);
 }
 
 // A new profile restarts the windows, not the seed: 5.4.15.2 rule 4 enforces
