@@ -136,7 +136,7 @@ Audited 2026-10-20 against each project's checkout; cells are lower bounds (sile
 
 **block 11** — Sub-features: Network Instance to route domain, and branching on N9. Ours: the instance selects the route domain and the egress (`ci/route-path.sh`, `ci/iface-path.sh`); one session's uplink PDRs split its traffic per packet between N6 and an N9 tunnel on one TEID (`ci/iface-path.sh` ulcl window; Mode 2 in `ci/veth-layouts.sh` on every layout), and the PSA side takes N9 arrivals to plain N6 egress (Mode 3, same process). The far end of each N9 tunnel is this UPF in the other role or a scripted peer, not a second UPF instance. OMEC has ULCL/N9 (50); nothing else claims it.
 
-**block 12** — Stock free5GC v4.3.0 drove UPF 9d99391 with BESS ac1a17ca through establishment, modification, live traffic and deletion for two UEs, unshimmed (docs/interop.md; ci/interop/run.sh with DATAPLANE=1). open5gs 100: its UPF is the field's production interop.
+**block 12** — Stock free5GC v4.3.0 drove UPF e625edb with BESS 0229926a through establishment, modification, live traffic and deletion for two UEs, unshimmed (docs/interop.md; ci/interop/run.sh with DATAPLANE=1). open5gs 100: its UPF is the field's production interop.
 
 ## Finding numbers
 
