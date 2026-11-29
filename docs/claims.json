@@ -1034,7 +1034,7 @@
    ],
    "message": "Session Report",
    "statement": "5.2.2.3.1: at session termination the UP \"shall indicate ... in the PFCP Session Deletion Response\" the usage of each URR since its last report; NOTE 12: removing a URR always produces an immediate report; Query URR / QAURR returns reports in the Modification Response",
-   "detail": "ci/session-report.sh at UPF 9d99391 with BESS ac1a17ca: TestLiveUsageReportReachesTheSMF received the accepted PFCP Deletion Response with TERMR, URR 7 and UR-SEQN 1 after the quota report.",
+   "detail": "ci/session-report.sh at UPF e625edb with BESS 0229926a: TestLiveUsageReportReachesTheSMF received the accepted PFCP Deletion Response with TERMR, URR 7 and UR-SEQN 1 after the quota report.",
    "effect": "the final usage is lost at deletion: charging. **High** **Fixed**, all three parts: the deletion response carries a Usage Report with TERMR per URR (`terminationReports`; unit tests, and the live `TestLiveUsageReportReachesTheSMF` now deletes its session and reads the report over PFCP); Query URR and QAURR answer with IMMER reports and open the next window only once the message succeeded; Remove URR answers with a TERMR report, and an Update PDR with a Remove URR in one message now works (the removal check follows the PDR update). Limits: a URR that never had a counter reading reports an empty window (no base, so usage is under-reported, never invented); unreadable counters leave the response without reports, logged; a URR whose PDR a spent quota dropped reports an empty window.",
    "extra": [
     {
@@ -2529,7 +2529,7 @@
    "statement": "",
    "kind": "competition",
    "block": 12,
-   "field": "Stock free5GC v4.3.0 drove UPF 9d99391 with BESS ac1a17ca through establishment, modification, live traffic and deletion for two UEs, unshimmed (docs/interop.md; ci/interop/run.sh with DATAPLANE=1). open5gs 100: its UPF is the field's production interop.",
+   "field": "Stock free5GC v4.3.0 drove UPF e625edb with BESS 0229926a through establishment, modification, live traffic and deletion for two UEs, unshimmed (docs/interop.md; ci/interop/run.sh with DATAPLANE=1). open5gs 100: its UPF is the field's production interop.",
    "spec_version": "16.9.1",
    "release": "16",
    "file": "docs/spec/29.244-v16.9.1.txt",

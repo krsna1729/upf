@@ -7,7 +7,7 @@ Claims -- what is verified, and by which evidence -- live in
 `docs/claims.md`; this document explains mechanisms, not status.
 
 **Current-pin rerun (2026-11-29):** `DATAPLANE=1 ci/interop/run.sh` reached
-stage (c) with stock free5GC v4.3.0, UPF `9d99391` and BESS `ac1a17ca`.
+stage (c) with stock free5GC v4.3.0, UPF `e625edb` and BESS `0229926a`.
 Both UEs had distinct addresses. Each returned all 20 echoes, with 20
 additional packets in each direction's UPF counter. The capture contains
 two responses each for Establishment, Modification and Deletion. Both
