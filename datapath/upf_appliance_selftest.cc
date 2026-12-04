@@ -60,7 +60,7 @@ CommandResponse UpfAppliance::CommandSelfTest(const bess::pb::EmptyArg &) {
   std::vector<std::byte> mask(len, std::byte{0xff});
   ConstBytes value(key.data(), len);
   MaskedRuleResource::Value rule{.priority = 100, .gate = 0,
-                                  .result = std::vector<std::byte>(20, std::byte{0})};
+                                  .result = std::vector<std::byte>(24, std::byte{0})};
   rule.result[2] = std::byte{0x7e};
   rule.result[3] = std::byte{0x57};  // action_id, big endian
   const dp::ResourceKey rule_key = MaskedRuleResource::Key(ConstBytes(mask.data(), len), value);

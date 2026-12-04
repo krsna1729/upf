@@ -255,7 +255,10 @@ CommandResponse UpfAppliance::InitResources(const upf::pb::UpfApplianceArg &arg)
     using Table = bess::classifier::ConcurrentMaskedTable;
     using Resource = bess::classifier::MaskedRuleResource;
     const size_t key_len = dl ? 22 : 18;
-    const size_t record_size = dl ? 24 : 20;
+    // The compiler's shared result layout (session.go pdrResult): the
+    // packet_rate_id at 20 is always 0 here (the appliance has no PacketRate
+    // store) and the DL steering policy id follows at 24.
+    const size_t record_size = dl ? 28 : 24;
     pdr.table_lease = memory.LeaseFor<Table>(table_name, static_cast<uint32_t>(key_len), tuples, init_context().rcu());
     auto table = Table::Create(key_len, tuples, init_context().rcu());
     if (!table) return std::unexpected(table.error());

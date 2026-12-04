@@ -234,7 +234,7 @@ void UpfAppliance::ClassifyPdr(bess::PacketBatch *batch, State *states, size_t n
     s.action_id = gtpu::GetWire32(b);
     s.meters[0] = gtpu::GetWire32(b + 4); s.meters[1] = gtpu::GetWire32(b + 8);
     s.next_hop_id = gtpu::GetWire32(b + 12); s.route_domain = gtpu::GetWire32(b + 16);
-    s.policy_id = dl ? gtpu::GetWire32(b + 20) : 0;
+    s.policy_id = dl ? gtpu::GetWire32(b + 24) : 0;
     s.direction = dl ? 1 : 0;
   }
   if (session_layout_)
