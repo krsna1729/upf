@@ -127,8 +127,11 @@ PDR, which adds per-packet cost to decap and needs the scale checklist.
 - **TLS 1.2: decided, the TLS 1.3 minimum stays.** TS 33.210 6.2.1 makes TLS 1.2
   mandatory only where a 3GPP specification points to its TLS profile. The control
   API between upfd (or any SDK client) and bessd is internal to the UPF, not a 3GPP
-  reference point. N3, N4 and N9 use NDS/IP, which is IPsec, not TLS (TS 33.501 9.3,
-  9.9). TS 33.117 4.2.3.2.4 tests the product's management interface. The product
+  reference point, and the UPF's reference points do not use TLS. On N3, IPsec is
+  what 3GPP specifies, but using cryptography there is the operator's decision
+  (TS 33.501 9.3 NOTE). On N4 and N9, NDS/IP is required unless security is provided
+  by other means, e.g. physical security (9.9). TS 33.117 4.2.3.2.4 tests the
+  product's management interface. The product
   documentation must therefore say that bessd's control API is an internal interface,
   not the management interface. A deployment that exposes it as the management
   interface makes its own decision.
