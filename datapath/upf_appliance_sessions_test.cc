@@ -88,8 +88,8 @@ struct Store {
       : domain(64),
         index(bess::flow::SharedExactIndex::Create(sizeof(upf::datapath::FteidId), 64, domain,
                                                    bess::utils::MemoryNode())),
-        ul(std::move(*Table::Create(18, 16, domain))),
-        dl(std::move(*Table::Create(22, 8, domain))),
+        ul(std::move(*Table::Create(upf::appliance::kPdrUlBytes, 16, domain))),
+        dl(std::move(*Table::Create(upf::appliance::kPdrDlBytes, 8, domain))),
         fteids(std::make_unique<upf::datapath::FteidResource>("upf/fteids", *index, domain, 64)),
         meters(std::make_unique<meter::MeterResource>("upf/meters", 128, meter_set, &meter_budget)),
         sessions(std::make_unique<SessionResource>("upf/sessions", "upf/next_hops", "upf/meters",
@@ -175,18 +175,18 @@ bool Names(const Result &r, uint32_t meter_id) {
   return std::ranges::find(r.references, ref) != r.references.end();
 }
 
-std::array<std::byte, 18> UlKey(uint8_t host) {
-  std::array<std::byte, 18> key{};
+std::array<std::byte, upf::appliance::kPdrUlBytes> UlKey(uint8_t host) {
+  std::array<std::byte, upf::appliance::kPdrUlBytes> key{};
   key[0] = std::byte{10}; key[3] = std::byte{host};  // UE source
-  key[4] = std::byte{198}; key[7] = std::byte{1};    // destination
-  key[8] = std::byte{17};
-  key[15] = std::byte{0x7e}; key[16] = std::byte{0x57};  // F-TEID context
+  key[16] = std::byte{198}; key[19] = std::byte{1};  // destination
+  key[36] = std::byte{4}; key[37] = std::byte{17};
+  key[42] = std::byte{0x7e}; key[43] = std::byte{0x57};  // F-TEID context
   return key;
 }
 
 SessionValue::Pdr UlPdr(uint8_t action, uint8_t host = 2, int64_t priority = 100) {
   const auto key = UlKey(host);
-  return {.dl = false, .mask = std::vector<std::byte>(18, std::byte{0xff}),
+  return {.dl = false, .mask = std::vector<std::byte>(key.size(), std::byte{0xff}),
           .value = std::vector<std::byte>(key.begin(), key.end()), .priority = priority,
           .gate = 0, .action = action};
 }
@@ -205,7 +205,7 @@ SessionValue Counted(uint32_t i, uint32_t route_domain = 1) {
   key[1] = std::byte(i >> 16); key[2] = std::byte(i >> 8); key[3] = std::byte(i);
   SessionValue v;
   v.actions = {{.action_id = 0x10000 + i, .route_domain = route_domain, .count = true}};
-  v.pdrs = {{.dl = false, .mask = std::vector<std::byte>(18, std::byte{0xff}),
+  v.pdrs = {{.dl = false, .mask = std::vector<std::byte>(key.size(), std::byte{0xff}),
              .value = std::vector<std::byte>(key.begin(), key.end()), .priority = 100, .gate = 0,
              .action = 0}};
   return v;
@@ -538,8 +538,8 @@ TEST(SessionStore, CellsAndBucketsFollowIdentityNotPosition) {
   // history; back to UL resumes the UL bank.
   SessionValue down = Image(false, meter::TrTcmSpec{1000, 1500, 1000, 1500});
   down.pdrs[0].dl = true;
-  down.pdrs[0].mask.assign(22, std::byte{0xff});
-  down.pdrs[0].value.assign(22, std::byte{0});
+  down.pdrs[0].mask.assign(upf::appliance::kPdrDlBytes, std::byte{0xff});
+  down.pdrs[0].value.assign(upf::appliance::kPdrDlBytes, std::byte{0});
   ASSERT_TRUE(Applied(s.Put(down)));
   EXPECT_EQ(Packets(*s.sessions, kId, true), 0u);
   EXPECT_EQ(Packets(*s.sessions, kId, false), 7u);
@@ -707,8 +707,8 @@ TEST(SessionStore, RangedRuleKeysSurviveReadbackAndReplacement) {
   Store s;
   SessionValue image = Image(false);
   auto &pdr = image.pdrs.front();
-  pdr.mask[9] = pdr.mask[10] = std::byte{0};  // UL source-port field
-  pdr.ranges = {{9, 2, 0, 1000}};
+  pdr.mask[32] = pdr.mask[33] = std::byte{0};  // UL source-port field (index 4)
+  pdr.ranges = {{32, 2, 0, 1000}};
   ASSERT_TRUE(Applied(s.Put(image)));
   EXPECT_TRUE(Classify(s).hit);  // the fixture's source port is 0
   upf::pb::UpfSession wire;
@@ -721,9 +721,9 @@ TEST(SessionStore, RangedRuleKeysSurviveReadbackAndReplacement) {
   read();
   ASSERT_EQ(wire.pdrs_size(), 1);
   ASSERT_EQ(wire.pdrs(0).ranges_size(), 1);
-  EXPECT_EQ(wire.pdrs(0).ranges(0).field(), 3u);
+  EXPECT_EQ(wire.pdrs(0).ranges(0).field(), 4u);
   EXPECT_EQ(wire.pdrs(0).ranges(0).high(), 1000u);
-  pdr.ranges = {{9, 2, 1001, 2000}};
+  pdr.ranges = {{32, 2, 1001, 2000}};
   ASSERT_TRUE(Applied(s.Put(image)));
   EXPECT_FALSE(Classify(s).hit) << "the old port range still matches";
   read();

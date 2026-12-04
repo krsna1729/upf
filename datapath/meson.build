@@ -52,7 +52,7 @@ upf_datapath = shared_module(
   'upf_datapath',
   (bench ? ['bench/bench_gen.cc'] : []) +
   ['arp_responder.cc', 'atsss_steer.cc', 'gtpu_decap.cc', 'gtpu_responder.cc', 'gtpu_encap.cc',
-   'urr_count.cc', 'packet_rate.cc',
+   'urr_count.cc', 'packet_rate.cc', 'upf_pdr_parse.cc',
    # UpfAppliance: the whole user plane in one module; UpfSessionAppliance: the
    # same module with the session-major layout (upf_appliance_sessions.cc).
    'upf_appliance.cc', 'upf_appliance_resources.cc', 'upf_appliance_path.cc',

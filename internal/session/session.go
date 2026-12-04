@@ -145,6 +145,13 @@ const (
 	// repeated on another endpoint or by another session has a different one.
 	FTEIDContext
 	QFI
+	// Normalized packet fields. The four address halves plus two ports,
+	// FlowKey and the DL domain fit WildcardMatch's 8-field, 8-byte ABI.
+	SrcIPHi
+	SrcIPLo
+	DstIPHi
+	DstIPLo
+	FlowKey
 )
 
 // width is the field's width in bytes, as the packet carries it.
@@ -152,6 +159,8 @@ func (f Field) width() int {
 	switch f {
 	case SrcIP, DstIP:
 		return 4
+	case SrcIPHi, SrcIPLo, DstIPHi, DstIPLo, FlowKey:
+		return 8
 	case Proto, QFI:
 		return 1
 	case SrcPort, DstPort:
@@ -182,6 +191,8 @@ func (f Field) String() string {
 		return "F-TEID context"
 	case QFI:
 		return "QFI"
+	case SrcIPHi, SrcIPLo, DstIPHi, DstIPLo, FlowKey:
+		return f.FlagName()
 	default:
 		return "field " + strconv.Itoa(int(f))
 	}
@@ -206,6 +217,16 @@ func (f Field) FlagName() string {
 		return "fteid"
 	case QFI:
 		return "qfi"
+	case SrcIPHi:
+		return "src-hi"
+	case SrcIPLo:
+		return "src-lo"
+	case DstIPHi:
+		return "dst-hi"
+	case DstIPLo:
+		return "dst-lo"
+	case FlowKey:
+		return "flow"
 	default:
 		return "field" + strconv.Itoa(int(f))
 	}
@@ -227,7 +248,7 @@ const (
 	RouteByHop RouteMode = iota
 
 	// RouteByDestination is the routed mode: the action names no next hop (0),
-	// and the Router looks the packet's own IPv4 destination up in the route
+	// and the Router looks the packet's own IP destination up in the route
 	// domain it carries. The deployment's routes are the decisions, so one
 	// egress can reach many destinations (a transit N6, an N9 peer by address,
 	// ECMP, per-packet ULCL branching).
@@ -479,6 +500,11 @@ func (c Config) withDefaults() Config {
 		// periods a removal needs; it costs nothing while the pool has fresh
 		// ids to hand out.
 		c.IDReuseDelay = time.Second
+	}
+	if c.Appliance != "" {
+		// Both appliance layouts have a fixed key ABI.
+		c.Up.PDRFields = normalizedFields(false)
+		c.Down.PDRFields = normalizedFields(true)
 	}
 	if len(c.Up.PDRFields) == 0 {
 		c.Up.PDRFields = []Field{SrcIP, DstIP, Proto, SrcPort, DstPort,
@@ -1142,8 +1168,16 @@ type pdr struct {
 	// changes. The target's table layout is immutable.
 	rules idList
 
-	// ue is the PDI's UE address (ueIP), or the session's when it names none.
-	ue ipAddr
+	// ue is the IPv4 selector. These three selector fields fill its alignment
+	// gap before the handles. An address-less PDI inherits both IP families.
+	ue     ipAddr
+	srcIfc uint8
+	// hasUEIP distinguishes an explicit S/D bit from an inherited address.
+	hasUEIP bool
+	// ueIPDst is the PDI's S/D bit (TS 29.244 §8.2.62): destination when set.
+	ueIPDst bool
+	// ue6 is the shared blob of canonical IPv6 prefixes, 0 when absent.
+	ue6 uint32
 
 	// The rest is handles into the compiler's store (store.go): no pointer.
 	// ext is the PDI fields a PDR usually lacks (pdrExt); 0 for none.
@@ -1189,7 +1223,6 @@ type pdr struct {
 	id    uint16
 	marID uint16
 
-	srcIfc uint8
 	// down says the PDR's packets come from the side toward the subscriber:
 	// the Source Interface value is not Access (downSide). It is set where the
 	// value is parsed -- an Update PDR that changes it carries the whole PDI,
@@ -1197,12 +1230,6 @@ type pdr struct {
 	// is put in a chain (the direction), keyed for a look-up (the downlink
 	// selector) or proxied for (the subscriber ARP answer).
 	down bool
-	// hasUEIP records that this PDI carried the UE IP Address IE; an address
-	// inherited from another PDR must not be mistaken for an explicit S/D bit.
-	hasUEIP bool
-	// ueIPDst is 8.2.62's bit 3 as the PDI carried it: set, the address is the
-	// packet's destination (ueAddr says what that means for the session).
-	ueIPDst bool
 	// hasMAR and marID are the MAR this PDR's packets are steered by (TS
 	// 29.244 8.2.34). A MAR PDR has no FAR of its own: the MAR's two access
 	// actions are its egress.

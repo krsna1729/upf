@@ -227,8 +227,8 @@ this UPF's.
 | Resources | One `<module>/entries` entry per session per subscriber IPv4 address (`{"ip": ..., "mac_addr": ...}`). |
 | Claims | The entry is a compiler claim, like a rule key: two sessions cannot answer for the same address on one interface; the second is refused with cause 73. |
 | Lifecycle | The entry is written when a subscriber-side PDR names the address and erased when that PDR or the session goes. A session with downlink PDRs on two instances answers on both. |
-| IPv6 | No entry is written for an IPv6 address; no ND responder is implemented. |
-| Placement | `UpfArpResponder` answers ARP on gate 0 and passes IPv4 on `ip_gate`; it must sit on N6 ingress before the Vif (`deploy/upf.yaml`, `ci/iface-path.sh`). Other packet types are dropped. |
+| IPv6 | No per-subscriber ARP or proxy ND entry is installed. On a routed N6 segment the peer routes the subscriber prefix via the UPF's IPv6 link address; the Router handles Neighbor Discovery for that link. |
+| Placement | `UpfArpResponder` answers ARP on gate 0 and passes IPv4 and IPv6 on `ip_gate`; it sits on N6 ingress before the graph's Vif. Other packet types are dropped. |
 
 TS 23.501 6.2.3 makes the ARP/ND responder a UPF function for Ethernet PDU
 sessions. For IP PDU sessions this is not an SMF-visible function at all: it is

@@ -194,14 +194,16 @@ void UpfAppliance::ControlGtpu(Context *ctx, bess::PacketRef p, State &s) {
 
 void UpfAppliance::ClassifyPdr(bess::PacketBatch *batch, State *states, size_t n, bool dl) {
   auto &pdr = dl ? pdr_dl_ : pdr_ul_;
-  std::byte keys[kBurst][22];
+  std::byte keys[kBurst][kPdrDlBytes];
   uint8_t positions[kBurst];
   classifier::ConcurrentMaskedTable::Match matches[kBurst];
   size_t count = 0;
   for (size_t i = 0; i < n; ++i) {
     auto &s = states[i];
     if (s.lane != (dl ? Lane::kDl : Lane::kUl)) continue;
-    if (!BuildPdrKey(Bytes(batch->packet(i)), dl, s.route_domain, s.fteid_context, s.qfi, keys[count])) {
+    const auto pkt = batch->packet(i);
+    if (!BuildPdrKey(Bytes(pkt), pkt.total_len(), dl, s.route_domain, s.fteid_context,
+                     s.qfi, keys[count], &s.inner)) {
       Drop(s, Reason::kPdrShort); continue;
     }
     positions[count++] = i;
@@ -456,15 +458,19 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
       if (hop.kind == route::NextHopKind::kLocal) { Drop(s, Reason::kLocalHop); continue; }
       if (hop.neighbor != route::NeighborState::kResolved) { Drop(s, Reason::kUnresolved); continue; }
       auto p = batch->packet(i);
-      bess::packet::ParsedFrame parsed;
-      const auto status = bess::packet::ParseFrame(Bytes(p), parsed, p.total_len());
-      if (status != bess::packet::ParseStatus::kOk && status != bess::packet::ParseStatus::kNotIp &&
-          status != bess::packet::ParseStatus::kFragment) { Drop(s, Reason::kRouterMalformed); continue; }
-      if (status == bess::packet::ParseStatus::kNotIp) {
-        if (!route::RewriteL2(p, hop)) { Drop(s, Reason::kRouterMalformed); continue; }
-      } else if (route::WriteForwarded(std::span(p.head_data<uint8_t *>(), p.head_len()),
-          parsed.l3 == bess::packet::L3Kind::kIpv6 ? route::L3Family::kIpv6 : route::L3Family::kIpv4,
-          parsed.l3_offset, hop) != route::TtlResult::kForward) { Drop(s, Reason::kTtlExpired); continue; }
+      if (s.inner.offset == 0) {
+        // A resumed buffered packet carries an action, not its old parse.
+        bess::packet::ParsedFrame parsed;
+        if (!ParsePdrFrame(Bytes(p), p.total_len(), parsed)) {
+          Drop(s, Reason::kRouterMalformed); continue;
+        }
+        s.inner = {.offset = parsed.l3_offset, .ipv6 = parsed.l3 == bess::packet::L3Kind::kIpv6};
+      }
+      // Classification checked this header, and meters/counters/steering
+      // have not touched the packet bytes within this module.
+      if (route::WriteForwarded(std::span(p.head_data<uint8_t *>(), p.head_len()),
+          s.inner.ipv6 ? route::L3Family::kIpv6 : route::L3Family::kIpv4,
+          s.inner.offset, hop) != route::TtlResult::kForward) { Drop(s, Reason::kTtlExpired); continue; }
       const uint32_t gate = hop.egress.value() == 0 ? DROP_GATE : hop.egress.value() - 1;
       const upf::pb::UpfApplianceNextHopClass *cls = nullptr;
       for (const auto &c : next_hop_classes_) if (c.egress_gate() == gate) { cls = &c; break; }
@@ -487,7 +493,12 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
         }
         case upf::pb::UpfApplianceNextHopClass::REINJECT_DL:
           if (s.repass != 0) Drop(s, Reason::kRepassLimit);
-          else { ++s.repass; s.lane = Lane::kDl; s.direction = 1; reinject = true; }
+          else {
+            ++s.repass;
+            s.fteid_context = 0;
+            s.qfi = 0xff;
+            s.lane = Lane::kDl; s.direction = 1; reinject = true;
+          }
           break;
         default: Drop(s, Reason::kBadEgress); break;
       }

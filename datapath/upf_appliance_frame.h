@@ -6,28 +6,63 @@
 #include <cstring>
 #include <span>
 #include "gtpu_wire.h"
+#include "packet_parse.h"
+#include "upf_pdr_key.h"
 namespace upf::appliance {
-// Deliberately fixed IPv4 offsets, even for IPv6: this is the graph's PDR
-// key, not a general five-tuple parser. Every byte is initialized on success.
-inline bool BuildPdrKey(std::span<const uint8_t> frame, bool downlink,
+inline bool ParsePdrFrame(std::span<const uint8_t> frame, size_t total,
+                          bess::packet::ParsedFrame &parsed) noexcept {
+  const auto verdict = bess::packet::ParseFrame(frame, parsed, total);
+  if (verdict == bess::packet::ParseStatus::kOk) return true;
+  if (verdict != bess::packet::ParseStatus::kFragment) return false;
+  // ParseFrame verifies EtherType against the IP version for complete
+  // packets. Do the same for a fragment before accepting its L3 fields.
+  return (upf::datapath::GetWire16(frame.data() + parsed.l3_offset - 2) == 0x0800) ==
+         (parsed.l3 == bess::packet::L3Kind::kIpv4);
+}
+
+// Shared by the graph extractor and both appliance layouts. IPv4 occupies
+// the first four bytes of each 16-byte address and has a distinct family.
+// Only TCP/UDP may supply ports: a port matcher must never hit on fragment
+// data, ICMP echo identifiers, or zero-filled metadata.
+inline bool BuildPdrKey(std::span<const uint8_t> frame, size_t total, bool downlink,
                         uint32_t domain, uint32_t context, uint8_t qfi,
-                        std::span<std::byte> key) noexcept {
-  if (frame.size() < 38 || key.size() < (downlink ? 22u : 18u)) return false;
+                        std::span<std::byte> key, PdrL3 *l3 = nullptr) noexcept {
+  if (key.size() < (downlink ? kPdrDlBytes : kPdrUlBytes)) return false;
+  bess::packet::ParsedFrame parsed;
+  if (!ParsePdrFrame(frame, total, parsed)) return false;
+  const bool ipv6 = parsed.l3 == bess::packet::L3Kind::kIpv6;
+  if (l3 != nullptr) *l3 = {.offset = parsed.l3_offset, .ipv6 = ipv6};
   auto *out = reinterpret_cast<uint8_t *>(key.data());
-  std::memcpy(out, frame.data() + 26, 4);
-  std::memcpy(out + 4, frame.data() + 30, 4);
-  out[8] = frame[23];
-  std::memcpy(out + 9, frame.data() + 34, 4);
-  size_t at = 13;
-  if (downlink) { upf::datapath::PutWire32(out + at, domain); at += 4; }
-  upf::datapath::PutWire32(out + at, context);
-  out[at + 4] = qfi;
+  std::memcpy(out, parsed.src.data(), 16);
+  std::memcpy(out + 16, parsed.dst.data(), 16);
+  const bool ports = parsed.l4 == bess::packet::L4Kind::kTcp ||
+                     parsed.l4 == bess::packet::L4Kind::kUdp;
+  upf::datapath::PutWire16(out + 32, ports ? parsed.src_port : 0);
+  upf::datapath::PutWire16(out + 34, ports ? parsed.dst_port : 0);
+  out[kPdrFlowOffset] = ipv6 ? 6 : 4;
+  out[kPdrFlowOffset + 1] = parsed.protocol;
+  out[kPdrFlowOffset + 2] = ports ? 1 : 0;
+  out[kPdrFlowOffset + 3] = qfi;
+  upf::datapath::PutWire32(out + kPdrFlowOffset + 4, context);
+  if (downlink) upf::datapath::PutWire32(out + kPdrUlBytes, domain);
   return true;
 }
 inline uint64_t UsageOctets(std::span<const uint8_t> frame, size_t total) noexcept {
-  if (frame.size() >= 34 && frame[12] == 8 && frame[13] == 0) {
-    const uint16_t length = upf::datapath::GetWire16(frame.data() + 16);
-    if (length >= 20 && length <= total - 14) return length;
+  if (frame.size() < 14) return total;
+  size_t l3 = 14;
+  uint16_t type = upf::datapath::GetWire16(frame.data() + l3 - 2);
+  for (unsigned tags = 0; (type == 0x8100 || type == 0x88a8) && tags < 2; ++tags) {
+    l3 += 4;
+    if (frame.size() < l3) return total;
+    type = upf::datapath::GetWire16(frame.data() + l3 - 2);
+  }
+  if (type == 0x0800 && frame.size() >= l3 + 20) {
+    const size_t length = upf::datapath::GetWire16(frame.data() + l3 + 2);
+    if (length >= 20 && length <= total - l3) return length;
+  } else if (type == 0x86dd && frame.size() >= l3 + 40 &&
+             frame[l3] >> 4 == 6) {
+    const size_t length = 40 + upf::datapath::GetWire16(frame.data() + l3 + 4);
+    if (length <= total - l3) return length;
   }
   return total;
 }

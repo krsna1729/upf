@@ -77,6 +77,7 @@ struct FrameState {
   uint32_t session_id = 0;
   uint8_t version = 0, action_index = 0, tunnel_action_index = 0, cell = 0;
   uint8_t qfi = 0xff, direction = 0, repass = 0;
+  PdrL3 inner;
   gate_idx_t output_gate = DROP_GATE;
 };
 // Stable operational reason ids; consumed control frames are counted too.
@@ -174,7 +175,7 @@ class UpfAppliance : public Module {
   CommandResponse InitSessions(const upf::pb::UpfApplianceArg &,
                                const std::function<std::expected<void, std::string>(
                                    bess::dataplane::Resource *)> &enroll);
-  CommandResponse SessionSelfTest(const std::array<std::byte, 22> &ul_key);
+  CommandResponse SessionSelfTest(const std::array<std::byte, upf::appliance::kPdrUlBytes> &ul_key);
   void Hold(Context *, bess::PacketRef, const State &);
   CommandResponse InitBuffer(const upf::pb::UpfApplianceArg &);
   void BufferTask(Context *, bess::PacketBatch *);

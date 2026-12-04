@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+package session
+
+import (
+	"bytes"
+	"fmt"
+	"net/netip"
+	"testing"
+
+	"github.com/krsna1729/upf/internal/routing"
+	"github.com/wmnsk/go-pfcp/ie"
+	"github.com/wmnsk/go-pfcp/message"
+)
+
+func TestSubscriberIPv6PrefixForms(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		flags, delegation, pl uint8
+		want                  string
+	}{
+		{"default", 0x01, 0, 0, "2001:db8:3:4::/64"},
+		{"delegated", 0x09, 4, 0, "2001:db8:3::/60"},
+		{"explicit-short", 0x41, 0, 56, "2001:db8:3::/56"},
+		{"explicit-long", 0x41, 0, 73, "2001:db8:3:4:ab80::/73"},
+		{"individual-address", 0x41, 0, 128, "2001:db8:3:4:abcd::9/128"},
+		{"contradictory", 0x49, 4, 60, ""},
+		{"unknown-local-choice", 0x41, 0, 0, ""},
+		{"too-wide", 0x41, 0, 129, ""},
+		{"delegation-too-large", 0x09, 65, 0, ""},
+		{"UP-allocation", 0x20, 0, 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var p pdrReq
+			err := p.parseUEAddress(ie.NewUEIPAddress(tc.flags, "", "2001:db8:3:4:abcd::9", tc.delegation, tc.pl))
+			if tc.want == "" {
+				if err == nil {
+					t.Fatal("accepted a UE IP IE without a usable SMF-provisioned prefix")
+				}
+				return
+			}
+			if err != nil || len(p.ue6) != 1 || p.ue6[0] != netip.MustParsePrefix(tc.want) {
+				t.Fatalf("prefixes %v, error %v; want %s", p.ue6, err, tc.want)
+			}
+		})
+	}
+}
+
+func subscriberIPConfig() Config {
+	cfg := testConfig()
+	cfg.Up.PDRFields, cfg.Down.PDRFields = normalizedFields(false), normalizedFields(true)
+	return cfg
+}
+
+func ipv6TestPDI(addr4, addr6 string, extra ...*ie.IE) *ie.IE {
+	flags := uint8(0x05) // V6 and destination
+	if addr4 != "" {
+		flags |= 0x02
+	}
+	fields := []*ie.IE{ie.NewSourceInterface(ie.SrcInterfaceCore), ie.NewUEIPAddress(flags, addr4, addr6, 0, 0)}
+	return ie.NewPDI(append(fields, extra...)...)
+}
+
+func subscriberIPRequest(seid uint64, pdi *ie.IE, more ...*ie.IE) *message.SessionEstablishmentRequest {
+	ies := []*ie.IE{ie.NewFSEID(seid, nil, nil),
+		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100), pdi, ie.NewFARID(1)),
+		ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(applyForw),
+			ie.NewForwardingParameters(ie.NewDestinationInterface(ie.DstInterfaceAccess))),
+	}
+	return message.NewSessionEstablishmentRequest(0, 0, seid, 1, 0, append(ies, more...)...)
+}
+
+func TestSubscriberIPv6SDFNarrowsOnlyItsFamilyAndKeepsPrecedence(t *testing.T) {
+	rec := &recorder{}
+	c := New(subscriberIPConfig(), rec, quietLogger())
+	const addr = "2001:db8:3:4::1"
+	const v4 = "10.45.0.2"
+	extra := ie.NewUEIPAddress(0x45, "", "2001:db8:3:5::beef", 0, 128)
+	narrow := ipv6TestPDI(v4, addr, ie.NewSDFFilter(
+		"permit out udp from 2001:db8:8::/48 1024-2048 to 2001:db8:3:4:abcd::9/73 53", "", "", "", 0))
+	msg := subscriberIPRequest(11, ipv6TestPDI(v4, addr, extra),
+		ie.NewCreatePDR(ie.NewPDRID(2), ie.NewPrecedence(10), narrow, ie.NewFARID(1)))
+	if got := cause(t, c.Establish(msg)); got != ie.CauseRequestAccepted {
+		t.Fatalf("establishment cause %d", got)
+	}
+	rules := rules(rec.last())
+	if len(rules) != 4 {
+		t.Fatalf("got %d classifiers, want IPv4, /64, /128 and /73", len(rules))
+	}
+	seen := map[string]bool{}
+	for _, rule := range rules {
+		flow := rule.value(6)
+		switch {
+		case flow[0] == 4:
+			seen["IPv4"] = true
+			if !bytes.Equal(rule.value(2), []byte{10, 45, 0, 2, 0, 0, 0, 0}) ||
+				!bytes.Equal(rule.mask(2), []byte{255, 255, 255, 255, 0, 0, 0, 0}) {
+				t.Fatalf("IPv4 host was not matched exactly: %x/%x", rule.value(2), rule.mask(2))
+			}
+		case flow[0] == 6 && flow[1] == 17:
+			seen["/73"] = true
+			key := payload[RuleKey](rule.change.Key)
+			if flow[2] != 1 || !bytes.Equal(rule.value(3), []byte{0xab, 0x80, 0, 0, 0, 0, 0, 0}) ||
+				!bytes.Equal(rule.mask(3), []byte{255, 128, 0, 0, 0, 0, 0, 0}) ||
+				len(key.Ranges) != 1 || key.Ranges[0] != (RuleRange{Field: 4, Low: 1024, High: 2048}) ||
+				!bytes.Equal(rule.value(5), []byte{0, 53}) || rule.priority() != rulePriority(10) {
+				t.Fatalf("IPv6 SDF lost its prefix, ports or precedence: %+v flow=%x", key, flow)
+			}
+		case flow[0] == 6 && rule.mask(3)[7] == 255:
+			seen["/128"] = true
+			if rule.value(3)[6] != 0xbe || rule.value(3)[7] != 0xef {
+				t.Fatalf("/128 lost its instance identifier: %x", rule.value(3))
+			}
+		case flow[0] == 6:
+			seen["/64"] = true
+			if !bytes.Equal(rule.mask(3), make([]byte, 8)) || rule.priority() != rulePriority(100) {
+				t.Fatalf("default prefix lost its mask or precedence: %x, %d", rule.mask(3), rule.priority())
+			}
+		default:
+			t.Fatalf("no IP family discriminator in %x", flow)
+		}
+	}
+	if len(seen) != 4 {
+		t.Fatalf("missing selectors: %v", seen)
+	}
+	assertNoRepeat(t, rec.last())
+}
+
+func TestSubscriberIPv6UpdateDeleteCostFollowsChangedSession(t *testing.T) {
+	for _, n := range []int{1, 64} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			rec := &recorder{}
+			c := New(subscriberIPConfig(), rec, quietLogger())
+			var seid uint64
+			for i := 1; i <= n; i++ {
+				pdi := ipv6TestPDI(fmt.Sprintf("10.45.0.%d", i), fmt.Sprintf("2001:db8:3:%x::9", i))
+				resp := c.Establish(subscriberIPRequest(uint64(i), pdi)).(*message.SessionEstablishmentResponse)
+				if got := cause(t, resp); got != ie.CauseRequestAccepted {
+					t.Fatalf("establishment %d cause %d", i, got)
+				}
+				if i == 1 {
+					seid = upFSEID(t, resp)
+				}
+			}
+			before := len(rec.txns)
+			mod := message.NewSessionModificationRequest(0, 0, seid, 2, 0,
+				ie.NewUpdatePDR(ie.NewPDRID(1), ipv6TestPDI("10.45.0.1", "2001:db8:3:100::7")))
+			if got := cause(t, c.Modify(mod)); got != ie.CauseRequestAccepted {
+				t.Fatalf("modification cause %d", got)
+			}
+			if n := len(rec.txns) - before; n != 1 {
+				t.Fatalf("modification used %d transactions, want 1", n)
+			}
+			var old, changed bool
+			for _, r := range rules(rec.last()) {
+				if r.value(6)[0] == 4 && r.change.Value != nil && r.value(2)[3] == 1 {
+					continue
+				}
+				if r.value(6)[0] != 6 {
+					t.Fatalf("unexpected rule: %+v", r)
+				}
+				switch {
+				case r.value(2)[6] == 0 && r.value(2)[7] == 1 && r.change.Value == nil:
+					old = true
+				case r.value(2)[6] == 1 && r.value(2)[7] == 0 && r.change.Value != nil:
+					changed = true
+					if r.priority() != rulePriority(100) {
+						t.Fatal("omitting precedence changed the IPv6 rule's priority")
+					}
+				default:
+					t.Fatalf("prefix update touched an unrelated key: %x", r.value(2))
+				}
+			}
+			if !old || !changed || len(rules(rec.last())) > 3 {
+				t.Fatalf("modify did not replace just the selected session's prefix: %+v", rules(rec.last()))
+			}
+			assertNoRepeat(t, rec.last())
+			if got := cause(t, c.Delete(message.NewSessionDeletionRequest(0, 0, seid, 3, 0))); got != ie.CauseRequestAccepted {
+				t.Fatalf("deletion cause %d", got)
+			}
+			removed := rules(rec.last())
+			if len(rec.txns)-before != 2 || len(removed) != 2 {
+				t.Fatalf("deletion did not erase both families in one transaction: %+v", removed)
+			}
+			for _, r := range removed {
+				if r.change.Value != nil || (r.value(6)[0] == 6 && r.value(2)[6] != 1) {
+					t.Fatalf("wrong deletion key: %+v", r)
+				}
+			}
+		})
+	}
+}
+
+func TestSubscriberIPv6InheritedUplinkFollowsTheNewPrefix(t *testing.T) {
+	rec := &recorder{}
+	c := New(subscriberIPConfig(), rec, quietLogger())
+	req := subscriberIPRequest(11, ipv6TestPDI("10.45.0.1", "2001:db8:3:1::9"),
+		ie.NewCreatePDR(ie.NewPDRID(2), ie.NewPrecedence(100),
+			ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceAccess), testFTEID(0)), ie.NewFARID(2)),
+		ie.NewCreateFAR(ie.NewFARID(2), ie.NewApplyAction(applyForw),
+			ie.NewForwardingParameters(ie.NewDestinationInterface(ie.DstInterfaceCore))))
+	resp := c.Establish(req).(*message.SessionEstablishmentResponse)
+	if got := cause(t, resp); got != ie.CauseRequestAccepted {
+		t.Fatalf("establishment cause %d", got)
+	}
+	mod := message.NewSessionModificationRequest(0, 0, upFSEID(t, resp), 2, 0,
+		ie.NewUpdatePDR(ie.NewPDRID(1), ipv6TestPDI("", "2001:db8:3:2::9")))
+	if got := cause(t, c.Modify(mod)); got != ie.CauseRequestAccepted {
+		t.Fatalf("modification cause %d", got)
+	}
+	var erased, installed, removedIPv4 bool
+	for _, r := range rules(rec.last()) {
+		if r.change.Resource != rulesRes(c.cfg.Up) {
+			continue
+		}
+		if r.value(6)[0] == 4 {
+			removedIPv4 = r.change.Value == nil
+			continue
+		}
+		if r.value(6)[0] != 6 || bytes.Equal(r.value(6)[4:], make([]byte, 4)) {
+			t.Fatalf("inherited UL rule lost IPv6 family or F-TEID context: %x", r.value(6))
+		}
+		switch r.value(0)[7] {
+		case 1:
+			erased = r.change.Value == nil
+		case 2:
+			installed = r.change.Value != nil
+		default:
+			t.Fatalf("changed an unrelated source prefix %x", r.value(0))
+		}
+	}
+	if !erased || !installed || !removedIPv4 {
+		t.Fatalf("inherited source prefix did not follow the PDI replacement: %+v", rules(rec.last()))
+	}
+}
+
+func TestSubscriberIPv6RefusesLegacyLayoutAndUnservedPrefix(t *testing.T) {
+	domains, err := routing.New([]routing.Interface{{Instance: "internet", Domain: 3, NextHop: 1,
+		Pool: []netip.Prefix{netip.MustParsePrefix("2001:db8:3:4::/73"), netip.MustParsePrefix("10.45.0.0/16")},
+	}}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, routed := testConfig(), subscriberIPConfig()
+	routed.Instances = domains
+	for _, cfg := range []Config{legacy, routed} {
+		rec := &recorder{}
+		c := New(cfg, rec, quietLogger())
+		if got := cause(t, c.Establish(subscriberIPRequest(11, ipv6TestPDI("10.45.0.2", "2001:db8:3:4::7")))); got != ie.CauseRuleCreationModificationFailure || len(rec.txns) != 0 {
+			t.Fatalf("accepted a dual-stack PDR with an unexpressible or unserved /64: cause %d, writes %d", got, len(rec.txns))
+		}
+	}
+}
+
+func TestSubscriberIPv6BoundsPrefixFilterQFIExpansion(t *testing.T) {
+	var extra []*ie.IE
+	for i := 2; i <= 8; i++ {
+		extra = append(extra, ie.NewUEIPAddress(0x05, "", fmt.Sprintf("2001:db8:3:%x::1", i), 0, 0))
+	}
+	for i := 1; i <= 8; i++ {
+		extra = append(extra, ie.NewQFI(uint8(i)))
+	}
+	cfg := subscriberIPConfig()
+	rec := &recorder{}
+	c := New(cfg, rec, quietLogger())
+	makeReq := func(extra []*ie.IE) *message.SessionEstablishmentRequest {
+		return subscriberIPRequest(11, ipv6TestPDI("", "2001:db8:3:1::1", extra...))
+	}
+	if got := cause(t, c.Establish(makeReq(extra))); got != ie.CauseRequestAccepted || len(rules(rec.last())) != 64 {
+		t.Fatalf("8 prefixes times 8 QFIs: cause %d, want 64 rules", got)
+	}
+	assertNoRepeat(t, rec.last())
+	rec = &recorder{}
+	c = New(cfg, rec, quietLogger())
+	if got := cause(t, c.Establish(makeReq(append(extra, ie.NewQFI(9))))); got != ie.CauseRuleCreationModificationFailure || len(rec.txns) != 0 {
+		t.Fatalf("8 prefixes times 9 QFIs: cause %d, writes %d", got, len(rec.txns))
+	}
+}

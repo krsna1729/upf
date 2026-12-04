@@ -208,6 +208,7 @@ type pdrReq struct {
 	precedence uint32
 	srcIfc     uint8
 	ueIP       netip.Addr
+	ue6        []netip.Prefix
 	hasUEIP    bool
 	// ueIPDst is the PDI's 8.2.62 S/D bit: 1 names a destination IP address,
 	// 0 names a source IP address. It is distinct from PDR direction; Access
@@ -1517,9 +1518,11 @@ func (c *Compiler) merge(s *Session, pdrs []pdrReq, fars []farReq, bars []barReq
 			pdr.srcIfc, pdr.ueIPDst, pdr.ext = old.srcIfc, old.ueIPDst, old.ext
 			if old.hasUEIP {
 				pdr.ue, pdr.hasUEIP = old.ue, true
+				pdr.ue6 = old.ue6
 			}
 			pdr.sdfs = old.sdfs
 		} else {
+			pdr.ue6 = c.st.ownUE6(s, p.ue6)
 			pdr.ext = c.st.ownExt(s, pdrExt{fteidIPv4: p.fteidIPv4, fteidIPv6: p.fteidIPv6,
 				instance: p.instance, reference: p.reference, qfis: string(p.qfis)})
 			pdr.sdfs = c.st.ownSDFs(s, p.sdfs)
@@ -1628,9 +1631,6 @@ func (c *Compiler) merge(s *Session, pdrs []pdrReq, fars []farReq, bars []barReq
 				return fmt.Errorf("%w: an F-TEID with TEID zero must carry CHOOSE", errNotExpressible)
 			}
 		}
-		// The session's UE address is named by a PDI whose address is on the
-		// UE's side of the packet (ueAddr); an Access PDI's destination is
-		// some other node's address.
 		if p.ueIP.IsValid() && (p.srcIfc != ie.SrcInterfaceAccess || !p.ueIPDst) {
 			s.UEIP = p.ueIP
 		}
@@ -2014,8 +2014,28 @@ func (c *Compiler) resolve(s *Session) error {
 				errNotExpressible, uid)
 		}
 	}
-	for _, p := range pdrsInOrder(s) {
-		oldDomain, oldUE, oldRelay := p.domain, p.ue, p.relay
+	pdrs := pdrsInOrder(s)
+	var ue6 uint32
+	ambiguousUE6 := false
+	hasExplicitIPv4 := false
+	// scale: scan only this session's MaxPDRs for explicit UE selectors.
+	for _, p := range pdrs {
+		if !p.hasUEIP || !p.subscriberSide() {
+			continue
+		}
+		hasExplicitIPv4 = hasExplicitIPv4 || p.ue.IsValid()
+		if p.ue6 != 0 {
+			ambiguousUE6 = ambiguousUE6 || (ue6 != 0 && ue6 != p.ue6)
+			ue6 = p.ue6
+		}
+	}
+	if ue6 != 0 && !hasExplicitIPv4 {
+		// A replacement PDI can remove IPv4 from an inherited dual-stack
+		// selector. Do not carry the session's old IPv4 into that rule.
+		s.UEIP = netip.Addr{}
+	}
+	for _, p := range pdrs {
+		oldDomain, oldUE, oldUE6, oldRelay := p.domain, p.ue, p.ue6, p.relay
 		far := s.FARs().at(p.farID)
 		dir := c.direction(p)
 		ifc, err := c.interfaceFor(p)
@@ -2289,28 +2309,39 @@ func (c *Compiler) resolve(s *Session) error {
 		p.relay = !p.hasUEIP && p.teid != 0 && far != nil && far.apply&applyForw != 0 &&
 			(far.hasOuter || far.destIfc == ie.DstInterface5GVNInternal)
 		if p.relay {
-			p.ue = ipAddr{}
-		} else if !p.ue.IsValid() {
+			p.ue, p.ue6 = ipAddr{}, 0
+		} else if !p.hasUEIP {
 			// The PDI names no address of its own, so the session's is the one
 			// an SMF means (it may send the address on one direction only). An
 			// uplink rule with the address masked out instead would match every
 			// session's decapsulated packets at that precedence.
-			p.ue = ipOf(s.UEIP)
+			if ambiguousUE6 {
+				return fmt.Errorf("%w: PDR %d must name its IPv6 prefix; this session has different explicit selectors",
+					errNotExpressible, p.id)
+			}
+			p.ue, p.ue6 = ipOf(s.UEIP), ue6
 		}
-		if c.cfg.Instances != nil && p.ueAddr() && !ifc.Serves(p.ueIP()) {
-			// The deployment says what each interface serves: an address
-			// outside its pool is a session this UPF places nowhere, and
-			// answering a success would leave the SMF believing in a path no
-			// packet takes (docs/design.md: "the UPF maps it to an interface
-			// and an address pool").
-			return fmt.Errorf("%w: PDR %d's address %s is outside the pool of the network instance %q",
-				errNotExpressible, p.id, p.ueIP(), ifc.Instance)
+		if c.cfg.Instances != nil && p.subscriberSide() && len(ifc.Pool) != 0 {
+			if p.ue.IsValid() && !ifc.Serves(p.ueIP()) {
+				return fmt.Errorf("%w: PDR %d's address %s is outside the pool of the network instance %q",
+					errNotExpressible, p.id, p.ueIP(), ifc.Instance)
+			}
+			// The instance must serve the entire subscriber prefix, not
+			// just its base address.
+			for prefix := range c.st.ue6Prefixes(p.ue6) {
+				if !slices.ContainsFunc(ifc.Pool, func(pool netip.Prefix) bool {
+					return pool.Bits() <= prefix.Bits() && pool.Contains(prefix.Addr())
+				}) {
+					return fmt.Errorf("%w: PDR %d's prefix %s is outside the pool of the network instance %q",
+						errNotExpressible, p.id, prefix, ifc.Instance)
+				}
+			}
 		}
-		if p.rules.n != 0 && (p.domain != oldDomain || p.ue != oldUE || p.relay != oldRelay) {
+		if p.rules.n != 0 && (p.domain != oldDomain || p.ue != oldUE || p.ue6 != oldUE6 || p.relay != oldRelay) {
 			// A FAR can change whether a local F-TEID relays other UEs'
 			// packets. Its old selector must be erased just like a new PDI's.
 			old := *p
-			old.domain, old.ue, old.relay = oldDomain, oldUE, oldRelay
+			old.domain, old.ue, old.ue6, old.relay = oldDomain, oldUE, oldUE6, oldRelay
 			if err := c.keepStale(s, old); err != nil {
 				return err
 			}
@@ -3845,6 +3876,10 @@ func rulePriority(precedence uint32) int64 {
 // The value must be canonical (value & ^mask == 0), and the key is the
 // concatenation of mask then value per field, then the ranges.
 func (p *pdr) ruleKey(fields []Field, v ruleVariant) (RuleKey, error) {
+	sd := v.sdf
+	if sd != nil && sd.bare {
+		return RuleKey{}, fmt.Errorf("%w: SDF Filter ID %d was never resolved to a flow description", errNotExpressible, sd.id)
+	}
 	// The table's key message is WildcardMatchRuleKey: one FieldData per
 	// field, values and masks in two parallel lists, and the ranges by field
 	// index. A FieldData here is its bytes field, value_bin, alone, so each
@@ -3861,21 +3896,24 @@ func (p *pdr) ruleKey(fields []Field, v ruleVariant) (RuleKey, error) {
 		total += f.width()
 	}
 	mem := make([]byte, 2*total)
-	sd := p.oriented(v.sdf)
 	for i, f := range fields {
 		width := f.width()
 		mask, value := mem[:width:width], mem[width:2*width:2*width]
 		mem = mem[2*width:]
-		m, ok, err := p.matchValue(f, v, sd)
-		if err != nil {
-			return RuleKey{}, fmt.Errorf("the PDI's %s: %w", f, err)
-		}
-		switch {
-		case ok && m.ranged:
-			ranges = append(ranges, RuleRange{Field: uint32(i), Low: m.low, High: m.high})
-		case ok:
-			copy(mask, m.mask)
-			copy(value, m.value)
+		if f >= SrcIPHi {
+			p.packField(f, v, sd, value, mask)
+		} else {
+			m, ok, err := p.matchValue(f, v, sd)
+			if err != nil {
+				return RuleKey{}, fmt.Errorf("the PDI's %s: %w", f, err)
+			}
+			switch {
+			case ok && m.ranged:
+				ranges = append(ranges, RuleRange{Field: uint32(i), Low: m.low, High: m.high})
+			case ok:
+				copy(mask, m.mask)
+				copy(value, m.value)
+			}
 		}
 		values[i], masks[i] = value, mask
 	}
@@ -3886,14 +3924,25 @@ func (p *pdr) ruleKey(fields []Field, v ruleVariant) (RuleKey, error) {
 // ruleVariant is the one SDF filter and QFI a rule key of a PDR matches: a PDI
 // that names several of either is one rule per combination (ruleKeys).
 type ruleVariant struct {
-	sdf    *sdfFilter // nil for a PDI that names no SDF filter
-	hasQFI bool
-	qfi    uint8
+	sdf      *sdfFilter // oriented; nil for a PDI with no SDF filter
+	hasQFI   bool
+	qfi      uint8
+	family   uint8
+	src, dst netip.Prefix
 }
 
 // ruleKeys expands "match any" SDF/QFI combinations without allocating a
 // whole PDR per variant. Repeated filters still make only one dataplane key.
 func (p *pdr) ruleKeys(st *store, fields []Field) ([]RuleKey, error) {
+	if slices.ContainsFunc(fields, func(f Field) bool { return f >= SrcIPHi }) {
+		if !slices.Equal(fields, normalizedFields(p.downlink())) {
+			return nil, fmt.Errorf("%w: invalid normalized PDR key field layout", errNotExpressible)
+		}
+		return p.packedRuleKeys(st, fields)
+	}
+	if p.ue6 != 0 {
+		return nil, fmt.Errorf("%w: IPv6 UE address needs a normalized PDR classifier", errNotExpressible)
+	}
 	nsdf := max(p.sdfs.len(), 1)
 	pqfis := st.exts.get(p.ext).qfis
 	qfis := max(len(pqfis), 1)
@@ -3906,7 +3955,10 @@ func (p *pdr) ruleKeys(st *store, fields []Field) ([]RuleKey, error) {
 	for j := range nsdf {
 		var sd *sdfFilter
 		if p.sdfs.len() != 0 {
-			sd = st.sdfAt(&p.sdfs, j)
+			sd = p.oriented(st.sdfAt(&p.sdfs, j))
+			if sd.protoFamily == 6 || sd.src.a.fam == 6 || sd.dst.a.fam == 6 {
+				return nil, fmt.Errorf("%w: an IPv6 SDF needs a normalized PDR classifier", errNotExpressible)
+			}
 		}
 		for i := range qfis {
 			v := ruleVariant{sdf: sd, hasQFI: len(pqfis) > 0}
@@ -4099,14 +4151,9 @@ func portMatch(lo, hi uint16) (match, bool, error) {
 	}
 }
 
-// ueAddr reports whether this PDI address names the subscriber's address.
-// The Access-side destination form can instead name another node (e.g. a CP
-// function); all other explicit UE IP addresses, and an inherited address,
-// identify the subscriber.
-func (p *pdr) ueAddr() bool {
-	if !p.ue.IsValid() {
-		return false
-	}
+// subscriberSide reports whether the PDI's address identifies the subscriber.
+// The Access-side destination form may instead name another node.
+func (p *pdr) subscriberSide() bool {
 	return p.srcIfc != ie.SrcInterfaceAccess || !p.hasUEIP || !p.ueIPDst
 }
 
@@ -4189,14 +4236,9 @@ func pref(ip ipPrefix) (match, error) {
 // form a 4-byte mask cannot carry is a session the SMF is told to fix, not one
 // whose rule quietly matches everything.
 //
-// v is the SDF filter and QFI this key is for; sd is p.oriented(v.sdf), the
-// filter as the packets this PDR selects carry it (the SMF provisions the
-// downlink form on both PDRs, and an ACCESS PDR's is swapped, 5.2.1A.2A): a key
-// orients it once, not once per field.
+// sd is the SDF as the selected packets carry it (an Access PDR's filter is
+// swapped, TS 29.244 §5.2.1A.2A).
 func (p *pdr) matchValue(f Field, v ruleVariant, sd *sdfFilter) (match, bool, error) {
-	if v.sdf != nil && v.sdf.bare {
-		return match{}, false, fmt.Errorf("%w: SDF Filter ID %d was never resolved to a flow description", errNotExpressible, v.sdf.id)
-	}
 	switch f {
 	case SrcIP:
 		// The uplink's UE address is the source unless the (swapped) filter
@@ -5144,54 +5186,8 @@ func parsePDI(p *pdrReq, children []*ie.IE) error {
 			}
 			p.reference = interfaceTypeReference(v)
 		case ie.UEIPAddress:
-			fields, err := c.UEIPAddress()
-			if err != nil {
-				return fmt.Errorf("UE IP address: %w", err)
-			}
-			// 8.2.62's bit 3 names the side the address appears on; it is only
-			// read here, in the PDI (the spec says to set it 0 elsewhere).
-			p.ueIPDst = c.HasSD()
-			p.hasUEIP = true
-			if c.HasCHV4() || c.HasCHV6() {
-				// CHV4/CHV6 (TS 29.244 8.2.62): the SMF asks the UP function to
-				// choose an address of that family -- the UEIP feature, which
-				// this UP neither implements nor advertises. The other family's
-				// address may well be present, as it is in a dual-stack session
-				// where the SMF gives V4 and asks for V6, so these bits are what
-				// says a request was made at all: reading the IE by its
-				// addresses accepts the session and answers a success the SMF
-				// reads as "the UP chose one", an address it would never learn.
-				return fmt.Errorf("%w: the UE IP address IE asks the UP function to allocate an address", errNotExpressible)
-			}
-			switch {
-			case len(fields.IPv4Address) == 4:
-				if a, ok := netip.AddrFromSlice(fields.IPv4Address); ok {
-					if a.IsUnspecified() {
-						// The V4 flag with no address bytes parses as 0.0.0.0:
-						// a rule keyed on that matches no packet, so the session
-						// would stand while carrying nothing at all.
-						return fmt.Errorf("%w: the UE IP address is 0.0.0.0", errNotExpressible)
-					}
-					p.ueIP = a.Unmap()
-				}
-			case len(fields.IPv4Address) != 0:
-				return fmt.Errorf("%w: the UE IP address is %d bytes", errNotExpressible, len(fields.IPv4Address))
-			case len(fields.IPv6Address) != 0:
-				// The tables' address fields are four bytes: an IPv6 UE address
-				// has no form here, and reading the IE as "no address" would
-				// compile a rule that matches every session's packets.
-				return fmt.Errorf("%w: the UE IP address is IPv6", errNotExpressible)
-			default:
-				// Neither address is present. For CHV4/CHV6 (TS 29.244 8.2.62)
-				// that is the SMF asking the UP function to choose the address
-				// -- the UEIP feature, which this UP neither implements nor
-				// advertises -- because those bits suppress the address field.
-				// Reading it as "no address constraint" lets the session
-				// compile with the other direction's address and answers a
-				// success the SMF reads as "the UP chose one", an address it
-				// would never learn. An IE with nothing in it at all is no
-				// better.
-				return fmt.Errorf("%w: the UE IP address IE carries no address, and this UP does not allocate one", errNotExpressible)
+			if err := p.parseUEAddress(c); err != nil {
+				return err
 			}
 		case ie.SDFFilter:
 			fields, err := c.SDFFilter()
@@ -5967,10 +5963,11 @@ type sdfFilter struct {
 	// other PDRs of the flow name the ID alone. bare is such a reference, until
 	// resolveSDFIDs has copied the definition into it; via marks the copy, so
 	// that only a PDR's own flow description is a definition.
-	id    uint32
-	hasID bool
-	bare  bool
-	via   bool
+	id          uint32
+	hasID       bool
+	bare        bool
+	via         bool
+	protoFamily uint8 // a named ICMP or ICMPv6 protocol also constrains IP family
 }
 
 // resolveSDFIDs fills in the PDRs that name a bidirectional SDF filter by its
@@ -6098,7 +6095,9 @@ func parseFlowDescription(fd string) (*sdfFilter, error) {
 	case "udp":
 		f.proto, f.protoOK = 17, true
 	case "icmp":
-		f.proto, f.protoOK = 1, true
+		f.proto, f.protoFamily, f.protoOK = 1, 4, true
+	case "icmpv6", "ipv6-icmp":
+		f.proto, f.protoFamily, f.protoOK = 58, 6, true
 	default:
 		n, err := strconv.ParseUint(fields[i], 10, 8)
 		if err != nil {
@@ -6179,7 +6178,8 @@ func parseFilterAddr(word string) (netip.Prefix, bool, int, error) {
 	if err != nil {
 		return netip.Prefix{}, false, 0, fmt.Errorf("invalid address %q", word)
 	}
-	return netip.PrefixFrom(a.Unmap(), a.BitLen()), false, 1, nil
+	a = a.Unmap()
+	return netip.PrefixFrom(a, a.BitLen()), false, 1, nil
 }
 
 // portRange is one port of a flow description: an inclusive range whose two

@@ -893,9 +893,8 @@ type graphArgs struct {
 	endMarker      string
 }
 
-// The PDR key fields every appliance table has: UpfSessionAppliance packs its
-// rules in exactly this order (UpfSessionPdr), so -target session-major
-// takes no other.
+// Legacy graph field order. The production graph uses the normalized
+// dual-stack key and declares its field order explicitly.
 const (
 	defaultPDRFieldsUL = "src,dst,proto,sport,dport,fteid,qfi"
 	defaultPDRFieldsDL = "src,dst,proto,sport,dport,domain,fteid,qfi"
@@ -907,11 +906,10 @@ func graphConfig(a graphArgs) (session.Config, error) {
 	if a.target != "graph" && a.target != "appliance" && a.target != "session-major" {
 		return session.Config{}, fmt.Errorf("-target %q is graph, appliance or session-major", a.target)
 	}
+	if a.target != "graph" && (a.pdrFieldsUL != defaultPDRFieldsUL || a.pdrFieldsDL != defaultPDRFieldsDL) {
+		return session.Config{}, fmt.Errorf("-pdr-fields-ul and -pdr-fields-dl apply only to -target graph; %s has a fixed PDR key", a.target)
+	}
 	if a.target == "session-major" {
-		if a.pdrFieldsUL != defaultPDRFieldsUL || a.pdrFieldsDL != defaultPDRFieldsDL {
-			return session.Config{}, fmt.Errorf("-target session-major packs the PDR keys in the default field order: -pdr-fields-ul %q -pdr-fields-dl %q",
-				defaultPDRFieldsUL, defaultPDRFieldsDL)
-		}
 		l := a.sessions
 		if l.MaxSessions == 0 || l.MaxSessions > 1<<27-1 {
 			return session.Config{}, fmt.Errorf("-max-sessions %d is 1..%d", l.MaxSessions, 1<<27-1)
@@ -937,18 +935,18 @@ func graphConfig(a graphArgs) (session.Config, error) {
 	if !hasN3 {
 		return session.Config{}, fmt.Errorf("-fteid-address: an N3 endpoint is required")
 	}
-	// Each table matches the inner IPv4 packet: the UE address on the side the
-	// PDI names, and the SDF tuple where a filter constrains it
-	// (docs/design.md, "The key"). A graph that also classifies by route domain
-	// or by the tunnel the packet arrived on says so in its own field list --
-	// the manifests declare the offsets, and these flags mirror them.
-	upFields, err := parsePDRFields(a.pdrFieldsUL)
-	if err != nil {
-		return session.Config{}, fmt.Errorf("-pdr-fields-ul: %w", err)
-	}
-	downFields, err := parsePDRFields(a.pdrFieldsDL)
-	if err != nil {
-		return session.Config{}, fmt.Errorf("-pdr-fields-dl: %w", err)
+	// Graph field order must match the manifest. Appliances use their fixed
+	// layout, selected by the compiler when no explicit fields are supplied.
+	var upFields, downFields []session.Field
+	if a.target == "graph" {
+		upFields, err = parsePDRFields(a.pdrFieldsUL)
+		if err != nil {
+			return session.Config{}, fmt.Errorf("-pdr-fields-ul: %w", err)
+		}
+		downFields, err = parsePDRFields(a.pdrFieldsDL)
+		if err != nil {
+			return session.Config{}, fmt.Errorf("-pdr-fields-dl: %w", err)
+		}
 	}
 	var domains *routing.Domains
 	if a.instances != "" {

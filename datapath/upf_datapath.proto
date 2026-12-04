@@ -581,9 +581,9 @@ message UpfSessionRange {
   uint64 low = 2;
   uint64 high = 3;
 }
-// A PDR rule as packed key bytes in the PDR key field order: UL 18 bytes
-// (src 4, dst 4, proto 1, sport 2, dport 2, context 4, qfi 1), DL 22 (src,
-// dst, proto, sport, dport, route domain 4, context, qfi).
+// A PDR rule as packed key bytes in classifier field order. UL is 44 bytes:
+// src (8+8), dst (8+8), sport (2), dport (2), flow (8: family, protocol,
+// ports-valid, QFI, F-TEID context). DL appends route domain (4 bytes).
 message UpfSessionPdr {
   bool downlink = 1;
   bytes value = 2;

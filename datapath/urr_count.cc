@@ -17,11 +17,9 @@
 #include "framework/plugin.h"
 #include "framework/resource_codec.h"
 #include "utils/endian.h"
-#include "utils/ether.h"
-#include "utils/ip.h"
 #include "utils/time.h"
+#include "upf_appliance_frame.h"
 
-using bess::utils::be16_t;
 using bess::utils::be32_t;
 
 namespace dataplane = bess::dataplane;
@@ -49,27 +47,10 @@ const Commands UrrCount::cmds = {
 
 namespace {
 
-// The IP packet's octets: the IPv4 header's Total Length. The graph carries
-// frames -- an Ethernet header the framing adds -- and the volume an SMF
-// compares against its own count of the UE's octets must not carry it. A frame
-// this cannot read is counted as it is (no rule of this graph selects one).
+// Count the classified IP packet, not the Ethernet framing.
 uint64_t Octets(bess::PacketRef pkt) {
-  // The IPv4 header only has to sit in the first segment: a chained frame's
-  // header is in the head, which is what `head_len` measures.
-  constexpr size_t kHeaders = sizeof(bess::utils::Ethernet) + sizeof(bess::utils::Ipv4);
-  if (pkt.head_len() >= kHeaders) {
-    const auto *eth = pkt.head_data<const bess::utils::Ethernet *>();
-    if (eth->ether_type == be16_t(bess::utils::Ethernet::Type::kIpv4)) {
-      const auto *ip =
-          pkt.head_data<const bess::utils::Ipv4 *>(sizeof(*eth));
-      const uint16_t length = be16_t(ip->length).value();
-      if (length >= sizeof(bess::utils::Ipv4) &&
-          length <= pkt.total_len() - sizeof(*eth)) {
-        return length;
-      }
-    }
-  }
-  return pkt.total_len();
+  return upf::appliance::UsageOctets({pkt.head_data<const uint8_t *>(), pkt.head_len()},
+                                     pkt.total_len());
 }
 
 }  // namespace

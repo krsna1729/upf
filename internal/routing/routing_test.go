@@ -74,6 +74,7 @@ func TestAnInterfaceServesAPrefixOnce(t *testing.T) {
 		{"the same prefix twice", []string{"10.45.0.0/16", "10.45.0.0/16"}},
 		{"a wider prefix over a narrower one", []string{"10.45.0.0/16", "10.45.1.0/24"}},
 		{"a narrower prefix inside a wider one", []string{"10.45.1.0/24", "10.45.0.0/16"}},
+		{"an IPv6 prefix inside a wider one", []string{"2001:db8::/32", "2001:db8:1::/48"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, err := New([]Interface{{Instance: "internet", Domain: 0, Pool: pool(c.pool...)}}, 4)
@@ -106,7 +107,7 @@ func TestADeploymentTheRouterCannotHaveIsRefused(t *testing.T) {
 		{"a domain beyond the router's", []Interface{{Instance: "internet", Domain: 4}}, 4, "beyond the router's 4"},
 		{"no domains at all", []Interface{{Instance: "internet", Domain: 0}}, 0, "outside 1.."},
 		{"more domains than BESS has", []Interface{{Instance: "internet", Domain: 1}}, MaxDomains + 1, "outside 1.."},
-		{"an IPv6 pool", []Interface{{Instance: "internet", Pool: pool("2001:db8::/32")}}, 4, "not an IPv4 prefix"},
+		{"an IPv4-mapped IPv6 pool", []Interface{{Instance: "internet", Pool: pool("::ffff:10.45.0.0/112")}}, 4, "not a native IPv4 or IPv6 prefix"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, err := New(c.ifaces, c.maxDomains)
