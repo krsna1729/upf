@@ -81,6 +81,20 @@ MAC from ARP/ND. Decap relays a received End Marker through the transit or
 forwarding tunnel its F-TEID forwards into, in the packet path, from the
 relays the compiler writes with each F-TEID.
 
+`upfd` dials bessd in plaintext unless `-bess-tls-ca` is set. Keep plaintext
+for a co-located bessd, on a unix socket (`-bess unix:/run/bess/control.sock`)
+or loopback. For a bessd on another host, give the following:
+
+- `-bess-tls-ca`: the CA that signed bessd's server certificate. That
+  certificate must name the `-bess` host as a DNS or IP SAN (`localhost` for
+  `unix:`).
+- `-bess-tls-cert` and `-bess-tls-key`: when bessd requires mutual TLS, a
+  client certificate that bessd's client CA signed.
+
+`upfd` dials TLS 1.3 only. Go offers the `X25519MLKEM768` hybrid post-quantum
+key exchange by default. N3, N4 and N9 are 3GPP interfaces and are not covered
+here.
+
 `ci/session-path.sh` exercises a PFCP-programmed session on both synthetic
 packet chains and checks the End Marker. `ci/veth-port.sh` exercises a
 compiler-programmed session and routed egress on a real veth.
