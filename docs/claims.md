@@ -5,7 +5,7 @@ requirement, the evidence it cites and the last run's verdict are one record.
 Edit the JSON and re-run; never this file. Named tests and the narrative sit in
 the JSON, not here.
 
-**56 claims · 56 ok · 0 gap · 0 skip · 0 fail**
+**58 claims · 58 ok · 0 gap · 0 skip · 0 fail**
 
 `ok` proved by the evidence named · `gap` a documented missing capability ·
 `skip` needs an environment this run lacks · `FAIL` a regression.
@@ -56,7 +56,7 @@ The reference texts are in `docs/spec/`, with their official source URLs.
 - **status-27** · TS 29.244 V16.9.1 §8.2.26 — NOCP decides the Downlink Data Report; BUFF alone buffers silently · test
 - **status-30** · TS 29.244 V16.9.1 §8.2.41 — the Usage Report Trigger is octets 5-7 of its IE · test
 
-### Shared information elements · TS 29.244 V16.9.1 §8.2 · 10 claims (10 ok)
+### Shared information elements · TS 29.244 V16.9.1 §8.2 · 11 claims (11 ok)
 
 - **status-1** · TS 29.244 V16.9.1 §8.2.3 — an F-TEID with the CH flag (no TEID) is assigned one · test ×3 · lane
 - **status-2** · TS 29.244 V16.9.1 §8.2.3 — PDIs sharing a CHOOSE ID share one F-TEID · test ×5 · live test · lane
@@ -66,6 +66,7 @@ The reference texts are in `docs/spec/`, with their official source URLs.
 - **status-6** · TS 29.244 V16.9.1 §8.2.5 — a port range in an SDF filter matches as a range · test · lane
 - **status-7** · TS 29.244 V16.9.1 §8.2.5 — non-IPv4 UE addresses are refused by the IPv4 PDR key; SDF prefix host bits are canonicalized · test ×2
 - **status-23** · TS 29.244 V16.9.1 §8.2.62 — the UE IP S/D bit places the address on the right side of the key · test ×3
+- **status-46** · TS 29.244 V16.9.1 §8.2.62 — SMF-provisioned UE IPv6 prefixes select IPv6 subscriber traffic · test ×3 · lane
 - **status-9** · TS 29.244 V16.9.1 §8.2.62 — a PDI with no UE IP IE matches by its F-TEID · test
 - **status-29** · TS 38.415 V16.6.0 §5.5.3.3 — QFI 0 is valid; absence of a QFI is represented separately and omits the PDU Session Container · test · lane
 
@@ -132,7 +133,7 @@ run lacks.
 
 Audited 2026-10-20 against each project's checkout; cells are lower bounds (silence counts as absent). OAI's precedence credit is the simple-switch path -- its XDP array follows PFCP order; free5GC's three credits are in the gtp5g kernel module, its userspace tree has no matcher; open5gs' NI is a setup-time choice of the DNN's GTP-U resource and needs an external SMF to be exercised.
 
-**block 9** — IPv6 has three capabilities here: PFCP UE IPv6 address assignment, inner PDR matching, and N9 transport over IPv6. The endpoint-scoped GTP-U path supports IPv6 outer transport, including configured N9 endpoints, while the compiler refuses IPv6 UE-address PDRs rather than widen the four-byte WildcardMatch key. GtpuDecap accepts IPv6 inner packets, but no IPv6 UE PDR matches them. This earns 33 for outer/N9 transport only; UPG-VPP also scores 33.
+**block 9** — Subscriber IPv6 uses routed prefixes on N6. The UPF consumes the prefixes assigned by the SMF; it does not claim IPv6 address allocation or advertise IP6PL.
 
 **block 11** — Sub-features: Network Instance to route domain, and branching on N9. Ours: the instance selects the route domain and the egress (`ci/route-path.sh`, `ci/iface-path.sh`); one session's uplink PDRs split its traffic per packet between N6 and an N9 tunnel on one TEID (`ci/iface-path.sh` ulcl window; Mode 2 in `ci/veth-layouts.sh` on every layout), and the PSA side takes N9 arrivals to plain N6 egress (Mode 3, same process). The far end of each N9 tunnel is this UPF in the other role or a scripted peer, not a second UPF instance. OMEC has ULCL/N9 (50); nothing else claims it.
 

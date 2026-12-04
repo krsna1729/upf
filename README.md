@@ -69,6 +69,8 @@ ci/smoke-gtpu.sh
 
 # against a daemon that has deploy/upf.yaml applied
 ./upfd -bess 127.0.0.1:10514 -n4 0.0.0.0:8805 -node-id 10.0.0.1 \
+  -pdr-fields-ul src-hi,src-lo,dst-hi,dst-lo,sport,dport,flow \
+  -pdr-fields-dl src-hi,src-lo,dst-hi,dst-lo,sport,dport,flow,domain \
   -fteid-address 'endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1' \
   -fteid-address 'endpoint=2,reference=n9,transport-domain=2,source=core,ipv4=192.0.2.3' \
   -gtpu-decap decap0
@@ -80,6 +82,24 @@ deployment does not serve it. The graph's post-encap Router resolves the peer
 MAC from ARP/ND. Decap relays a received End Marker through the transit or
 forwarding tunnel its F-TEID forwards into, in the packet path, from the
 relays the compiler writes with each F-TEID.
+
+The production graph accepts SMF-provisioned IPv6 subscriber prefixes as well
+as IPv4 addresses. Route the subscriber prefixes on N6 through the UPF;
+this is routed IPv6, not proxy Neighbor Discovery for individual subscriber
+addresses. Custom IPv4-only graphs can keep their existing `-pdr-fields-*`
+settings. Update the plugin and controller together for appliance targets.
+
+GTP-U path monitoring is on whenever upfd has a datapath (`-bess`). It reads
+Echo Responses from the shipped manifests' `track_echo_responses` responder
+(`echo0` for `-target graph`, the `-appliance` module otherwise; name another
+with `-gtpu-path-monitor`) and sends Echo Requests through the routed
+transport injection sockets, so `-end-marker` is required. upfd sends a PFCP
+Node Report to the associated SMF on UDP 8805 when an in-use path fails, and
+a recovery report if the path returns within `-gtpu-path-recovery-window`.
+The SMF owns session cleanup. `-gtpu-path-monitor=off` disables monitoring
+for labs and custom graphs without those modules. See the
+[implementation plan](docs/ipv6-path-report-plan.md) for the protocol and lane
+boundaries.
 
 `upfd` dials bessd in plaintext unless `-bess-tls-ca` is set. Keep plaintext
 for a co-located bessd, on a unix socket (`-bess unix:/run/bess/control.sock`)

@@ -15,6 +15,12 @@
    "file": "docs/spec/29.281-v16.2.0.txt",
    "url": "https://www.3gpp.org/ftp/Specs/archive/29_series/29.281/29281-g20.zip"
   },
+  "TS 23.527": {
+   "version": "16.7.0",
+   "release": "16",
+   "file": "docs/spec/23.527-v16.7.0.txt",
+   "url": "https://www.3gpp.org/ftp/Specs/archive/23_series/23.527/23527-g70.zip"
+  },
   "TS 38.415": {
    "version": "16.6.0",
    "release": "16",
@@ -1118,7 +1124,7 @@
    },
    "clause": "8.2.62",
    "part": "ies",
-   "title": "**the S/D half is in**: the bit is read (`pdr.ueIPDst`) and the address goes into the key's destination field with the source left to the filter; a bit clear keeps the direction's own reading, which is what a PDI without it means. The bit also says an Access PDR's destination is not the session's UE address: it is neither inherited by a PDI that names none (such a session is refused, cause 73) nor asked of the interface's pool. A filter naming a destination the address is not inside is refused rather than read as one of the two. **IPv6 stands: refused**",
+   "title": "**the S/D half is in**: the bit is read (`pdr.ueIPDst`) and the address goes into the key's destination field with the source left to the filter; a bit clear keeps the direction's own reading, which is what a PDI without it means. The bit also says an Access PDR's destination is not the session's UE address: it is neither inherited by a PDI that names none (such a session is refused, cause 73) nor asked of the interface's pool. A filter naming a destination the address is not inside is refused rather than read as one of the two. IPv6 prefixes: see status-46",
    "declared": "",
    "spec": "TS 29.244",
    "messages": [
@@ -1126,8 +1132,8 @@
    ],
    "message": "Shared information elements",
    "statement": "8.2.62: the UE IP address has an S/D flag (bit 3: clear is a source, set a destination), IPv6 is a prefix (default /64, IPv6D/IP6PL lengths; only the prefix part matches)",
-   "detail": "**the S/D half is in**: the bit is read (`pdr.ueIPDst`) and the address goes into the key's destination field with the source left to the filter; a bit clear keeps the direction's own reading, which is what a PDI without it means. The bit also says an Access PDR's destination is not the session's UE address: it is neither inherited by a PDI that names none (such a session is refused, cause 73) nor asked of the interface's pool. A filter naming a destination the address is not inside is refused rather than read as one of the two. **IPv6 stands: refused**",
-   "effect": "an uplink PDR matching a *destination* address (the CP function's, for DHCP/RADIUS, 5.2.1's example) is keyed on the destination it named; the IPv6 prefix half (a framed route, a /64 for prefix delegation) is still the gap `docs/design.md` records",
+   "detail": "**the S/D half is in**: the bit is read (`pdr.ueIPDst`) and the address goes into the key's destination field with the source left to the filter; a bit clear keeps the direction's own reading, which is what a PDI without it means. The bit also says an Access PDR's destination is not the session's UE address: it is neither inherited by a PDI that names none (such a session is refused, cause 73) nor asked of the interface's pool. A filter naming a destination the address is not inside is refused rather than read as one of the two. IPv6 prefixes: see status-46",
+   "effect": "an uplink PDR matching a *destination* address (the CP function's, for DHCP/RADIUS, 5.2.1's example) is keyed on the destination it named; SMF-provisioned IPv6 prefixes are matched on the normalized layouts (status-46), while IP6PL prefix delegation remains unadvertised",
    "extra": [
     {
      "name": "evidence",
@@ -1227,7 +1233,7 @@
    "message": "Session Establishment",
    "statement": "5.2.1: packet processing is *session look-up, then the highest-precedence PDR of that session*",
    "detail": "`deploy/upf.yaml`'s `pdr_ul` key includes the inner 5-tuple, `fteid_context`, and QFI. Before this lookup, `GtpuDecap` admits the outer tunnel by `{endpoint_id,address_family,local_address,teid}` and writes the matched entry's compiler-allocated `context_id` into `fteid_context`. `ci/veth-port.sh` declares the matching field order and exercises session selection; `ci/interop/up.sh` uses graph-derived defaults.",
-   "effect": "Custom graphs must declare the same PDR field order as the `-pdr-fields-ul` and `-pdr-fields-dl` options. The defaults match `deploy/upf.yaml` and include the `fteid_context` admission context.",
+   "effect": "Custom graphs must declare the same PDR field order as the `-pdr-fields-ul` and `-pdr-fields-dl` options. The production graph uses the packed dual-stack field order shown in the README and carries the same F-TEID admission context.",
    "extra": [
     {
      "name": "evidence",
@@ -2378,11 +2384,11 @@
     "eUPF": "0",
     "OMEC": "0"
    },
-   "detail": "`GtpuDecap` parses IPv6 outer headers and accepts IPv6 inner packets; the compiler accepts an IPv6 Outer Header Creation peer (TestAnIPv6OuterHeaderCreationIsAnIPv6Tunnel) and `GtpuEncap` writes the IPv6 outer header, which `rt_transport` routes after resolving the peer by Neighbor Discovery (`ci/veth-transport.sh`, on a real veth). PFCP UE IPv6 address assignment and IPv6 UE PDR matching remain unsupported because the default WildcardMatch address fields are four-byte IPv4 fields. This scores 33 for outer/N9 transport only; UPG-VPP also scores 33.",
+   "detail": "Outer IPv6 tunnel transport is independent of the inner address family (`ci/veth-transport.sh`). The normalized graph and appliance targets accept SMF-provisioned IPv6 UE prefixes and match IPv6 inner packets (`ci/subscriber-ipv6.sh`).",
    "statement": "",
    "kind": "competition",
    "block": 9,
-   "field": "IPv6 has three capabilities here: PFCP UE IPv6 address assignment, inner PDR matching, and N9 transport over IPv6. The endpoint-scoped GTP-U path supports IPv6 outer transport, including configured N9 endpoints, while the compiler refuses IPv6 UE-address PDRs rather than widen the four-byte WildcardMatch key. GtpuDecap accepts IPv6 inner packets, but no IPv6 UE PDR matches them. This earns 33 for outer/N9 transport only; UPG-VPP also scores 33.",
+   "field": "Subscriber IPv6 uses routed prefixes on N6. The UPF consumes the prefixes assigned by the SMF; it does not claim IPv6 address allocation or advertise IP6PL.",
    "spec_version": "16.9.1",
    "release": "16",
    "file": "docs/spec/29.244-v16.9.1.txt",
@@ -2878,6 +2884,98 @@
    "message_spec": "TS 29.244",
    "message_spec_version": "16.9.1",
    "message_clause": "8.2.64"
+  },
+  {
+   "id": "status-46",
+   "scope": "status",
+   "evidence": [
+    "TestSubscriberIPv6PrefixForms",
+    "TestSubscriberIPv6SDFNarrowsOnlyItsFamilyAndKeepsPrecedence",
+    "TestSubscriberIPv6UpdateDeleteCostFollowsChangedSession",
+    "ci/subscriber-ipv6.sh"
+   ],
+   "part": "ies",
+   "title": "SMF-provisioned UE IPv6 prefixes select IPv6 subscriber traffic",
+   "statement": "When using UE IP address IE in a PDI to match packets, the UP function shall only use the IPv6 prefix part and ignore the interface identifier part.",
+   "detail": "The default /64 is matched by prefix in both directions. A dual-stack PDI produces family-scoped rules with one shared action. Modifying or deleting a session replaces or removes its rules together.",
+   "group": "datapath and deployment",
+   "messages": [
+    "Shared information elements"
+   ],
+   "message": "Shared information elements",
+   "kind": "conformance",
+   "clause": "8.2.62",
+   "spec": "TS 29.244",
+   "spec_version": "16.9.1",
+   "release": "16",
+   "file": "docs/spec/29.244-v16.9.1.txt",
+   "message_spec": "TS 29.244",
+   "message_spec_version": "16.9.1",
+   "message_clause": "8.2",
+   "result": {
+    "evidence": {
+     "TestSubscriberIPv6PrefixForms": {
+      "state": "ok"
+     },
+     "TestSubscriberIPv6SDFNarrowsOnlyItsFamilyAndKeepsPrecedence": {
+      "state": "ok"
+     },
+     "TestSubscriberIPv6UpdateDeleteCostFollowsChangedSession": {
+      "state": "ok"
+     }
+    },
+    "state": "ok"
+   }
+  },
+  {
+   "id": "status-47",
+   "scope": "status",
+   "evidence": [
+    "TestGTPUPathFailureAndRecoveryAreScoped",
+    "TestGTPUPathMembershipFollowsCommittedTunnels",
+    "TestGTPUPathProbeCountFollowsPathsNotSessions",
+    "TestNodePathReportsUseAssociatedSMFAndCorrelateResponses",
+    "TestNodePathReportStopsAtItsRetryLimit",
+    "ci/gtpu-path-echo.sh"
+   ],
+   "part": "messages",
+   "title": "an in-use GTP-U path failure is reported to the associated SMF",
+   "statement": "Upon detecting a GTP-U user plane path failure as specified in clause 5.2.2, the UPF shall report the user plane path failure to the SMF",
+   "detail": "Path monitoring is on by default wherever upfd has a datapath and sends Echo Requests over the configured transport domain. Failure and eligible recovery use PFCP Node Reports with the remote peer address; a timeout does not erase the PDU session.",
+   "group": "reports",
+   "messages": [
+    "PFCP Node Report"
+   ],
+   "message": "PFCP Node Report",
+   "kind": "conformance",
+   "clause": "5.4",
+   "spec": "TS 23.527",
+   "spec_version": "16.7.0",
+   "release": "16",
+   "file": "docs/spec/23.527-v16.7.0.txt",
+   "message_spec": "TS 29.244",
+   "message_spec_version": "16.9.1",
+   "message_clause": "7.4.5",
+   "result": {
+    "evidence": {
+     "TestGTPUPathFailureAndRecoveryAreScoped": {
+      "state": "ok"
+     },
+     "TestGTPUPathMembershipFollowsCommittedTunnels": {
+      "state": "ok"
+     },
+     "TestGTPUPathProbeCountFollowsPathsNotSessions": {
+      "state": "ok"
+     },
+     "TestNodePathReportsUseAssociatedSMFAndCorrelateResponses": {
+      "state": "ok"
+     },
+     "TestNodePathReportStopsAtItsRetryLimit": {
+      "state": "ok"
+     }
+    },
+    "state": "ok"
+   }
   }
  ],
  "aliases": {

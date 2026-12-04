@@ -122,12 +122,18 @@ sequenceDiagram
     UPFD->>DP: drain the responder's End Marker log
     UPFD->>SMF: Session Report Request (Usage Report, EMRRE)
     DP->>DP: decap relays through the F-TEID's forwarding tunnels (gate 3, em_relay)
+
+    Note over DP,SMF: GTP-U path failure and recovery (on by default)
+    UPFD->>DP: Echo Request per path in use, through the routed injection socket
+    UPFD->>DP: drain the responder's Echo Response log
+    UPFD->>SMF: Node Report Request (User Plane Path Failure or Recovery Report)
 ```
 
-Not implemented: User Plane Path Failure Node Reports, and forwarding to the
-CP function (Destination Interface 3 is refused, cause 73; see
-`docs/compliance.md`). End Marker *construction* on SNDEM is implemented
-(`session/endmarker.go`); it is a message this node sends, not a report.
+Not implemented: forwarding to the CP function (Destination Interface 3 is
+refused, cause 73; see `docs/compliance.md`). End Marker *construction* on
+SNDEM is implemented (`session/endmarker.go`); it is a message this node
+sends, not a report. Path monitoring's peer handling and limits are in
+`docs/ipv6-path-report-plan.md`.
 
 ## The packet path, and how its cost is proven
 
@@ -165,9 +171,12 @@ admitted DL packet leaves gate 1, decapsulated to an inner Ethernet frame.
 Unknown G-PDUs and packets the parser classifies as GTP-U control leave gate 2
 whole, for the responder. Malformed outer/GTP-U packets and non-IP inner
 payloads drop. Decap reads `endpoint_id` and writes `fteid_context` (the
-entry's `context_id`) and QFI metadata; PDR tables key on them after decap
-(7 fields UL, 8 DL with `route_domain`). BESS allocates offsets only for attributes with readers, so
-each graph must keep the readers declared for those fields.
+entry's `context_id`) and QFI metadata. The production graph's `UpfPdrParse`
+normalizes the inner IPv4 or IPv6 tuple before the generic WildcardMatch.
+The composite `flow` field includes family, protocol, port validity, QFI and
+the F-TEID context. The addresses each occupy two 8-byte fields; source and
+destination ports stay individually rangeable. The downlink also keys on the
+route domain. Use the manifest's field order on the controller.
 
 `GtpuResponder` answers Echo Requests and returns an Error Indication for an
 unknown G-PDU; it records peer Error Indications for the report tick. A received
