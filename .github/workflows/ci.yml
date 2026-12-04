@@ -53,11 +53,13 @@ env:
   GATING_LANES: >-
     ci/smoke-gtpu.sh ci/session-path.sh ci/route-path.sh ci/iface-path.sh
     ci/atsss-steer.sh
+    ci/subscriber-ipv6.sh ci/gtpu-path-echo.sh
   CORE_LANES: >-
     ci/smoke-gtpu.sh ci/session-path.sh ci/route-path.sh ci/iface-path.sh
     ci/session-instances.sh ci/session-live.sh ci/n4-path.sh
     ci/session-report.sh
     ci/meter-compose.sh ci/buffer-path.sh ci/atsss-steer.sh
+    ci/subscriber-ipv6.sh ci/gtpu-path-echo.sh
 
 jobs:
   units:
@@ -157,7 +159,7 @@ jobs:
         run: |
           sudo bash .ci/bess/env/install-deps.sh build
           sudo bash .ci/bess/env/install-deps.sh runtime
-          sudo apt-get install -y gcc-14 g++-14 ccache
+          sudo apt-get install -y gcc-14 g++-14 ccache python3-yaml
 
       # DPDK is keyed by what changes it, not by the pin: deps/dpdk.json, the
       # local patch series and the bootstrap script. A BESS pin that does not

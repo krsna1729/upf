@@ -76,6 +76,10 @@ lane     session-instances    664     # 458.8 / 526.1
 lane     session-live         664     # 460.9 / 525.3
 lane     n4-path              664     # 460.9 / 526.1
 lane     session-report       664     # 462.5 / 526.2
+# session-path.sh's IPv6 and Echo arms, measured 2026-12-04 on this tree
+# (BESS pin 0229926a): the largest of the lane's daemons.
+lane     subscriber-ipv6      800     # 485.9 / 636.0
+lane     gtpu-path-echo       800     # 461.5 / 637.2
 # above the ceiling: the graph's PacketStore refuses a pool smaller than twice
 # its max_packets (65536) plus its 4096-slot ingress ring (BESS 941feb51
 # core/modules/packet_store.cc:209-219), and bessd takes only a power of two
