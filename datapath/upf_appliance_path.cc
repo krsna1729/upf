@@ -173,7 +173,8 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
 
 void UpfAppliance::ControlGtpu(Context *ctx, bess::PacketRef p, State &s) {
   const gtpu::GtpuControlContext c{.port = port_, .recovery_time_stamp = stamp_,
-      .errors = errors_.get(), .end_markers = end_markers_.get(), .worker = ctx->wid.value()};
+      .errors = errors_.get(), .end_markers = end_markers_.get(), .worker = ctx->wid.value(),
+      .echo_responses = echo_responses_.get(), .echo_worker = 0};
   const auto v = gtpu::AnswerGtpuControl(p, c, [&] { return s.endpoint_id; });
   if (gtpu::IsGtpuReply(v)) { s.lane = Lane::kTransport; return; }
   // Verdict order is stable in the shared helper; every consumed/drop reason
@@ -181,6 +182,7 @@ void UpfAppliance::ControlGtpu(Context *ctx, bess::PacketRef p, State &s) {
   switch (v) {
     case gtpu::GtpuControlVerdict::kPeerErrorIndication: Drop(s, Reason::kControlPeerError); break;
     case gtpu::GtpuControlVerdict::kEndMarker: Drop(s, Reason::kControlEndMarker); break;
+    case gtpu::GtpuControlVerdict::kPeerEchoResponse: Drop(s, Reason::kControlEchoResponse); break;
     case gtpu::GtpuControlVerdict::kNotLinear: Drop(s, Reason::kControlNonlinear); break;
     case gtpu::GtpuControlVerdict::kMalformed: Drop(s, Reason::kControlMalformed); break;
     case gtpu::GtpuControlVerdict::kNotOurPort: Drop(s, Reason::kControlPort); break;

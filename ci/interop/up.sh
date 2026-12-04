@@ -160,7 +160,13 @@ else
   # The base path selects the old tunnel's domain-specific marker socket
   # (SNDEM); echo0's End Marker log (deploy/upf.yaml) feeds REEMR. decap0
   # relays received End Markers itself.
-  [ -n "$DATAPLANE" ] && UPFD_ARGS+=(-end-marker "$STATE/end-marker.sock" -gtpu-end-markers echo0)
+  # The routed sockets also carry the GTP-U path monitor's Echo Requests
+  # (on by default); without the dataplane there is no path to probe.
+  if [ -n "$DATAPLANE" ]; then
+    UPFD_ARGS+=(-end-marker "$STATE/end-marker.sock" -gtpu-end-markers echo0)
+  else
+    UPFD_ARGS+=(-gtpu-path-monitor off)
+  fi
   detach upfd "$BIN/upfd" "${UPFD_ARGS[@]}"
   wait_log "$LOGS/upfd.log" "n4 listening" 10 || { cat "$LOGS/upfd.log" >&2; die "upfd did not start"; }
   log "upfd up: N4 $N4_UPFD, node-id $UPF_IP, bess 127.0.0.1:$BESS_PORT"

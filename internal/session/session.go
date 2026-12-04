@@ -465,6 +465,10 @@ type Config struct {
 	// deletion is how the SMF gives memory back. upfd's is its heap check
 	// (cmd/upfd/admission.go).
 	Admit func() bool
+
+	// TransportPaths receives each committed membership delta under the
+	// compiler lock. It must not block on I/O or retain the borrowed slices.
+	TransportPaths func(removed, added []TransportPath)
 }
 
 // downlink is whether this PDR's packets travel toward the UE. Source
@@ -520,7 +524,8 @@ func (c Config) withDefaults() Config {
 // Compiler turns PFCP sessions into BESS state. It implements the N4 server's
 // session handler (internal/n4.SessionHandler).
 type Compiler struct {
-	cfg Config
+	cfg      Config
+	pathUses map[uint64][]TransportPath // opt-in committed references, not health state
 	// target names every table and command module the compilation uses
 	// (target.go): the graph's, or the appliance's.
 	target Target
@@ -1836,6 +1841,9 @@ func (c *Compiler) AssociationEnded(reason string) {
 // endedWith logs what became of one session when its association ended.
 func (c *Compiler) endedWith(s *Session, reason string, err error) {
 	if err != nil {
+		c.mu.Lock()
+		c.clearTransportPaths(s)
+		c.mu.Unlock()
 		c.log.Warn("session: dropping a session after the association ended",
 			"seid", s.LocalSEID, "reason", reason, "error", err)
 		return
@@ -2468,6 +2476,7 @@ func (c *Compiler) settle(s *Session, snap *modelSnapshot) {
 		s.pending = nil
 	}
 	c.track(s)
+	c.updateTransportPaths(s)
 	if snap != nil {
 		snap.release()
 		s.copies--
@@ -2482,6 +2491,7 @@ func (c *Compiler) settle(s *Session, snap *modelSnapshot) {
 // pinned) is not queued for allocation -- the pool never handed it out -- so
 // only its reservation ends.
 func (c *Compiler) releaseSession(s *Session) {
+	c.clearTransportPaths(s)
 	// The rule keys this session holds go with it: the deletion that called
 	// this erased them, and a claim kept past that would refuse another session
 	// the key for good. The keys are the session's own list, so a release costs

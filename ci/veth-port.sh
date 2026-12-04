@@ -353,7 +353,7 @@ fi
 # mirror the manifest's tables. It and n4bench are built here the way
 # ci/n4-path.sh builds them.
 (cd "$ROOT" && $GO build -o "$WORK/upfd" ./cmd/upfd && $GO build -o "$WORK/n4bench" ./cmd/n4bench)
-"$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "127.0.0.1:$BESS_PORT" \
+"$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "127.0.0.1:$BESS_PORT" -gtpu-path-monitor off \
   -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,instance=n6,ipv4=$N3_ADDR" \
   -fteid-address "endpoint=2,reference=n9,transport-domain=2,source=core,instance=n6,ipv4=$N9_IP" \
   -gtpu-decap decap0 -max-domains 4 \

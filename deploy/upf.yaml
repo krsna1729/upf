@@ -266,10 +266,11 @@ modules:
 
   - name: echo0
     mclass: GtpuResponder
-    arg: {track_errors: true, track_end_markers: true}
+    arg: {track_errors: true, track_end_markers: true, track_echo_responses: true}
     # No port argument: the standard GTP-U port 2152. track_end_markers reads
     # the endpoint_id the tags above write: the End Markers it records are what
-    # upfd -gtpu-end-markers drains and reports (REEMR).
+    # upfd -gtpu-end-markers drains and reports (REEMR). track_echo_responses
+    # feeds upfd's GTP-U path monitor (-gtpu-path-monitor, on by default).
 
   # A received End Marker on an F-TEID whose PDR forwards into a tunnel leaves
   # decap0 gate 3 once per tunnel, rewritten to it, with its transport domain

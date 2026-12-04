@@ -99,6 +99,7 @@ enum class Reason : size_t {
   // Not a packet: an End Marker relay no packet buffer was left for.
   kEndMarkerRelayUnsent,
   kSessionGone,
+  kControlEchoResponse,
   kCount
 };
 }  // namespace upf::appliance
@@ -126,6 +127,7 @@ class UpfAppliance : public Module {
   CommandResponse CommandGetChanges(const upf::pb::UrrCountCommandGetChangesArg &);
   CommandResponse CommandDrainErrors(const upf::pb::GtpuResponderCommandDrainErrorsArg &);
   CommandResponse CommandDrainEndMarkers(const upf::pb::GtpuResponderCommandDrainEndMarkersArg &);
+  CommandResponse CommandDrainEchoResponses(const upf::pb::GtpuResponderCommandDrainEchoResponsesArg &);
   CommandResponse CommandRelease(const bess::pb::PacketStoreCommandReleaseArg &);
   CommandResponse CommandDrop(const bess::pb::PacketStoreCommandDropArg &);
   CommandResponse CommandClear(const bess::pb::PacketStoreCommandClearArg &);
@@ -214,6 +216,7 @@ class UpfAppliance : public Module {
   bess::framework::Sized<upf::arp::EntriesResource> entries_;
   bess::framework::Sized<upf::datapath::ErrorIndicationLog> errors_;
   bess::framework::Sized<upf::datapath::EndMarkerLog> end_markers_;
+  bess::framework::Sized<upf::datapath::EchoResponseLog> echo_responses_;
   bess::framework::Sized<bess::route::Router> router_, transport_router_;
   std::vector<bess::framework::ResourceBinding> bindings_;
   std::vector<std::string> registered_;

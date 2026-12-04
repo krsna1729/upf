@@ -3,9 +3,11 @@
 #ifndef UPF_DATAPATH_GTPU_CONTROL_H_
 #define UPF_DATAPATH_GTPU_CONTROL_H_
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <ctime>
 #include <span>
 #include <utility>
 
@@ -20,22 +22,20 @@
 #include "utils/ip.h"
 
 // The GTP-U control path (TS 29.281 7.2, 7.3): the per-packet half of what
-// arrives on GtpuDecap gate 2 -- Echo Requests, peer Error Indications, End
-// Markers and valid G-PDUs whose endpoint-scoped F-TEID is not admitted. One
+// arrives on GtpuDecap gate 2 -- Echo messages, peer Error Indications, End
+// Markers and valid G-PDUs whose scoped F-TEID is not admitted. One
 // implementation for the GtpuResponder module and UpfAppliance: each owns its
 // counters and log and calls AnswerGtpuControl per packet.
 //
 // An Echo Request and an unknown G-PDU are answered in place: the request with
 // its Ethernet, IP and UDP addresses swapped, the type replaced, and the
-// lengths recomputed. An Echo Response keeps the S-flag field (5.1: an echo
-// sets it), sends TEID 0, and carries the two IEs 7.2.2 names: the mandatory
-// Recovery IE with a zero restart counter, and this node's Recovery Time Stamp
-// -- 17 bytes after the header. An Error Indication has S clear, TEID 0 (the
+// lengths recomputed. An Echo Response sets S and sends TEID 0 (5.1), the
+// mandatory Recovery IE with a zero restart counter (7.2.2), and this node's
+// Recovery Time Stamp. An Error Indication has S clear, TEID 0 (the
 // peer knows no tunnel toward this node), and one TEID IE naming the TEID it
 // used -- 5 bytes after the header. Both copy nothing but their tail, allocate
-// nothing, and read no session state. A peer Error Indication is counted and
-// an End Marker logged; neither is answered. Everything else is dropped, with
-// the reason in the verdict.
+// nothing, and read no session state. The other tracked control messages
+// are consumed as events, never answered.
 
 namespace upf::datapath {
 
@@ -78,6 +78,7 @@ enum class GtpuControlVerdict : uint8_t {
   // Consumed, never answered: drop the packet.
   kPeerErrorIndication,  // logged in GtpuControlContext::errors when set
   kEndMarker,            // logged in GtpuControlContext::end_markers when set
+  kPeerEchoResponse,     // logged in GtpuControlContext::echo_responses
   // Dropped.
   kNotLinear,        // a chained packet: the reply is written over one segment
   kMalformed,        // the tunnel codec or a GTP-U length/flag check refuses it
@@ -100,6 +101,8 @@ struct GtpuControlContext {
   ErrorIndicationLog *errors = nullptr;   // peer Error Indications; nullptr: not logged
   EndMarkerLog *end_markers = nullptr;    // End Markers; nullptr: not logged
   size_t worker = 0;                      // the ring this worker writes in either log
+  EchoResponseLog *echo_responses = nullptr;
+  size_t echo_worker = 0;
 };
 
 struct GtpuControlResult {
@@ -111,8 +114,7 @@ struct GtpuControlResult {
 // writable bytes follow it. A reply is written in place (into the tailroom
 // when it is longer than the request) and its length returned; the caller
 // sets the frame's length to it. `endpoint_of()` returns the logical endpoint
-// the packet arrived on (0: unknown) and is called only for an End Marker
-// that is logged.
+// the packet arrived on (0: unknown) for logged End Markers and Echo Responses.
 template <typename EndpointOf>
 GtpuControlResult AnswerGtpuControlFrame(std::span<uint8_t> frame, size_t tailroom,
                                          const GtpuControlContext &ctx,
@@ -151,6 +153,48 @@ GtpuControlResult AnswerGtpuControlFrame(std::span<uint8_t> frame, size_t tailro
       GetWire16(data + outer.l4_offset + 4) != outer.l4_length ||
       ((g[0] & 0x02) != 0 && gtpu_length < 4)) {
     return {Verdict::kMalformed};
+  }
+  if (g[1] == kGtpuEchoResponse && ctx.echo_responses != nullptr) {
+    constexpr size_t kMandatoryTail = 4 + 2;  // S fields and Recovery IE
+    if ((g[0] & 0xf7) != 0x32 || outer.first_fragment || GetWire32(g + 4) != 0 ||
+        gtpu_length < kMandatoryTail || gtp + tunnel::kGtpuBaseBytes + gtpu_length !=
+            size_t{outer.l4_offset} + outer.l4_length ||
+        gtp + tunnel::kGtpuBaseBytes + gtpu_length > len ||
+        outer.src_port != ctx.port || g[12] != kGtpuRecoveryIe) {
+      return {Verdict::kMalformed};
+    }
+    // The remaining IEs are optional TLVs. Never interpret the backward-
+    // compatibility Recovery IE's Restart Counter (7.2.2).
+    const size_t end = tunnel::kGtpuBaseBytes + gtpu_length;
+    for (size_t at = tunnel::kGtpuBaseBytes + kMandatoryTail; at < end;) {
+      if (g[at] < 128 || end - at < 3) return {Verdict::kMalformed};
+      at += 3 + GetWire16(g + at + 1);
+      if (at > end) return {Verdict::kMalformed};
+    }
+    const auto *udp = data + outer.l4_offset;
+    const bool ipv4 = outer.l3 == bess::packet::L3Kind::kIpv4;
+    if (!ipv4 || GetWire16(udp + 6) != 0) {
+      // For a non-jumbo UDP datagram the IPv4 pseudo-header sum is the
+      // same as for zero-extended 4-byte addresses in the IPv6 helper.
+      std::array<uint8_t, 16> src{}, dst{};
+      std::copy_n(outer.src.begin(), ipv4 ? 4 : 16, src.begin());
+      std::copy_n(outer.dst.begin(), ipv4 ? 4 : 16, dst.begin());
+      if (GetWire16(udp + 6) == 0 ||
+          Ipv6UdpChecksum(src.data(), dst.data(), udp, outer.l4_length) != 0xffff) {
+        return {Verdict::kMalformed};
+      }
+    }
+    const uint32_t endpoint = endpoint_of();
+    timespec received{};
+    if (endpoint != 0 && clock_gettime(CLOCK_MONOTONIC, &received) == 0) {
+      ctx.echo_responses->Record(ctx.echo_worker, {
+          .local = outer.dst, .remote = outer.src,
+          .received_ns = uint64_t(received.tv_sec) * 1000000000ULL + uint64_t(received.tv_nsec),
+          .endpoint_id = endpoint, .sequence = GetWire16(g + 8),
+          .family = static_cast<uint8_t>(ipv4 ? 4 : 6),
+      });
+    }
+    return {Verdict::kPeerEchoResponse};
   }
   // The peer could not reach a TEID this UPF sent to; record, never reply.
   if (g[1] == kGtpuErrorIndication) {

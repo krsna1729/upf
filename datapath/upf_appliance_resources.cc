@@ -574,6 +574,9 @@ CommandResponse UpfAppliance::InitResources(const upf::pb::UpfApplianceArg &arg)
   if (auto r = enroll(entries_.get()); !r) return CommandFailure(EEXIST, "%s", r.error().c_str());
   errors_ = memory.Create<upf::datapath::ErrorIndicationLog>("errors", dataplane::kMaxWorkers);
   end_markers_ = memory.Create<upf::datapath::EndMarkerLog>("end_markers", dataplane::kMaxWorkers);
+  if (arg.track_echo_responses()) {
+    echo_responses_ = memory.Create<upf::datapath::EchoResponseLog>("echo_responses", 1);
+  }
   return CommandSuccess();
 }
 
