@@ -1,0 +1,13 @@
+TS 33.310 V16.16.0 -- excerpt (clauses 6.1.3a); see README.md for provenance.
+
+6.1.3a	TLS entity certificate profile
+TLS client certificates shall be directly signed by the TLS client CA in the operator domain that the TLS client belongs to. TLS server certificates shall be directly signed by the TLS server CA in the operator domain that the TLS server belongs to.
+In addition to clause 6.1.1, the following requirements apply:
+-	For SIP domain certificates, the recommendations in RFC 5922 [21] and RFC 5924 [22] should be followed.
+-	Issuer name is the same as the subject name in the TLS CA certificate.
+-	Extensions:
+-	Optionally non critical authority key identifier;
+-	Optionally non critical subject key identifier;
+-	Mandatory critical key usage: At least digitalSignature shall be set;
+-	Optional non-critical extended key usage: If present, at least id-kp-serverAuth shall be set for TLS server certificates, and at least id-kp-clientAuth shall be set for TLS client certificates;
+-	Mandatory non-critical Distribution points: CRL distribution point.
