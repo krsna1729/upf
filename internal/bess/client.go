@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -63,9 +64,10 @@ type Client struct {
 // Dial connects to bessd's gRPC endpoint and reads its schema. Transactions
 // go over persistent streams, one per transaction the client lets in flight:
 // each stream carries one outstanding attempt with its own receipt, so the
-// bound and the stream count are the same number.
-func Dial(ctx context.Context, target string) (*Client, error) {
-	conn, err := sdk.DialTransactionStreams(target, kMaxInFlight)
+// bound and the stream count are the same number. opts carries, e.g., the
+// TLSCredentials of a TLS listener; without them the connection is plaintext.
+func Dial(ctx context.Context, target string, opts ...grpc.DialOption) (*Client, error) {
+	conn, err := sdk.DialTransactionStreams(target, kMaxInFlight, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("bess: dial %s: %w", target, err)
 	}

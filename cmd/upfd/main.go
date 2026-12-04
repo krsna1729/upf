@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/wmnsk/go-pfcp/ie"
+	"google.golang.org/grpc"
 
 	"github.com/krsna1729/upf/internal/bess"
 	"github.com/krsna1729/upf/internal/n4"
@@ -46,7 +47,11 @@ func run() error {
 	nodeID := flag.String("node-id", "", "Node ID this UP function advertises (IP address or FQDN); default: the -n4 address")
 	level := flag.String("log-level", "info", "log level: debug, info, warn, error")
 
-	bessAddr := flag.String("bess", "", "bessd's control_v2 gRPC address (host:port); empty: no datapath, sessions are refused")
+	bessAddr := flag.String("bess", "", "bessd's control_v2 gRPC address (host:port, or unix:PATH for a co-located bessd); empty: no datapath, sessions are refused")
+	bessTLSCA := flag.String("bess-tls-ca", "",
+		"PEM CA that signed bessd's certificate: dial -bess over TLS 1.3. The certificate must name the -bess host (localhost for unix:). Empty: plaintext")
+	bessTLSCert := flag.String("bess-tls-cert", "", "PEM client certificate for a bessd that requires mutual TLS (with -bess-tls-key)")
+	bessTLSKey := flag.String("bess-tls-key", "", "PEM private key for -bess-tls-cert")
 	var fteidAddresses entryList
 	flag.Var(&fteidAddresses, "fteid-address",
 		"repeatable endpoint=<id>,reference=<n3|n9>,transport-domain=<id>,source=<access|core>,instance=<name>,ipv4=<addr>,ipv6=<addr>; config/environment entries are ';'-separated")
@@ -295,12 +300,25 @@ func run() error {
 		defer j.Close()
 		checkpoint = j
 	}
+	if *bessAddr == "" && (*bessTLSCA != "" || *bessTLSCert != "" || *bessTLSKey != "") {
+		return errors.New("-bess-tls-ca, -bess-tls-cert and -bess-tls-key need -bess")
+	}
 	// The session layer, when there is one: the metrics endpoint reports what
 	// it holds whatever the run, and the reporting loop needs it to exist.
 	var compiler *session.Compiler
 	var admission *heapAdmissionRecovery
 	if *bessAddr != "" {
-		client, err := bess.Dial(ctx, *bessAddr)
+		var dial []grpc.DialOption
+		if *bessTLSCA != "" {
+			creds, err := bess.TLSCredentials(*bessTLSCA, *bessTLSCert, *bessTLSKey)
+			if err != nil {
+				return err
+			}
+			dial = append(dial, grpc.WithTransportCredentials(creds))
+		} else if *bessTLSCert != "" || *bessTLSKey != "" {
+			return errors.New("-bess-tls-cert and -bess-tls-key need -bess-tls-ca")
+		}
+		client, err := bess.Dial(ctx, *bessAddr, dial...)
 		if err != nil {
 			return err
 		}
