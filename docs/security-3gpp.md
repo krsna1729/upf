@@ -124,14 +124,18 @@ PDR, which adds per-packet cost to decap and needs the scale checklist.
 
 ## What this means for BESS D-214
 
-- **TLS 1.2.** TS 33.210 6.2.1 makes TLS 1.2 mandatory for a 3GPP TLS endpoint,
-  and TS 33.117 4.2.3.2.4 tests a management interface against that profile.
-  - If bessd's control API counts as the product's management interface, a
-    TLS 1.3-only listener fails step 2 of `TC_PROTECT_DATA_INFO_TRANSFER_1`.
-  - If it counts as internal to the product (upfd and bessd form one UPF), the
-    profile does not reach it.
-  - Either keep 1.3-only and state the boundary in the product documentation, or
-    add an explicit opt-in `--grpc_tls_min_version=1.2`. This needs a decision.
+- **TLS 1.2: decided, the TLS 1.3 minimum stays.** TS 33.210 6.2.1 makes TLS 1.2
+  mandatory only where a 3GPP specification points to its TLS profile. The control
+  API between upfd (or any SDK client) and bessd is internal to the UPF, not a 3GPP
+  reference point. N3, N4 and N9 use NDS/IP, which is IPsec, not TLS (TS 33.501 9.3,
+  9.9). TS 33.117 4.2.3.2.4 tests the product's management interface. The product
+  documentation must therefore say that bessd's control API is an internal interface,
+  not the management interface. A deployment that exposes it as the management
+  interface makes its own decision.
+- **The hybrid is preferred, not required.** With the default groups, a peer without
+  ML-KEM negotiates a classical TLS 1.3 group (`internal/bess/tls.go` sets only the
+  minimum version). Requiring the hybrid would be a separate group policy, and it
+  could not be combined with a TLS 1.2 minimum.
 - **Still open:** RBAC (TS 33.117 4.2.3.4.6.2), a documented list of logged
   security events (4.2.3.6.1), and revocation checking (TS 33.310 6.1.3a requires a
   CRL distribution point in certificates).
@@ -147,6 +151,7 @@ PDR, which adds per-packet cost to decap and needs the scale checklist.
    - the GTP-U filtering statement (TS 33.117 4.2.6.2.4);
    - the list of services and their default state (TS 33.117 4.3.2.1).
 4. A TEID uniqueness test at the maximum session count (TS 33.513 4.2.2.6).
-5. Decide TLS 1.2 on bessd's control API (above).
+5. Product documentation of the interface boundary: bessd's control API is internal,
+   not the management interface (above).
 6. If on-box N3/N9 IPsec is needed: an inline ESP design for BESS, with a scale
    review and measured crypto cost.
