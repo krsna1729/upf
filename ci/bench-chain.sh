@@ -41,19 +41,22 @@ MANIFEST=$(mktemp /tmp/upf-bench-XXXXXX.yaml)
 GPDU="AgAAAAABAgAAAAACCABFAABJAAFAAEAR6ngKFB4CChQeAQhoCGgANQAAMP8AJREiM0VFAAAlAAFAAEARILcKAAABCAgICATSADUAEQAAaGVsbG8tdXBm"
 # A deterministic malformed Ethernet/IPv4 frame: no IPv4 header follows EtherType.
 MALFORMED="AgAAAAABAgAAAAACCAA="
+# The inner Ethernet/IPv4 frame (10.0.0.1 -> 8.8.8.8/UDP, "hello-upf") the
+# encap-side variants feed GtpuEncap, which reads the inner EtherType.
+INNER="AgAAAAABAgAAAAACCABFAAAlAAFAAEARILcKAAABCAgICATSADUAEQAAaGVsbG8tdXBm"
 # The encap ActionId, as one SetMetadata argument.
 ATTRS='{attrs: [{name: action_id, size: 4, value_int: 1}]}'
 
 export LD_LIBRARY_PATH=$STAGE/lib:$DPDK_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 
 write_manifest() { # write_manifest <variant>; a "b1" suffix means Source burst 1
-  local v=$1 burst=32
-  case "$v" in *b1) burst=1; v=${v%b1};; esac
+  local v=$1 kind=$1 burst=32 # v names the modules; kind picks the chain
+  case "$kind" in *b1) burst=1; kind=${kind%b1};; esac
   local s=${1}_src # every module is <variant>_<role>: see the header
   {
     printf 'modules:\n'
     printf '  - {name: %s, mclass: Source, arg: {pkt_size: 87, burst: %s}}\n' "$s" "$burst"
-    case "$v" in
+    case "$kind" in
       sink)
         printf '  - {name: %s_sink, mclass: Sink}\n' "$v"
         printf 'connections:\n  - {upstream: %s, downstream: %s_sink}\n' "$s" "$v"
@@ -134,9 +137,9 @@ write_manifest() { # write_manifest <variant>; a "b1" suffix means Source burst 
         printf '  - {upstream: %s_bp, downstream: %s_md}\n' "$v" "$v"
         printf '  - {upstream: %s_md, downstream: %s_sink}\n' "$v" "$v"
         ;;
-      em) # the classifier alone, default gate: all packets miss
+      em) # the classifier alone: no rules, every packet misses to gate 0
         printf '  - {name: %s_rw, mclass: Rewrite, arg: {templates: ["%s"]}}\n' "$v" "$GPDU"
-        printf '  - {name: %s_em, mclass: ExactMatch, arg: {fields: [{offset: 26, num_bytes: 4}]}}\n' "$v"
+        printf '  - {name: %s_em, mclass: ExactMatch, arg: {fields: [{offset: 26, num_bytes: 4}], default_gate: 0}}\n' "$v"
         printf '  - {name: %s_sink, mclass: Sink}\n' "$v"
         printf 'connections:\n  - {upstream: %s, downstream: %s_rw}\n' "$s" "$v"
         printf '  - {upstream: %s_rw, downstream: %s_em}\n' "$v" "$v"
@@ -174,7 +177,7 @@ write_manifest() { # write_manifest <variant>; a "b1" suffix means Source burst 
         ;;
       *) echo "unknown variant $v" >&2; return 1 ;;
     esac
-    case "$v" in
+    case "$kind" in
       decap)
         printf 'resources:\n  %s_dec/fteids:\n    - key: {endpoint_id: 1, address_family: 4, local_address: "ChQeAQ==", teid: 287454021}\n      value: {direction: 0, context_id: 1}\n' "$v"
         ;;
