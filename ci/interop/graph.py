@@ -68,8 +68,10 @@ if "mclass: UpfAppliance" in text:
          f"mac_addr: '{n3_mac}', ip_addr: '{n3_ip}'", "N3 identity"),
         ("addresses: ['192.0.2.1/24',",
          f"addresses: ['{n3_ip}/24',", "N3 prefix"),
-        ("mac_addr: '02:00:00:00:06:01', ip_addr: '192.0.2.2', addresses: ['192.0.2.2/24']",
-         f"mac_addr: '{n6_mac}', ip_addr: '{dn_gw}', addresses: ['{dn_gw}/24']", "N6 identity"),
+        ("mac_addr: '02:00:00:00:06:01', ip_addr: '192.0.2.2'",
+         f"mac_addr: '{n6_mac}', ip_addr: '{dn_gw}'", "N6 identity"),
+        ("addresses: ['192.0.2.2/24',",
+         f"addresses: ['{dn_gw}/24',", "N6 prefix"),
         ("  upf/neighbors:\n    - {key: {id: 1}, value: {interface_id: 1, ipv4: '192.0.2.1'}}",
          f"  upf/neighbors:\n    - {{key: {{id: 1}}, value: {{interface_id: 1, ipv4: '{dn_ip}'}}}}", "N6 resolver"),
         ("  upf/transport_neighbors:\n    - {key: {id: 1}, value: {interface_id: 1, ipv4: '192.0.2.2'}}",
@@ -95,8 +97,8 @@ new = replace_once(
     "N6 Vif identity")
 new = replace_once(
     new,
-    r'^        - \{id: 1, egress_gate: 0, mac_addr: "02:00:00:00:06:01", addresses: \["192\.0\.2\.2(/\d+)"\]\}$',
-    rf'        - {{id: 1, egress_gate: 0, mac_addr: "{n6_mac}", addresses: ["{dn_gw}\1"]}}',
+    r'^        - \{id: 1, egress_gate: 0, mac_addr: "02:00:00:00:06:01", addresses: \["192\.0\.2\.2(/\d+)", ("[^"]*")\]\}$',
+    rf'        - {{id: 1, egress_gate: 0, mac_addr: "{n6_mac}", addresses: ["{dn_gw}\1", \2]}}',
     "N6 Router interface")
 new = replace_once(
     new,

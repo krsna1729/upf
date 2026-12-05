@@ -112,6 +112,8 @@ message GtpuResponderArg {
   // metadata GtpuDecap reads, so the responder must sit behind decap gate 2.
   // Off, an End Marker is dropped like any message the module does not answer.
   bool track_end_markers = 5;
+  // Record Echo Responses from the endpoint for an upfd path monitor.
+  bool track_echo_responses = 6;
 }
 
 // GtpuResponderCommandDrainErrorsArg takes nothing: a drain returns every Error
@@ -143,6 +145,21 @@ message GtpuResponderCommandDrainEndMarkersResponse {
   repeated EndMarker end_markers = 1;
   // Events lost to a full per-worker ring since the module started.
   uint64 dropped = 2;
+}
+
+message GtpuResponderCommandDrainEchoResponsesArg {}
+
+// Consumes the validated Echo Responses received since the previous drain.
+message GtpuResponderCommandDrainEchoResponsesResponse {
+  message EchoResponse {
+    uint32 endpoint_id = 1;
+    bytes local_address = 2;   // 4 or 16 octets, in network byte order
+    bytes remote_address = 3;  // same family as local_address
+    uint32 sequence = 4;      // GTP-U sequence, 16 bits
+    uint64 received_ns = 5;   // CLOCK_MONOTONIC on the datapath host
+  }
+  repeated EchoResponse responses = 1;
+  uint64 dropped = 2;  // events lost to a full ring since startup
 }
 
 // GtpuEncapArg configures encapsulation; addresses are supplied per tunnel.
@@ -510,6 +527,7 @@ message UpfApplianceArg {
   // and per-flow limits (1024-ID pages admitted on upsert, retained to teardown).
   // meter.capacity sizes shared meters ("upf/meters"); encap.max_tunnels must be 0.
   UpfApplianceSessionArg session = 16;
+  bool track_echo_responses = 17;
 }
 
 // UpfSessionAppliance's session store. Session id s owns one fixed stride of a
@@ -581,9 +599,9 @@ message UpfSessionRange {
   uint64 low = 2;
   uint64 high = 3;
 }
-// A PDR rule as packed key bytes in the PDR key field order: UL 18 bytes
-// (src 4, dst 4, proto 1, sport 2, dport 2, context 4, qfi 1), DL 22 (src,
-// dst, proto, sport, dport, route domain 4, context, qfi).
+// A PDR rule as packed key bytes in classifier field order. UL is 44 bytes:
+// src (8+8), dst (8+8), sport (2), dport (2), flow (8: family, protocol,
+// ports-valid, QFI, F-TEID context). DL appends route domain (4 bytes).
 message UpfSessionPdr {
   bool downlink = 1;
   bytes value = 2;

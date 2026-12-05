@@ -155,6 +155,15 @@ func run() error {
 			"tick (its track_end_markers argument). An End Marker on a PDR's local F-TEID is "+
 			"reported as a Usage Report with the EMRRE trigger for each URR of that PDR that "+
 			"asks for REEMR (TS 29.244 8.2.19, 8.2.41). Empty: a URR that asks for REEMR is refused")
+	pathResponder := flag.String("gtpu-path-monitor", "auto",
+		"GTP-U module whose track_echo_responses log feeds N3/N9 path failure and recovery reports (TS 23.007 20.3.1, TS 23.527 5.4). "+
+			"auto: echo0 with -target graph, the -appliance module otherwise; on whenever -bess is set, and then needs -end-marker. off: no path monitoring")
+	pathInterval := flag.Duration("gtpu-echo-interval", minEchoInterval,
+		"minimum time between new GTP-U Echo Requests per active path (at least 60s)")
+	pathT3 := flag.Duration("gtpu-echo-t3", time.Second, "GTP-U Echo T3-RESPONSE timeout")
+	pathN3 := flag.Int("gtpu-echo-n3", 5, "GTP-U Echo N3-REQUESTS maximum number of attempts per Echo Request")
+	pathRecovery := flag.Duration("gtpu-path-recovery-window", 3*time.Minute,
+		"maximum reported outage duration eligible for a GTP-U path recovery report; match the SMF's policy (0: do not report recovery)")
 	metricsAddr := flag.String("metrics", "",
 		"serve this node's own numbers (Prometheus text format) on host:port; "+
 			"empty: no endpoint")
@@ -303,10 +312,16 @@ func run() error {
 	if *bessAddr == "" && (*bessTLSCA != "" || *bessTLSCert != "" || *bessTLSKey != "") {
 		return errors.New("-bess-tls-ca, -bess-tls-cert and -bess-tls-key need -bess")
 	}
+	pathModule, err := pathMonitorModule(*pathResponder, *target, *applianceModule, *bessAddr, *endMarker)
+	if err != nil {
+		return err
+	}
 	// The session layer, when there is one: the metrics endpoint reports what
 	// it holds whatever the run, and the reporting loop needs it to exist.
 	var compiler *session.Compiler
 	var admission *heapAdmissionRecovery
+	var paths *pathMonitor
+	var pathClient *bess.Client
 	if *bessAddr != "" {
 		var dial []grpc.DialOption
 		if *bessTLSCA != "" {
@@ -374,8 +389,30 @@ func run() error {
 			admission = newHeapAdmission(fraction, admittedSessionBytes, heap.read, log)
 			graph.Admit = admission.admit
 		}
+		if pathModule != "" {
+			paths, err = newPathMonitor(*pathInterval, *pathT3, *pathN3, *pathRecovery, graph.FTEIDEndpoints, log)
+			if err != nil {
+				return err
+			}
+			check, cancel := context.WithTimeout(ctx, time.Second)
+			_, _, err = client.DrainEchoResponses(check, pathModule)
+			cancel()
+			if err != nil {
+				return fmt.Errorf("GTP-U path monitor: module %q must record Echo Responses (its track_echo_responses argument), or set -gtpu-path-monitor=off: %w", pathModule, err)
+			}
+			graph.TransportPaths = paths.change
+			pathClient = client
+		}
 		cfg.Sessions = session.New(graph, client, log)
 		compiler = cfg.Sessions.(*session.Compiler)
+		if paths != nil {
+			check, cancel := context.WithTimeout(ctx, time.Second)
+			err := compiler.PreparePathEcho(check)
+			cancel()
+			if err != nil {
+				return fmt.Errorf("GTP-U path monitor: %w", err)
+			}
+		}
 		if admission != nil {
 			recoveryCtx, cancelRecovery := context.WithCancel(ctx)
 			recoveryDone := make(chan struct{})
@@ -493,6 +530,18 @@ func run() error {
 		log.Info("shutting down")
 		srv.Close()
 	}()
+	if paths != nil {
+		pathCtx, cancel := context.WithCancel(ctx)
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			paths.run(pathCtx, compiler, pathClient, pathModule, srv)
+		}()
+		defer func() {
+			cancel()
+			<-finished
+		}()
+	}
 
 	// The usage reporting loop: nothing else calls Evaluate, so without this
 	// run a URR measures and reports nothing at all (TS 29.244 5.2.2.2.1 --
@@ -893,9 +942,8 @@ type graphArgs struct {
 	endMarker      string
 }
 
-// The PDR key fields every appliance table has: UpfSessionAppliance packs its
-// rules in exactly this order (UpfSessionPdr), so -target session-major
-// takes no other.
+// Legacy graph field order. The production graph uses the normalized
+// dual-stack key and declares its field order explicitly.
 const (
 	defaultPDRFieldsUL = "src,dst,proto,sport,dport,fteid,qfi"
 	defaultPDRFieldsDL = "src,dst,proto,sport,dport,domain,fteid,qfi"
@@ -907,11 +955,10 @@ func graphConfig(a graphArgs) (session.Config, error) {
 	if a.target != "graph" && a.target != "appliance" && a.target != "session-major" {
 		return session.Config{}, fmt.Errorf("-target %q is graph, appliance or session-major", a.target)
 	}
+	if a.target != "graph" && (a.pdrFieldsUL != defaultPDRFieldsUL || a.pdrFieldsDL != defaultPDRFieldsDL) {
+		return session.Config{}, fmt.Errorf("-pdr-fields-ul and -pdr-fields-dl apply only to -target graph; %s has a fixed PDR key", a.target)
+	}
 	if a.target == "session-major" {
-		if a.pdrFieldsUL != defaultPDRFieldsUL || a.pdrFieldsDL != defaultPDRFieldsDL {
-			return session.Config{}, fmt.Errorf("-target session-major packs the PDR keys in the default field order: -pdr-fields-ul %q -pdr-fields-dl %q",
-				defaultPDRFieldsUL, defaultPDRFieldsDL)
-		}
 		l := a.sessions
 		if l.MaxSessions == 0 || l.MaxSessions > 1<<27-1 {
 			return session.Config{}, fmt.Errorf("-max-sessions %d is 1..%d", l.MaxSessions, 1<<27-1)
@@ -937,18 +984,18 @@ func graphConfig(a graphArgs) (session.Config, error) {
 	if !hasN3 {
 		return session.Config{}, fmt.Errorf("-fteid-address: an N3 endpoint is required")
 	}
-	// Each table matches the inner IPv4 packet: the UE address on the side the
-	// PDI names, and the SDF tuple where a filter constrains it
-	// (docs/design.md, "The key"). A graph that also classifies by route domain
-	// or by the tunnel the packet arrived on says so in its own field list --
-	// the manifests declare the offsets, and these flags mirror them.
-	upFields, err := parsePDRFields(a.pdrFieldsUL)
-	if err != nil {
-		return session.Config{}, fmt.Errorf("-pdr-fields-ul: %w", err)
-	}
-	downFields, err := parsePDRFields(a.pdrFieldsDL)
-	if err != nil {
-		return session.Config{}, fmt.Errorf("-pdr-fields-dl: %w", err)
+	// Graph field order must match the manifest. Appliances use their fixed
+	// layout, selected by the compiler when no explicit fields are supplied.
+	var upFields, downFields []session.Field
+	if a.target == "graph" {
+		upFields, err = parsePDRFields(a.pdrFieldsUL)
+		if err != nil {
+			return session.Config{}, fmt.Errorf("-pdr-fields-ul: %w", err)
+		}
+		downFields, err = parsePDRFields(a.pdrFieldsDL)
+		if err != nil {
+			return session.Config{}, fmt.Errorf("-pdr-fields-dl: %w", err)
+		}
 	}
 	var domains *routing.Domains
 	if a.instances != "" {

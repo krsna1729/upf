@@ -101,6 +101,7 @@
 #include "bess/sdk/client.h"
 #include "bench_sizing.h"
 #include "schema_types.h"
+#include "../upf_pdr_key.h"
 
 extern char **environ;
 
@@ -390,13 +391,15 @@ class Study {
     Mod(b, "decap0", "GtpuDecap", R"({"max_fteids": )" + fteidj + "}");
     Mod(b, "mt_ul_read", "MetadataTest",
         R"({"read": {"endpoint_id": 4, "fteid_context": 4, "qfi": 1}})");
+    Mod(b, "parse_ul", "UpfPdrParse", "{}");
+    Mod(b, "parse_dl", "UpfPdrParse", "{}");
     const std::string tuple =
-        R"({"offset": 26, "num_bytes": 4}, {"offset": 30, "num_bytes": 4}, {"offset": 23, "num_bytes": 1},)"
-        R"( {"offset": 34, "num_bytes": 2}, {"offset": 36, "num_bytes": 2})";
+        R"({"attr_name": "pdr_src_hi", "num_bytes": 8}, {"attr_name": "pdr_src_lo", "num_bytes": 8},)"
+        R"( {"attr_name": "pdr_dst_hi", "num_bytes": 8}, {"attr_name": "pdr_dst_lo", "num_bytes": 8},)"
+        R"( {"attr_name": "pdr_sport", "num_bytes": 2}, {"attr_name": "pdr_dport", "num_bytes": 2},)"
+        R"( {"attr_name": "pdr_flow", "num_bytes": 8})";
     Mod(b, "pdr_ul", "WildcardMatch",
-        R"({"fields": [)" + tuple +
-            R"(, {"attr_name": "fteid_context", "num_bytes": 4}, {"attr_name": "qfi", "num_bytes": 1}],)"
-            R"( "max_tuples": )" + ul_tuples + R"(, "result_fields": [)"
+        R"({"fields": [)" + tuple + R"(], "max_tuples": )" + ul_tuples + R"(, "result_fields": [)"
             R"({"attr_name": "action_id", "value_offset": 0, "num_bytes": 4},)"
             R"( {"attr_name": "meter_id", "value_offset": 4, "num_bytes": 8, "reference": "mt_ul/meters", "reference_key": "BE32", "reference_count": 2},)"
             R"( {"attr_name": "next_hop_id", "value_offset": 12, "num_bytes": 4, "reference": "rt/next_hops", "reference_key": "BE32"},)"
@@ -418,8 +421,7 @@ class Study {
         R"({"fields": [{"offset": 12, "num_bytes": 2}], "default_gate": 1})");
     Mod(b, "pdr_dl", "WildcardMatch",
         R"({"fields": [)" + tuple +
-            R"(, {"attr_name": "route_domain", "num_bytes": 4}, {"attr_name": "fteid_context", "num_bytes": 4},)"
-            R"( {"attr_name": "qfi", "num_bytes": 1}], "max_tuples": )" + dl_tuples +
+            R"(, {"attr_name": "route_domain", "num_bytes": 4}], "max_tuples": )" + dl_tuples +
             R"(, "result_fields": [)"
             R"({"attr_name": "action_id", "value_offset": 0, "num_bytes": 4},)"
             R"( {"attr_name": "meter_id", "value_offset": 4, "num_bytes": 8, "reference": "mt_dl/meters", "reference_key": "BE32", "reference_count": 2},)"
@@ -452,8 +454,10 @@ class Study {
     C("n3_ipv6_sort", 0, "sink_other");  // IPv6 ND: the graph's ND branch
     C("n3_ipv6_sort", 1, "decap0");
     C("decap0", 0, "mt_ul_read");
-    C("mt_ul_read", 0, "pdr_ul");
-    C("decap0", 1, "pdr_dl");
+    C("mt_ul_read", 0, "parse_ul");
+    C("parse_ul", 0, "pdr_ul");
+    C("decap0", 1, "parse_dl");
+    C("parse_dl", 0, "pdr_dl");
     C("decap0", 2, "sink_resp");  // echo0 in the deployment
     C("pdr_ul", 0, "mt_ul");
     C("mt_ul", 0, "cnt_ul");
@@ -467,7 +471,7 @@ class Study {
     C("vif_n6", 0, "sink_other");
     C("vif_n6", 1, "n6_ipv6_sort");
     C("n6_ipv6_sort", 0, "sink_other");
-    C("n6_ipv6_sort", 1, "pdr_dl");
+    C("n6_ipv6_sort", 1, "parse_dl");
     C("pdr_dl", 0, "mt_dl");
     C("mt_dl", 0, "cnt_dl");
     C("mt_dl", 1, "cnt_dl");
@@ -582,8 +586,7 @@ class Study {
       return out + "]";
     }
     std::string WildcardKey() const {
-      const std::vector<size_t> widths = dl ? std::vector<size_t>{4,4,1,2,2,4,4,1}
-                                             : std::vector<size_t>{4,4,1,2,2,4,1};
+      const auto widths = upf::appliance::PdrFieldWidths(dl);
       auto fields = [&](const std::string &bytes) {
         std::string out = "[";
         size_t off = 0;
@@ -603,7 +606,24 @@ class Study {
              R"(", "ranges": )" + RangesJson() +
              R"(, "priority": 4294967294, "gate": 0, "action": )" + (dl ? "2}" : "1}");
     }
+
+    void Field32(size_t off, uint32_t m, uint32_t v) {
+      mask.replace(off, 4, Be32(m));
+      value.replace(off, 4, Be32(v & m));
+    }
   };
+
+  static SdfPdr DefaultPdr(uint32_t s, bool dl) {
+    using namespace upf::appliance;
+    const size_t size = dl ? kPdrDlBytes : kPdrUlBytes;
+    SdfPdr p{dl, std::string(size, '\0'), std::string(size, '\0'), {}};
+    p.Field32(dl ? 16 : 0, 0xffffffffu, kUeBase + s);
+    p.mask[kPdrFlowOffset] = static_cast<char>(0xff);
+    p.value[kPdrFlowOffset] = 4;
+    p.Field32(kPdrFlowOffset + 4, 0xffffffffu, dl ? 0 : s + 1);
+    if (dl) p.Field32(kPdrUlBytes, 0xffffffffu, 0);
+    return p;
+  }
 
   // Keep each session's default PDR and add one overlapping, winning SDF PDR
   // per direction. The same packed rule feeds both wire contracts. Shape
@@ -615,32 +635,28 @@ class Study {
   // No shared rule is added: it would change the controlled miss population.
   SdfPdr MixedPdr(uint32_t s, bool dl) const {
     const uint32_t shape = s % o_.mask_mix;
-    SdfPdr p{dl, std::string(dl ? 22 : 18, '\0'), std::string(dl ? 22 : 18, '\0'), {}};
-    auto field32 = [&](size_t off, uint32_t mask, uint32_t value) {
-      p.mask.replace(off, 4, Be32(mask));
-      p.value.replace(off, 4, Be32(value & mask));
-    };
-    field32(dl ? 4 : 0, 0xffffffffu, kUeBase + s);
-    if (!dl) field32(13, 0xffffffffu, s + 1);  // admitted F-TEID context
-    else field32(13, 0xffffffffu, 0);          // route-domain guard
+    using upf::appliance::kPdrFlowOffset;
+    SdfPdr p = DefaultPdr(s, dl);
+    p.mask[kPdrFlowOffset + 2] = static_cast<char>(0xff);
+    p.value[kPdrFlowOffset + 2] = 1;
     const unsigned prefix = 16 + (shape & 15);
-    field32(dl ? 0 : 4, 0xffffffffu << (32 - prefix), 0x08080808u);
+    p.Field32(dl ? 0 : 16, 0xffffffffu << (32 - prefix), 0x08080808u);
     if ((shape & 16) == 0) {
-      p.mask[8] = static_cast<char>(0xff);
-      p.value[8] = 17;
+      p.mask[kPdrFlowOffset + 1] = static_cast<char>(0xff);
+      p.value[kPdrFlowOffset + 1] = 17;
     }
     if ((shape & 32) == 0) {
-      p.mask.back() = p.value.back() = static_cast<char>(0xff);  // absent QFI
+      p.mask[kPdrFlowOffset + 3] = p.value[kPdrFlowOffset + 3] = static_cast<char>(0xff);
     }
-    p.ranges = {{3, 4096 + (shape & 15), 8191 - (shape & 15)},
-                {4, 48 + (shape % 4), 63 - (shape % 4)}};
+    p.ranges = {{4, 4096 + (shape & 15), 8191 - (shape & 15)},
+                {5, 48 + (shape % 4), 63 - (shape % 4)}};
     return p;
   }
   // variant (--rewrite): the session's meters carry committed_burst
   // 1000000001 instead of 1000000000 -- a real modify of the live session
   // whose stream and counters are unchanged (the rates never bind).
   void Entries(uint32_t s, bool erase, const Emit &emit, bool variant = false) {
-    const uint32_t ue = kUeBase + s, teid = kTeidBase + s, ctx = s + 1;
+    const uint32_t teid = kTeidBase + s, ctx = s + 1;
     const uint32_t a_ul = 2 * s + 1, a_dl = 2 * s + 2;
     const std::string meterv =
         std::string(R"({"tr_tcm": {"committed_rate": "1000000000000", "committed_burst": ")") +
@@ -662,11 +678,7 @@ class Study {
         emit("upf/sessions", *key, nullptr);
         return;
       }
-      const std::string f4("\xff\xff\xff\xff", 4), z(22, '\0');
-      const std::string ul_mask = f4 + z.substr(0, 9) + f4 + z.substr(0, 1);
-      const std::string ul_value = Be32(ue) + z.substr(0, 9) + Be32(ctx) + z.substr(0, 1);
-      const std::string dl_mask = z.substr(0, 4) + f4 + z.substr(0, 14);
-      const std::string dl_value = z.substr(0, 4) + Be32(ue) + z.substr(0, 14);
+      const auto ul = DefaultPdr(s, false), dl = DefaultPdr(s, true);
       const std::string value =
           R"({"fteids": [{"key": {"address_family": 4, "endpoint_id": 1, "local_address": "wAACAQ==", "teid": )" +
           std::to_string(teid) + R"(}, "entry": {"context_id": )" + std::to_string(ctx) +
@@ -675,9 +687,9 @@ class Study {
           R"(, "next_hop_id": 1, "pdr_qer": 1, "count": true}, {"action_id": )" + std::to_string(a_dl) +
           R"(, "next_hop_id": 2, "pdr_qer": 2, "count": true, "tunnel": {"local_address": "wAACAQ==",)"
           R"( "peer_address": "ChQeAg==", "teid": )" + std::to_string(kPeerTeidBase + s) +
-          R"(, "transport_route_domain": 1}}], "pdrs": [{"value": ")" + Base64(ul_value) +
-          R"(", "mask": ")" + Base64(ul_mask) + R"(", "priority": 4294967195, "gate": 0, "action": 1},)"
-          R"( {"downlink": true, "value": ")" + Base64(dl_value) + R"(", "mask": ")" + Base64(dl_mask) +
+          R"(, "transport_route_domain": 1}}], "pdrs": [{"value": ")" + Base64(ul.value) +
+          R"(", "mask": ")" + Base64(ul.mask) + R"(", "priority": 4294967195, "gate": 0, "action": 1},)"
+          R"( {"downlink": true, "value": ")" + Base64(dl.value) + R"(", "mask": ")" + Base64(dl.mask) +
           R"(", "priority": 4294967195, "gate": 0, "action": 2})" +
           (o_.mask_mix ? ", " + MixedPdr(s, false).SessionPdr() + ", " +
                              MixedPdr(s, true).SessionPdr() : "") + "]}";
@@ -703,13 +715,8 @@ class Study {
        "upf.pb.FteidEntry", R"({"context_id": )" + std::to_string(ctx) + R"(, "direction": 0})");
     op("cnt_ul/counters", "upf.pb.CounterKey", R"({"action_id": )" + std::to_string(a_ul) + "}",
        "upf.pb.CounterEntry", "{}");
-    const std::string z4 = R"({"value_bin": "AAAAAA=="})", z2 = R"({"value_bin": "AAA="})",
-                      z1 = R"({"value_bin": "AA=="})", f4 = R"({"value_bin": "/////w=="})";
-    const auto bin = [](const std::string &s) { return R"({"value_bin": ")" + Base64(s) + R"("})"; };
     op("pdr_ul/rules", "WildcardMatchRuleKey",
-       R"({"masks": [)" + f4 + "," + z4 + "," + z1 + "," + z2 + "," + z2 + "," + f4 + "," + z1 +
-           R"(], "values": [)" + bin(Be32(ue)) + "," + z4 + "," + z1 + "," + z2 + "," + z2 + "," +
-           bin(Be32(ctx)) + "," + z1 + "]}",
+       DefaultPdr(s, false).WildcardKey(),
        "WildcardMatchRuleValue",
        R"({"gate": 0, "priority": 4294967195, "result": ")" +
            Base64(Be32(a_ul) + Be32(a_ul) + Be32(0) + Be32(1) + Be32(0)) + R"("})");
@@ -720,9 +727,7 @@ class Study {
        R"({"local_address": "wAACAQ==", "peer_address": "ChQeAg==", "teid": )" +
            std::to_string(kPeerTeidBase + s) + R"(, "transport_route_domain": 1})");
     op("pdr_dl/rules", "WildcardMatchRuleKey",
-       R"({"masks": [)" + z4 + "," + f4 + "," + z1 + "," + z2 + "," + z2 + "," + z4 + "," + z4 +
-           "," + z1 + R"(], "values": [)" + z4 + "," + bin(Be32(ue)) + "," + z1 + "," + z2 + "," +
-           z2 + "," + z4 + "," + z4 + "," + z1 + "]}",
+       DefaultPdr(s, true).WildcardKey(),
        "WildcardMatchRuleValue",
        R"({"gate": 0, "priority": 4294967195, "result": ")" +
            Base64(Be32(a_dl) + Be32(a_dl) + Be32(0) + Be32(2) + Be32(0) + Be32(0)) + R"("})");

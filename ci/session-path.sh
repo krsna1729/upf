@@ -7,6 +7,8 @@
 #
 #   ci/session-path.sh                    # default stage: the main checkout's installed stage
 #   STAGE=/some/prefix ci/session-path.sh # any installed bess-dev prefix
+#   UPF_SUBSCRIBER_IPV6=1 ci/session-path.sh  # dual-stack session, inner IPv6
+#   UPF_GTPU_ECHO=1 ci/session-path.sh        # routed path Echo round trip
 #
 # Two halves, deliberately: the Go test programs the session and reads the
 # daemon's own counters (zero before the session exists, non-zero after), and
@@ -43,8 +45,16 @@ mkdir -p "$GLOG_log_dir"
 GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} mise which go 2>/dev/null || echo go)}
 SECONDS_RUN=${SECONDS_RUN:-3}
 
+if [ "${UPF_GTPU_ECHO:-0}" = 1 ] &&
+   { [ "$TARGET" != graph ] || [ "${UPF_SUBSCRIBER_IPV6:-0}" = 1 ]; }; then
+  echo "The GTP-U Echo lane needs the graph target and its own fixture" >&2
+  exit 2
+fi
 BESSCTL=$STAGE/bin/bessctl
 LOG=$(mktemp "$TMPDIR/upf-path-XXXXXX.log")
+if [ "${UPF_SUBSCRIBER_IPV6:-0}" = 1 ]; then
+  BESSD_STDBUF=1
+fi
 PIDFILE=$(mktemp "$TMPDIR/upf-path-XXXXXX.pid")
 
 bessd_start "$LOG" "$PIDFILE" || exit 1
@@ -64,21 +74,49 @@ fi
 # binds, so a second daemon on the host using the graph's own path would take
 # this run's socket.
 MARKER_SOCK=$ROOT/build/run/end-marker-$BESS_PORT.sock
+RELAY_SOCK=
+if [ "$TARGET" != graph ] || [ "${UPF_GTPU_ECHO:-0}" = 1 ]; then
+  RELAY_SOCK=$MARKER_SOCK.relay
+fi
 mkdir -p "$ROOT/build/run"
 RENDERED=$ROOT/build/run/$(basename "$GRAPH" .yaml)-$BESS_PORT.yaml
 sed "s|/tmp/upf-end-marker.sock|$MARKER_SOCK|" "$GRAPH" >"$RENDERED"
+if [ "${UPF_SUBSCRIBER_IPV6:-0}" = 1 ]; then
+  python3 "$ROOT/ci/subscriber-ipv6.py" "$RENDERED" "$TARGET" "$ROOT/deploy/upf.yaml"
+fi
+if [ "${UPF_GTPU_ECHO:-0}" = 1 ]; then
+  python3 "$ROOT/ci/path-echo-graph.py" "$RENDERED" "$RELAY_SOCK"
+fi
 "$BESSCTL" -s "$SERVER" validate "$RENDERED" >/dev/null
 bessd_apply "$RENDERED"
 
-# The appliance graphs' End Marker relay tap (relay_tap), rendered with the
-# marker socket; the relay test skips without it (the graph target's relay is
-# ci/iface-path.sh's and ci/veth-layouts.sh's).
-RELAY_SOCK=
-if [ "$TARGET" != graph ]; then RELAY_SOCK=$MARKER_SOCK.relay; fi
 
 # The Go half: the control arm (counters zero), the session, then the counters
 # again. Run from the repository root so the module and its workspace resolve.
 cd "$ROOT"
+if [ "${UPF_GTPU_ECHO:-0}" = 1 ]; then
+  UPF_BESS_TARGET=$SERVER UPF_END_MARKER_SOCK=$MARKER_SOCK UPF_ECHO_PEER_SOCK=$RELAY_SOCK \
+    "$GO" test "${GO_TEST_EXEC[@]}" ./internal/session/ -run '^TestLivePathEchoUsesTheTransportRouter$' -count=1 -v
+  check_clean_shutdown "$BESSD_PID"
+  rm -f "$LOG" "$PIDFILE"
+  exit 0
+fi
+if [ "${UPF_SUBSCRIBER_IPV6:-0}" = 1 ]; then
+  UPF_BESS_TARGET=$SERVER UPF_SUBSCRIBER_IPV6=1 "$GO" test "${GO_TEST_EXEC[@]}" \
+    ./internal/session/ -run '^TestLiveDualStackSubscriberCarriesIPv6$' -count=1 -v
+  . "$ROOT/ci/dumphex.sh"
+  ue='20 01 0d b8 00 45 00 00 00 00 00 00 00 00 00 02'
+  dn='20 01 0d b8 00 53 00 00 00 00 00 00 00 00 00 01'
+  if ! grep -Fq "11 3f $ue $dn" <<<"$(dump_hex dump_n6 "$LOG")" ||
+     ! grep -Fq "30 ff 00 3a 55 66 77 88 60 00 00 00 00 12 11 3f $dn $ue" <<<"$(dump_hex dump_d "$LOG")"; then
+    echo "IPv6 path: missing routed N6 packet or downlink G-PDU in $LOG" >&2
+    exit 1
+  fi
+  echo "IPv6 path: verified routed N6 and encapsulated N3 packets ($TARGET)"
+  check_clean_shutdown "$BESSD_PID"
+  rm -f "$LOG" "$PIDFILE"
+  exit 0
+fi
 MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} UPF_BESS_TARGET=$SERVER UPF_END_MARKER_SOCK=$MARKER_SOCK UPF_RELAY_SOCK=$RELAY_SOCK UPF_ROUTE_MODE=${ROUTE_MODE:-hop} \
   $GO test "${GO_TEST_EXEC[@]}" ./internal/session/ -run 'TestLiveSessionCarriesPackets.*|TestLiveSessionCarriesNothingOutsideAPortRange|TestLiveSessionCountsTheRulesATURReasures|TestLiveQuotaEvaluationStopsTheTraffic|TestLiveSessionSendsTheEndMarkerOnSNDEM|TestLiveErrorIndicationBecomesAnERIRReport|TestLiveEndMarkerBecomesAnEMRRReport|TestLiveEndMarkerIsRelayedBehindItsGPDUs|TestLiveGBRSplitsTheMeter|TestLiveQERDirectionalMetersRemainDeletable|TestLivePacketRateStopsTheTraffic' -count=1 -v
 

@@ -706,6 +706,9 @@ func (st *store) handles(s *Session, out []uint32) []uint32 {
 		if p.ext != 0 {
 			out = append(out, kindExt<<kindShift|p.ext)
 		}
+		if p.ue6 != 0 {
+			out = append(out, kindBlob<<kindShift|p.ue6)
+		}
 		if p.tunnelEnd != 0 {
 			out = append(out, kindEnd<<kindShift|p.tunnelEnd)
 		}

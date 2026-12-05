@@ -51,15 +51,19 @@ class GtpuResponder final : public Module {
   CommandResponse CommandDrainEndMarkers(
       const upf::pb::GtpuResponderCommandDrainEndMarkersArg &arg);
 
+  CommandResponse CommandDrainEchoResponses(
+      const upf::pb::GtpuResponderCommandDrainEchoResponsesArg &arg);
+
  private:
   uint16_t port_ = 0;  // the UDP port the messages must arrive on
   uint32_t stamp_ = 0; // seconds from 1900 to this entity's start (8.7)
   int reply_gate_attr_ = -1;  // optional ingress BE32 output gate
   // Admitted as "errors" (D-198).
   bess::framework::Sized<upf::datapath::ErrorIndicationLog> errors_;
-  int endpoint_attr_ = -1;  // "endpoint_id", read when End Markers are tracked
+  int endpoint_attr_ = -1;  // "endpoint_id" for received GTP-U control events
   // Admitted as "end_markers" (D-198).
   bess::framework::Sized<upf::datapath::EndMarkerLog> end_markers_;
+  bess::framework::Sized<upf::datapath::EchoResponseLog> echo_responses_;
 };
 
 #endif  // UPF_DATAPATH_GTPU_ECHO_H_

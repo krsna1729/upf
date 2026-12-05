@@ -6,6 +6,7 @@
 #include <format>
 #include <limits>
 #include "framework/plugin.h"
+#include "gtpu_echo_events.h"
 #include "utils/ip.h"
 
 using namespace upf::appliance;
@@ -61,6 +62,7 @@ const Commands UpfAppliance::cmds = {
     {"get_changes", "upf.pb.UrrCountCommandGetChangesArg", MODULE_CMD_FUNC(&UpfAppliance::CommandGetChanges), Command::THREAD_SAFE, "upf.pb.UrrCountCommandGetChangesResponse"},
     {"drain_errors", "upf.pb.GtpuResponderCommandDrainErrorsArg", MODULE_CMD_FUNC(&UpfAppliance::CommandDrainErrors), Command::THREAD_SAFE, "upf.pb.GtpuResponderCommandDrainErrorsResponse"},
     {"drain_end_markers", "upf.pb.GtpuResponderCommandDrainEndMarkersArg", MODULE_CMD_FUNC(&UpfAppliance::CommandDrainEndMarkers), Command::THREAD_SAFE, "upf.pb.GtpuResponderCommandDrainEndMarkersResponse"},
+    {"drain_echo_responses", "upf.pb.GtpuResponderCommandDrainEchoResponsesArg", MODULE_CMD_FUNC(&UpfAppliance::CommandDrainEchoResponses), Command::THREAD_SAFE, "upf.pb.GtpuResponderCommandDrainEchoResponsesResponse"},
     {"release", "bess.pb.PacketStoreCommandReleaseArg", MODULE_CMD_FUNC(&UpfAppliance::CommandRelease), Command::THREAD_SAFE},
     {"drop", "bess.pb.PacketStoreCommandDropArg", MODULE_CMD_FUNC(&UpfAppliance::CommandDrop), Command::THREAD_SAFE},
     {"clear", "bess.pb.PacketStoreCommandClearArg", MODULE_CMD_FUNC(&UpfAppliance::CommandClear), Command::THREAD_SAFE},
@@ -92,6 +94,8 @@ CommandResponse UpfAppliance::Init(const upb::UpfApplianceArg &arg) {
     return CommandFailure(EINVAL, "recovery_time_stamp exceeds 32 bits");
   stamp_ = stamp;
   port_ = arg.decap().port() ? arg.decap().port() : 2152;
+  if (arg.track_echo_responses() && port_ != bess::tunnel::kGtpuPort)
+    return CommandFailure(EINVAL, "path monitoring requires standard GTP-U port 2152");
   src_port_ = arg.encap().src_port();
   dst_port_ = arg.encap().dst_port() ? arg.encap().dst_port() : 2152;
   capacity_ = arg.counters().capacity() ? arg.counters().capacity() : 65536;
@@ -209,6 +213,10 @@ CommandResponse UpfAppliance::CommandDrainEndMarkers(const upb::GtpuResponderCom
   return CommandSuccess(out);
 }
 
+CommandResponse UpfAppliance::CommandDrainEchoResponses(const upb::GtpuResponderCommandDrainEchoResponsesArg &) {
+  return upf::datapath::DrainEchoResponseEvents(echo_responses_.get());
+}
+
 CommandResponse UpfAppliance::CommandGetDrops(const bess::pb::EmptyArg &) {
   static constexpr const char *names[] = {
     "unknown_input", "short_ethernet", "unknown_mac", "bad_vlan", "not_writable",
@@ -224,7 +232,7 @@ CommandResponse UpfAppliance::CommandGetDrops(const bess::pb::EmptyArg &) {
     "arp_unknown", "nd_unknown", "neighbor_input_full", "neighbor_tx_full", "neighbor_alloc",
     "neighbor_publish", "buffer_evicted", "buffer_expired", "buffer_dropped",
     "buffer_request_full", "buffer_state_full", "neighbor_consumed",
-    "end_marker_relay_unsent", "session_gone"};
+    "end_marker_relay_unsent", "session_gone", "control_echo_response"};
   static_assert(std::size(names) == static_cast<size_t>(Reason::kCount));
   upb::UpfApplianceCommandGetDropsResponse out;
   for (size_t i = 0; i < std::size(names); ++i) {

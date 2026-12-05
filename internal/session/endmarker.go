@@ -17,6 +17,7 @@
 package session
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -40,16 +41,24 @@ const (
 // addresses. The routed transport Router selects the neighbor and rewrites
 // L2; the outer IP family follows the old tunnel's source and peer.
 func endMarkerFrame(teid uint32, peer, src netip.Addr) ([]byte, error) {
+	var gtp [8]byte
+	gtp[0], gtp[1] = 0x30, endMarkerType
+	binary.BigEndian.PutUint32(gtp[4:], teid)
+	return routedGTPFrame(peer, src, gtp[:])
+}
+
+func routedGTPFrame(peer, src netip.Addr, gtp []byte) ([]byte, error) {
 	if !peer.IsValid() || !src.IsValid() || peer.Is4In6() || src.Is4In6() ||
 		peer.Is4() != src.Is4() {
-		return nil, fmt.Errorf("end-marker source and peer must use the same IPv4 or IPv6 family: %s, %s",
+		return nil, fmt.Errorf("GTP-U source and peer must use the same IPv4 or IPv6 family: %s, %s",
 			src, peer)
 	}
 	const (
 		ethernetLength = 14
 		udpLength      = 8
-		gtpuLength     = 8
 	)
+	gtpuLength := len(gtp)
+	udpSize := uint16(udpLength + gtpuLength)
 	ipLength := 40
 	etherType := uint16(0x86dd)
 	if src.Is4() {
@@ -72,7 +81,7 @@ func endMarkerFrame(teid uint32, peer, src netip.Addr) ([]byte, error) {
 		binary.BigEndian.PutUint16(ip[10:12], ipv4Checksum(ip))
 	} else {
 		ip[0] = 0x60
-		binary.BigEndian.PutUint16(ip[4:6], udpLength+gtpuLength)
+		binary.BigEndian.PutUint16(ip[4:6], udpSize)
 		ip[6], ip[7] = 17, 64
 		src6, dst6 := src.As16(), peer.As16()
 		copy(ip[8:24], src6[:])
@@ -82,10 +91,8 @@ func endMarkerFrame(teid uint32, peer, src netip.Addr) ([]byte, error) {
 	udp := frame[udpOffset : udpOffset+udpLength]
 	binary.BigEndian.PutUint16(udp[0:2], gtpuPort)
 	binary.BigEndian.PutUint16(udp[2:4], gtpuPort)
-	binary.BigEndian.PutUint16(udp[4:6], udpLength+gtpuLength)
-	gtp := frame[udpOffset+udpLength : udpOffset+udpLength+gtpuLength]
-	gtp[0], gtp[1] = 0x30, endMarkerType
-	binary.BigEndian.PutUint32(gtp[4:8], teid)
+	binary.BigEndian.PutUint16(udp[4:6], udpSize)
+	copy(frame[udpOffset+udpLength:], gtp)
 	if src.Is6() {
 		datagram := frame[udpOffset : udpOffset+udpLength+gtpuLength]
 		binary.BigEndian.PutUint16(udp[6:8], ipv6UDPChecksum(src, peer, datagram))
@@ -138,57 +145,54 @@ func checksumWords(sum uint32, bytes []byte) uint32 {
 	return sum
 }
 
-// dialEndMarker opens the graph's unix_port (SOCK_SEQPACKET, so one write is
-// one packet) for this run's markers.
-func dialEndMarker(path string) (*net.UnixConn, error) {
-	addr := &net.UnixAddr{Name: path, Net: "unixpacket"}
-	conn, err := net.DialUnix("unixpacket", nil, addr)
-	if err != nil {
-		return nil, fmt.Errorf("connecting to the end-marker port %s: %w", path, err)
-	}
-	return conn, nil
-}
-
-// sendEndMarkerAt writes one frame to the selected graph unix_port. A failure
-// is the caller's to log and count, never a reason to refuse the modification:
-// the switch has already landed, and the marker simply is not sent.
-func (c *Compiler) sendEndMarkerAt(path string, frame []byte) error {
+// transportSocket shares the routed UnixSocketPort between End Markers and
+// Echoes: one write is one packet, and the port may only serve one client.
+func (c *Compiler) transportSocket(ctx context.Context, path string) (*net.UnixConn, error) {
 	if path == "" {
-		return errors.New("no end-marker port is configured for the tunnel transport")
+		return nil, errors.New("no routed GTP-U injection socket is configured")
 	}
 	c.mu.Lock()
 	conn := c.endMarkerConns[path]
-	if conn == nil {
-		c.mu.Unlock()
-		opened, err := dialEndMarker(path)
-		if err != nil {
-			return err
-		}
-		c.mu.Lock()
-		if c.endMarkerConns == nil {
-			c.endMarkerConns = make(map[string]*net.UnixConn)
-		}
-		if c.endMarkerConns[path] == nil {
-			c.endMarkerConns[path] = opened
-			conn = opened
-		} else {
-			conn = c.endMarkerConns[path]
-			opened.Close()
-		}
-	}
 	c.mu.Unlock()
+	if conn != nil {
+		return conn, nil
+	}
+	opened, err := (&net.Dialer{}).DialContext(ctx, "unixpacket", path)
+	if err != nil {
+		return nil, fmt.Errorf("connecting to routed GTP-U socket %s: %w", path, err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if conn := c.endMarkerConns[path]; conn != nil {
+		opened.Close()
+		return conn, nil
+	}
+	conn = opened.(*net.UnixConn)
+	if c.endMarkerConns == nil {
+		c.endMarkerConns = make(map[string]*net.UnixConn)
+	}
+	c.endMarkerConns[path] = conn
+	return conn, nil
+}
+
+func (c *Compiler) forgetTransportSocket(path string, conn *net.UnixConn) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.endMarkerConns[path] == conn {
+		delete(c.endMarkerConns, path)
+		conn.Close()
+	}
+}
+
+// An End Marker send failure does not undo the already committed switch.
+func (c *Compiler) sendEndMarkerAt(path string, frame []byte) error {
+	conn, err := c.transportSocket(context.Background(), path)
+	if err != nil {
+		return err
+	}
 	if _, err := conn.Write(frame); err != nil {
-		// The daemon that held the port is gone or restarted: drop this
-		// connection, so the next marker dials again. Only if it is still the
-		// run's -- another send may have redialled already, and closing that
-		// one would take its connection down with it.
-		c.mu.Lock()
-		if c.endMarkerConns[path] == conn {
-			delete(c.endMarkerConns, path)
-			conn.Close()
-		}
-		c.mu.Unlock()
-		return fmt.Errorf("writing to the end-marker port: %w", err)
+		c.forgetTransportSocket(path, conn)
+		return fmt.Errorf("writing an End Marker to routed GTP-U socket: %w", err)
 	}
 	return nil
 }

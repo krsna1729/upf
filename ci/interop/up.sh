@@ -138,8 +138,6 @@ else
   fi
   : >"$LOGS/upfd.log"
   echo "${N4_UPFD##*:}" >"$STATE/n4_backend_port"
-  # The deployed uplink key includes the 5-tuple, F-TEID endpoint identity and
-  # QFI. The default field order matches deploy/upf.yaml.
   UPFD_ARGS=(-n4 "$N4_UPFD" -node-id "$UPF_IP" -bess "127.0.0.1:$BESS_PORT"
     -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=$UPF_N3"
     -target "$UPF_TARGET"
@@ -148,6 +146,10 @@ else
     UPFD_ARGS+=(-appliance upf)
   else
     UPFD_ARGS+=(-gtpu-decap decap0)
+    if [ -n "$DATAPLANE" ]; then
+      UPFD_ARGS+=(-pdr-fields-ul src-hi,src-lo,dst-hi,dst-lo,sport,dport,flow
+        -pdr-fields-dl src-hi,src-lo,dst-hi,dst-lo,sport,dport,flow,domain)
+    fi
   fi
   # The evaluation loop: without it no URR is ever read, so a real SMF's URRs
   # (the stock config's period 10 s and volume threshold 1000 bytes) are never
@@ -158,7 +160,13 @@ else
   # The base path selects the old tunnel's domain-specific marker socket
   # (SNDEM); echo0's End Marker log (deploy/upf.yaml) feeds REEMR. decap0
   # relays received End Markers itself.
-  [ -n "$DATAPLANE" ] && UPFD_ARGS+=(-end-marker "$STATE/end-marker.sock" -gtpu-end-markers echo0)
+  # The routed sockets also carry the GTP-U path monitor's Echo Requests
+  # (on by default); without the dataplane there is no path to probe.
+  if [ -n "$DATAPLANE" ]; then
+    UPFD_ARGS+=(-end-marker "$STATE/end-marker.sock" -gtpu-end-markers echo0)
+  else
+    UPFD_ARGS+=(-gtpu-path-monitor off)
+  fi
   detach upfd "$BIN/upfd" "${UPFD_ARGS[@]}"
   wait_log "$LOGS/upfd.log" "n4 listening" 10 || { cat "$LOGS/upfd.log" >&2; die "upfd did not start"; }
   log "upfd up: N4 $N4_UPFD, node-id $UPF_IP, bess 127.0.0.1:$BESS_PORT"

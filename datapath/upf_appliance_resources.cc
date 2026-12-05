@@ -16,6 +16,7 @@
 #include "utils/ip.h"
 #include "utils/time.h"
 #include "fteid_codec.h"
+#include "upf_pdr_key.h"
 
 namespace dataplane = bess::dataplane;
 namespace {
@@ -105,13 +106,9 @@ std::expected<std::any, std::string> PolicyValue(
   }
   return std::any(policy);
 }
-std::vector<size_t> Widths(bool dl) {
-  return dl ? std::vector<size_t>{4,4,1,2,2,4,4,1}
-            : std::vector<size_t>{4,4,1,2,2,4,1};
-}
 std::expected<dataplane::ResourceKey, std::string> PdrKey(
     const bess::pb::WildcardMatchRuleKey &key, bool dl) {
-  const auto widths = Widths(dl);
+  const auto widths = PdrFieldWidths(dl);
   if (key.values_size() != static_cast<int>(widths.size()) ||
       key.masks_size() != static_cast<int>(widths.size()))
     return std::unexpected("incorrect number of PDR values or masks");
@@ -137,7 +134,7 @@ std::expected<dataplane::ResourceKey, std::string> PdrKey(
     if (f >= widths.size() || ranged[f])
       return std::unexpected("invalid or duplicate range field");
     ranged[f] = true;
-    const uint64_t max = (uint64_t{1} << (8 * widths[f])) - 1;
+    const uint64_t max = std::numeric_limits<uint64_t>::max() >> (64 - 8 * widths[f]);
     if (r.low() > r.high() || r.high() > max)
       return std::unexpected("range is empty or wider than its field");
     for (size_t j = 0; j < widths[f]; ++j)
@@ -254,7 +251,7 @@ CommandResponse UpfAppliance::InitResources(const upf::pb::UpfApplianceArg &arg)
       -> std::expected<void, std::string> {
     using Table = bess::classifier::ConcurrentMaskedTable;
     using Resource = bess::classifier::MaskedRuleResource;
-    const size_t key_len = dl ? 22 : 18;
+    const size_t key_len = dl ? kPdrDlBytes : kPdrUlBytes;
     // The compiler's shared result layout (session.go pdrResult): the
     // packet_rate_id at 20 is always 0 here (the appliance has no PacketRate
     // store) and the DL steering policy id follows at 24.
@@ -306,7 +303,7 @@ CommandResponse UpfAppliance::InitResources(const upf::pb::UpfApplianceArg &arg)
           return std::any(std::move(value));
         },
         [&pdr, dl](const auto &visit) {
-          const auto widths = Widths(dl);
+          const auto widths = PdrFieldWidths(dl);
           pdr.table->ForEach([&](auto mask, auto bytes, const auto &r, auto ranges) {
             bess::pb::WildcardMatchRuleKey key;
             bess::pb::WildcardMatchRuleValue value;
@@ -577,6 +574,9 @@ CommandResponse UpfAppliance::InitResources(const upf::pb::UpfApplianceArg &arg)
   if (auto r = enroll(entries_.get()); !r) return CommandFailure(EEXIST, "%s", r.error().c_str());
   errors_ = memory.Create<upf::datapath::ErrorIndicationLog>("errors", dataplane::kMaxWorkers);
   end_markers_ = memory.Create<upf::datapath::EndMarkerLog>("end_markers", dataplane::kMaxWorkers);
+  if (arg.track_echo_responses()) {
+    echo_responses_ = memory.Create<upf::datapath::EchoResponseLog>("echo_responses", 1);
+  }
   return CommandSuccess();
 }
 
@@ -612,9 +612,9 @@ CommandResponse UpfAppliance::InitSessions(
     pdr.table = std::shared_ptr<Table>(std::move(owner), raw);
     return {};
   };
-  if (auto r = make_table(pdr_ul_, "pdr_ul", 18, arg.pdr_ul().max_tuples() ? arg.pdr_ul().max_tuples() : 16); !r)
+  if (auto r = make_table(pdr_ul_, "pdr_ul", kPdrUlBytes, arg.pdr_ul().max_tuples() ? arg.pdr_ul().max_tuples() : 16); !r)
     return CommandFailure(EINVAL, "%s", r.error().c_str());
-  if (auto r = make_table(pdr_dl_, "pdr_dl", 22, arg.pdr_dl().max_tuples() ? arg.pdr_dl().max_tuples() : 8); !r)
+  if (auto r = make_table(pdr_dl_, "pdr_dl", kPdrDlBytes, arg.pdr_dl().max_tuples() ? arg.pdr_dl().max_tuples() : 8); !r)
     return CommandFailure(EINVAL, "%s", r.error().c_str());
   // Refused here, before anything is built, when the scope cannot hold every
   // stride (D-198): the whole flat array is admitted up front.

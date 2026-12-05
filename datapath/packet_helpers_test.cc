@@ -277,6 +277,55 @@ TEST(GtpuControl, LogsEndMarkersWithTheirEndpoint) {
   EXPECT_EQ(asked, 2);
 }
 
+TEST(GtpuControl, RecordsOnlyValidEchoResponsesWithTheirPathScope) {
+  using upf::datapath::kGtpuEchoResponse;
+  const std::vector<uint8_t> body = {0xab, 0xcd, 0, 0, 14, 9};
+  upf::datapath::EchoResponseLog log(1);
+  const GtpuControlContext ctx{.echo_responses = &log};
+  auto good4 = Gtpu4(0x32, kGtpuEchoResponse, 0, body);
+  PutWire16(good4.bytes.data() + kEth + kIpv4, bess::tunnel::kGtpuPort);
+  const auto before = good4.bytes;
+  EXPECT_EQ(AnswerGtpuControlFrame(good4.frame(), good4.room(), ctx, [] { return 40; }).verdict,
+            GtpuControlVerdict::kPeerEchoResponse);
+  EXPECT_EQ(good4.bytes, before);
+
+  auto good6 = Gtpu6(0x32, kGtpuEchoResponse, 0, body);
+  auto *ip = good6.bytes.data() + kEth;
+  auto *udp = ip + kIpv6;
+  PutWire16(udp, bess::tunnel::kGtpuPort);
+  PutWire16(udp + 6, 0);
+  PutWire16(udp + 6,
+            upf::datapath::Ipv6UdpChecksum(ip + 8, ip + 24, udp, GetWire16(udp + 4)));
+  EXPECT_EQ(AnswerGtpuControlFrame(good6.frame(), good6.room(), ctx, [] { return 60; }).verdict,
+            GtpuControlVerdict::kPeerEchoResponse);
+  auto events = log.Drain();
+  ASSERT_EQ(events.size(), 2u);
+  EXPECT_EQ(events[0].endpoint_id, 40u);
+  EXPECT_EQ(events[0].sequence, 0xabcdu);
+  EXPECT_EQ(events[0].family, 4u);
+  EXPECT_EQ(events[0].local, (std::array<uint8_t, 16>{10, 0, 0, 1}));
+  EXPECT_EQ(events[0].remote, (std::array<uint8_t, 16>{10, 0, 0, 2}));
+  EXPECT_EQ(events[1].endpoint_id, 60u);
+  EXPECT_EQ(events[1].sequence, 0xabcdu);
+  EXPECT_EQ(events[1].family, 6u);
+  EXPECT_TRUE(std::equal(events[1].local.begin(), events[1].local.end(), ip + 24));
+  EXPECT_TRUE(std::equal(events[1].remote.begin(), events[1].remote.end(), ip + 8));
+
+  auto wrong_port = Gtpu4(0x32, kGtpuEchoResponse, 0, body);
+  auto missing_recovery = Gtpu4(0x32, kGtpuEchoResponse, 0, {0xab, 0xcd, 0, 0});
+  PutWire16(missing_recovery.bytes.data() + kEth + kIpv4, bess::tunnel::kGtpuPort);
+  auto wrong_teid = Gtpu4(0x32, kGtpuEchoResponse, 7, body);
+  PutWire16(wrong_teid.bytes.data() + kEth + kIpv4, bess::tunnel::kGtpuPort);
+  auto no_sequence = Gtpu4(0x30, kGtpuEchoResponse, 0, body);
+  PutWire16(no_sequence.bytes.data() + kEth + kIpv4, bess::tunnel::kGtpuPort);
+  PutWire16(udp + 6, 0);  // illegal zero IPv6 UDP checksum
+  for (auto *bad : {&wrong_port, &missing_recovery, &wrong_teid, &no_sequence, &good6}) {
+    EXPECT_EQ(AnswerGtpuControlFrame(bad->frame(), bad->room(), ctx, [] { return 60; }).verdict,
+              GtpuControlVerdict::kMalformed);
+  }
+  EXPECT_TRUE(log.Drain().empty());
+}
+
 // UD-B5: the table this log replaced had 64 slots that were never cleared, so
 // after 64 distinct peer TEIDs in the daemon's life every later indication was
 // Untracked and never reported. A drained log has no history to fill.

@@ -77,6 +77,7 @@ struct FrameState {
   uint32_t session_id = 0;
   uint8_t version = 0, action_index = 0, tunnel_action_index = 0, cell = 0;
   uint8_t qfi = 0xff, direction = 0, repass = 0;
+  PdrL3 inner;
   gate_idx_t output_gate = DROP_GATE;
 };
 // Stable operational reason ids; consumed control frames are counted too.
@@ -98,6 +99,7 @@ enum class Reason : size_t {
   // Not a packet: an End Marker relay no packet buffer was left for.
   kEndMarkerRelayUnsent,
   kSessionGone,
+  kControlEchoResponse,
   kCount
 };
 }  // namespace upf::appliance
@@ -125,6 +127,7 @@ class UpfAppliance : public Module {
   CommandResponse CommandGetChanges(const upf::pb::UrrCountCommandGetChangesArg &);
   CommandResponse CommandDrainErrors(const upf::pb::GtpuResponderCommandDrainErrorsArg &);
   CommandResponse CommandDrainEndMarkers(const upf::pb::GtpuResponderCommandDrainEndMarkersArg &);
+  CommandResponse CommandDrainEchoResponses(const upf::pb::GtpuResponderCommandDrainEchoResponsesArg &);
   CommandResponse CommandRelease(const bess::pb::PacketStoreCommandReleaseArg &);
   CommandResponse CommandDrop(const bess::pb::PacketStoreCommandDropArg &);
   CommandResponse CommandClear(const bess::pb::PacketStoreCommandClearArg &);
@@ -174,7 +177,7 @@ class UpfAppliance : public Module {
   CommandResponse InitSessions(const upf::pb::UpfApplianceArg &,
                                const std::function<std::expected<void, std::string>(
                                    bess::dataplane::Resource *)> &enroll);
-  CommandResponse SessionSelfTest(const std::array<std::byte, 22> &ul_key);
+  CommandResponse SessionSelfTest(const std::array<std::byte, upf::appliance::kPdrUlBytes> &ul_key);
   void Hold(Context *, bess::PacketRef, const State &);
   CommandResponse InitBuffer(const upf::pb::UpfApplianceArg &);
   void BufferTask(Context *, bess::PacketBatch *);
@@ -213,6 +216,7 @@ class UpfAppliance : public Module {
   bess::framework::Sized<upf::arp::EntriesResource> entries_;
   bess::framework::Sized<upf::datapath::ErrorIndicationLog> errors_;
   bess::framework::Sized<upf::datapath::EndMarkerLog> end_markers_;
+  bess::framework::Sized<upf::datapath::EchoResponseLog> echo_responses_;
   bess::framework::Sized<bess::route::Router> router_, transport_router_;
   std::vector<bess::framework::ResourceBinding> bindings_;
   std::vector<std::string> registered_;

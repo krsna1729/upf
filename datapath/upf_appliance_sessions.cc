@@ -21,13 +21,6 @@ namespace meter = bess::meter;
 using KeyRange = bess::classifier::ConcurrentMaskedTable::KeyRange;
 using bess::classifier::ConstBytes;
 
-// The PDR key fields' widths, in key order (upf_appliance_frame.h's BuildPdrKey).
-std::span<const size_t> Widths(bool dl) {
-  static constexpr size_t ul[] = {4, 4, 1, 2, 2, 4, 1};
-  static constexpr size_t dl_widths[] = {4, 4, 1, 2, 2, 4, 4, 1};
-  return dl ? std::span<const size_t>(dl_widths) : std::span<const size_t>(ul);
-}
-
 constexpr uint16_t SlotRef(size_t slot, bool shared) {
   return static_cast<uint16_t>((slot + 1) | (shared ? ActionConfig::kSharedMeter : 0));
 }
@@ -108,9 +101,8 @@ std::array<uint64_t, 5> KeyOf(const meter::MeterProfileSpec &spec) {
 std::expected<SessionValue::Pdr, std::string> DecodePdr(const upf::pb::UpfSessionPdr &in) {
   SessionValue::Pdr pdr;
   pdr.dl = in.downlink();
-  const auto widths = Widths(pdr.dl);
-  size_t len = 0;
-  for (size_t w : widths) len += w;
+  const auto widths = PdrFieldWidths(pdr.dl);
+  const size_t len = pdr.dl ? kPdrDlBytes : kPdrUlBytes;
   if (in.value().size() != len || in.mask().size() != len)
     return std::unexpected(std::format("PDR value and mask must be {} bytes", len));
   const auto *v = reinterpret_cast<const std::byte *>(in.value().data());
@@ -127,7 +119,7 @@ std::expected<SessionValue::Pdr, std::string> DecodePdr(const upf::pb::UpfSessio
     ranged[f] = true;
     size_t offset = 0;
     for (size_t i = 0; i < f; ++i) offset += widths[i];
-    const uint64_t max = (uint64_t{1} << (8 * widths[f])) - 1;
+    const uint64_t max = std::numeric_limits<uint64_t>::max() >> (64 - 8 * widths[f]);
     if (r.low() > r.high() || r.high() > max)
       return std::unexpected("range is empty or wider than its field");
     for (size_t j = 0; j < widths[f]; ++j)
@@ -976,7 +968,7 @@ upf::pb::UpfSession SessionResource::Read(uint32_t session) const {
     for (const KeyRange &kr : ranges) {
       auto *pr = o->add_ranges();
       size_t offset = 0, field = 0;
-      for (const auto widths = Widths(rule.dl); offset < kr.offset; offset += widths[field++]) {}
+      for (const auto widths = PdrFieldWidths(rule.dl); offset < kr.offset; offset += widths[field++]) {}
       pr->set_field(field);
       pr->set_low(kr.low);
       pr->set_high(kr.high);

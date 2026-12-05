@@ -180,8 +180,8 @@ func New(ifaces []Interface, maxDomains uint32) (*Domains, error) {
 				i.Instance)
 		}
 		for n, p := range i.Pool {
-			if !p.IsValid() || !p.Addr().Unmap().Is4() {
-				return nil, fmt.Errorf("network instance %q: the pool prefix %s is not an IPv4 prefix",
+			if !p.IsValid() || p.Addr().Is4In6() {
+				return nil, fmt.Errorf("network instance %q: the pool prefix %s is not a native IPv4 or IPv6 prefix",
 					i.Instance, p)
 			}
 			for _, q := range i.Pool[:n] {

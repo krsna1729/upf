@@ -365,7 +365,7 @@ got=$(wait_neighbor "$GW6" RESOLVED "$PEER_MAC") &&
 # the IPv6 one, then hands both over with SNDEM and holds the association
 # (answering heartbeats) so the sessions stand for the arms below.
 (cd "$ROOT" && $GO build -o "$WORK/upfd" ./cmd/upfd && $GO build -o "$WORK/n4bench" ./cmd/n4bench)
-"$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "127.0.0.1:$BESS_PORT" \
+"$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "127.0.0.1:$BESS_PORT" -gtpu-path-monitor off \
   -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,instance=n6,ipv4=$N3_IP,ipv6=$N3_IP6" \
   -gtpu-decap decap0 -max-domains 4 \
   -instances "name=n6,domain=$N6_DOMAIN,next-hop=1,pool=$UE_POOL" \

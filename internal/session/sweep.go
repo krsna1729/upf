@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"slices"
 
 	"github.com/krsna1729/upf/internal/bess"
 )
@@ -83,12 +82,23 @@ func (c *Compiler) arpSweeps() []arpSweep {
 		if ifc.ARP == "" {
 			continue
 		}
+		// The entries resource is IPv4-only. IPv6 pools neither claim
+		// addresses in it nor make it safe to erase any of its rows.
+		var pools []netip.Prefix
+		for _, p := range ifc.Pool {
+			if p.Addr().Is4() {
+				pools = append(pools, p)
+			}
+		}
+		if len(ifc.Pool) != 0 && len(pools) == 0 {
+			continue
+		}
 		resource := c.target.Entries(ifc.ARP)
 		i, seen := index[resource]
 		switch {
 		case !seen:
 			index[resource] = len(out)
-			out = append(out, arpSweep{resource: resource, pools: slices.Clone(ifc.Pool)})
+			out = append(out, arpSweep{resource: resource, pools: pools})
 		case c.cfg.Appliance == "":
 			// Graph mode keeps the first interface's pool.
 		case len(out[i].pools) == 0:
@@ -96,7 +106,7 @@ func (c *Compiler) arpSweeps() []arpSweep {
 		case len(ifc.Pool) == 0:
 			out[i].pools = nil
 		default:
-			out[i].pools = append(out[i].pools, ifc.Pool...)
+			out[i].pools = append(out[i].pools, pools...)
 		}
 	}
 	return out

@@ -20,16 +20,30 @@ implemented, and a newer text is not evidence for this implementation.
 | TS 38.415 — PDU Session User Plane Protocol | 16.6.0 | `38.415-v16.6.0.txt` | https://www.3gpp.org/ftp/Specs/archive/38_series/38.415/38415-g60.zip |
 | TS 23.501 — System architecture for the 5G System (5GS) | 16.9.0 | `23.501-v16.9.0.txt` | https://www.3gpp.org/ftp/Specs/archive/23_series/23.501/23501-g90.zip |
 | TS 23.502 — Procedures for the 5G System (5GS) | 16.9.0 | `23.502-v16.9.0.txt` | https://www.3gpp.org/ftp/Specs/archive/23_series/23.502/23502-g90.zip |
+| TS 23.007 — Restoration procedures | 16.1.0 | `23.007-v16.1.0.txt` | https://www.3gpp.org/ftp/Specs/archive/23_series/23.007/23007-g10.zip |
+| TS 23.527 — 5G System; Restoration procedures | 16.7.0 | `23.527-v16.7.0.txt` | https://www.3gpp.org/ftp/Specs/archive/23_series/23.527/23527-g70.zip |
+| TS 33.501 — Security architecture and procedures for 5G System | 16.20.0 | `33.501-v16.20.0.txt` | https://www.3gpp.org/ftp/Specs/archive/33_series/33.501/33501-gk0.zip |
+| TS 33.210 — Network Domain Security (NDS); IP network layer security | 16.5.0 | `33.210-v16.5.0.txt` | https://www.3gpp.org/ftp/Specs/archive/33_series/33.210/33210-g50.zip |
+| TS 33.310 — Network Domain Security (NDS); Authentication Framework (AF) | 16.16.0 | `33.310-v16.16.0.txt` | https://www.3gpp.org/ftp/Specs/archive/33_series/33.310/33310-gg0.zip |
+| TS 33.513 — 5G Security Assurance Specification (SCAS); User Plane Function (UPF) | 16.3.0 | `33.513-v16.3.0.txt` | https://www.3gpp.org/ftp/Specs/archive/33_series/33.513/33513-g30.zip |
+| TS 33.117 — Catalogue of general security assurance requirements | 16.10.0 | `33.117-v16.10.0.txt` | https://www.3gpp.org/ftp/Specs/archive/33_series/33.117/33117-ga0.zip |
 
 The archive and excerpt hashes make the copies checkable:
 
 | Specification | Archive SHA-256 | Excerpt SHA-256 |
 |---|---|---|
-| TS 29.244 V16.9.1 | `88c0e4d30643bb49403214c09c749bd4c70da0ecbd32f6c9eb182b995da4dac7` | `7b19f938599e2527403a2c5e3650955ffa483e8caac26f6920d048430aa48ddf` |
-| TS 29.281 V16.2.0 | `1cd5d70ebbe60393c215cf259196e7ac18622bea540c8c12d80fefceb10fdece` | `83849f824e84a8c4aa513fdfd43e3b64d7f123b678b496eb60840d45179d0edc` |
+| TS 29.244 V16.9.1 | `88c0e4d30643bb49403214c09c749bd4c70da0ecbd32f6c9eb182b995da4dac7` | `f14558031fcd6e0111476b1ed845e0bebfa8a219f843c2c96040008b091d0690` |
+| TS 29.281 V16.2.0 | `1cd5d70ebbe60393c215cf259196e7ac18622bea540c8c12d80fefceb10fdece` | `0fe1face5e6e76953e3fd37e69f7270d8fe44d541c99fe71e7c002787a2f12d5` |
 | TS 38.415 V16.6.0 | `0a54fa84efb85eb7c377160e4458cb8cf90f91cce57f5598fd5f06da4c7c9f6f` | `e81aac78132d777a6c3d58f8648a3012ea382917c361bd1789101be5780a3d84` |
 | TS 23.501 V16.9.0 | `c88a8dbc0d7cfb36b9c77140a5133649fcd02834c7b91a6943e5b58a7c086052` | `5c1cb69106a95154fa6d94ae7f6a21a12aec338389c865d90bac731cf7c2ae51` |
 | TS 23.502 V16.9.0 | `8a4ac102596e64fda6251c3af0b8a54cdbb61c35f4c48d852bf7413b9ea13e1e` | `7e1fb731941745d3aa622332b4ad334e3612fd7be39b77a243b30cc419a0dea1` |
+| TS 23.007 V16.1.0 | `4393458095ae5c95ad5b3a3989ef4e177046d6b1572c8aaedd4127a052185c34` | `b522ce99fc2ea103be8ffff300c3420d354b66f0a46c0bd4bdd1192d387d3d80` |
+| TS 23.527 V16.7.0 | `cef655e979a23eb27b93e701b5a10f567d2e87196c5e4eef8c6f8b3798533658` | `cb8e823ac436fa4272defd9762ab2995385602c8b79d062471beb0ee2deea7bd` |
+| TS 33.501 V16.20.0 | `f3cf4b2e8056388363797e716575cfbd4b892019f745093f9a2c2d3832a32952` | `2c31b39b07667153d9580bb0d6a0bc725caa7df6ad0f27ded58386769763f753` |
+| TS 33.210 V16.5.0 | `0474f1fb570d57dc98fb1983ba30cfff46846d16da60e59e2ec65dceb8b6c9a5` | `ae58fb5c8cb4cd751d3c2da12ae4f9468ec52fe92552ec905fb66f66258717e6` |
+| TS 33.310 V16.16.0 | `9a9606bd22af516a19b3dfa5c9f4f0099792cbb06b97a42fffd6551c888ea8d5` | `fd5978707a42cbe05b63435e07e33dc3febf89de4eefb5c3d6b0e914a4c69806` |
+| TS 33.513 V16.3.0 | `ebb59f76ceb1f11525105ff69f8da162dc4e257038db54f748e846e3617842ea` | `efaa7e35b19767a92a2e311e1bd505b0446f598c1af0c6513f5c20213b2bb43c` |
+| TS 33.117 V16.10.0 | `ea74aaf4b319fc94ea2ffb26c8d780a4c85d9f7c1639956df7fafa52c0c14ffc` | `7e69dc80c34dfcd609144888d1a0e8a7594985531db36254bb58b5117488d1b0` |
 
 The `.txt` files are excerpts: the cited clause headings and body text, cut
 from the official 3GPP `.docx`/`.doc` archives converted to UTF-8 with
@@ -40,6 +54,13 @@ checkable; the table of contents, page breaks and uncited clauses are omitted.
 They are reference copies, not a second source of truth: the specification
 number, version and clause in a claim identify the text. Page numbers and line breaks are LibreOffice's and are not stable; cite
 clauses, never line numbers.
+
+The five TS 33 series excerpts are the clauses [security-3gpp.md](../security-3gpp.md) quotes:
+the transport protection 3GPP requires of N3, N4 and N9, the NDS/IP and TLS profiles, and the
+UPF security assurance requirements. Each is the last Release 16 revision. The TS 33.117,
+TS 33.310 and TS 33.513 archives hold `.doc` files, the others `.docx`; each was converted the
+same way. The two private-use characters LibreOffice wrote for TS 33.210 5.6.2's arrows are
+kept as written.
 
 **Audit within the pinned release.** `go-pfcp` names TS 29.244 V16.7.0 as its
 conformance baseline, so the 15 clauses this tree cites there were compared

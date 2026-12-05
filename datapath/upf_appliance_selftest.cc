@@ -23,6 +23,10 @@
 #include "dataplane/resource_registry.h"
 #include "upf_appliance_frame.h"
 
+using upf::appliance::kPdrDlBytes;
+using upf::appliance::kPdrFlowOffset;
+using upf::appliance::kPdrUlBytes;
+
 CommandResponse UpfAppliance::CommandSelfTest(const bess::pb::EmptyArg &) {
   namespace dp = bess::dataplane;
   using bess::classifier::ConstBytes;
@@ -33,30 +37,33 @@ CommandResponse UpfAppliance::CommandSelfTest(const bess::pb::EmptyArg &) {
   std::array<uint8_t, 64> frame{};
   frame[12] = 0x08;
   frame[14] = 0x45;
+  frame[17] = 28;  // IPv4 header and UDP header, not Ethernet padding
   frame[23] = 17;
   const uint8_t src[4] = {10, 45, 0, 2}, dst[4] = {198, 51, 100, 1};
   std::memcpy(&frame[26], src, 4);
   std::memcpy(&frame[30], dst, 4);
   frame[34] = 0x30; frame[35] = 0x39;  // sport 12345
   frame[36] = 0x01; frame[37] = 0xbb;  // dport 443
+  frame[39] = 8;
   constexpr uint32_t kId = 0x7e57;
 
-  std::array<std::byte, 22> key{};
-  if (!upf::appliance::BuildPdrKey(frame, false, 0, kId, 5, key))
+  std::array<std::byte, kPdrUlBytes> key{};
+  if (!upf::appliance::BuildPdrKey(frame, frame.size(), false, 0, kId, 5, key))
     return CommandFailure(EINVAL, "BuildPdrKey refused a full frame");
   const auto *k = reinterpret_cast<const uint8_t *>(key.data());
-  if (std::memcmp(k, src, 4) || std::memcmp(k + 4, dst, 4) || k[8] != 17 ||
-      k[9] != 0x30 || k[12] != 0xbb || k[15] != 0x7e || k[16] != 0x57 || k[17] != 5)
-    return CommandFailure(EINVAL, "UL PDR key layout differs from compile.go's fields");
-  std::array<std::byte, 22> dl{};
-  upf::appliance::BuildPdrKey(frame, true, 3, kId, 5, dl);
-  if (static_cast<uint8_t>(dl[16]) != 3 || static_cast<uint8_t>(dl[21]) != 5)
-    return CommandFailure(EINVAL, "DL PDR key layout (domain, context, qfi) is wrong");
-  if (upf::appliance::UsageOctets(frame, frame.size()) != frame.size())
-    return CommandFailure(EINVAL, "usage octets: non-IPv4 length must fall back to the frame");
+  if (std::memcmp(k, src, 4) || std::memcmp(k + 16, dst, 4) || k[36] != 4 ||
+      k[37] != 17 || k[38] != 1 || k[39] != 5 || k[32] != 0x30 || k[35] != 0xbb ||
+      k[42] != 0x7e || k[43] != 0x57)
+    return CommandFailure(EINVAL, "UL PDR key layout differs from the compiler's fields");
+  std::array<std::byte, kPdrDlBytes> dl{};
+  upf::appliance::BuildPdrKey(frame, frame.size(), true, 3, kId, 5, dl);
+  if (static_cast<uint8_t>(dl.back()) != 3)
+    return CommandFailure(EINVAL, "DL PDR key layout (domain) is wrong");
+  if (upf::appliance::UsageOctets(frame, frame.size()) != 28)
+    return CommandFailure(EINVAL, "usage octets: IPv4 total length is wrong");
   if (session_layout_) return SessionSelfTest(key);
 
-  const size_t len = 18;
+  constexpr size_t len = kPdrUlBytes;
   std::vector<std::byte> mask(len, std::byte{0xff});
   ConstBytes value(key.data(), len);
   MaskedRuleResource::Value rule{.priority = 100, .gate = 0,
@@ -71,11 +78,11 @@ CommandResponse UpfAppliance::CommandSelfTest(const bess::pb::EmptyArg &) {
     return CommandFailure(EINVAL, "PDR upsert refused: %s", applied.error.c_str());
 
   bess::classifier::ConcurrentMaskedTable::Match hit[2];
-  std::array<std::byte, 36> keys{};
-  std::memcpy(keys.data(), key.data(), 18);
-  std::memcpy(keys.data() + 18, key.data(), 18);
-  keys[18 + 16] = std::byte{0x01};  // a different admission context: must miss
-  const uint64_t found = pdr_ul_.table->LookupBatch(ConstBytes(keys.data(), keys.size()), 18, hit, 2);
+  std::array<std::byte, 2 * len> keys{};
+  std::memcpy(keys.data(), key.data(), len);
+  std::memcpy(keys.data() + len, key.data(), len);
+  keys[len + kPdrFlowOffset + 7] = std::byte{0x01};  // another admission context must miss
+  const uint64_t found = pdr_ul_.table->LookupBatch(ConstBytes(keys.data(), keys.size()), len, hit, 2);
   std::string failure;
   if (found != 1) failure = "batch lookup: want hit for the rule's key and a miss for another context";
   else if (hit[0].gate != 0) failure = "rule gate was not returned";
@@ -93,7 +100,7 @@ CommandResponse UpfAppliance::CommandSelfTest(const bess::pb::EmptyArg &) {
   return CommandSuccess();
 }
 
-CommandResponse UpfAppliance::SessionSelfTest(const std::array<std::byte, 22> &key) {
+CommandResponse UpfAppliance::SessionSelfTest(const std::array<std::byte, kPdrUlBytes> &key) {
   namespace dp = bess::dataplane;
   namespace meter = bess::meter;
   using bess::classifier::ConstBytes;
@@ -114,8 +121,8 @@ CommandResponse UpfAppliance::SessionSelfTest(const std::array<std::byte, 22> &k
   v.fteids = {{fteid, {0, kId}}};
   v.qers = {{.qer_id = 1, .spec = meter::TrTcmSpec{1000, 1000, 1000, 1000}}};
   v.actions = {{.action_id = kId, .qer = {1, 0}, .count = true}};
-  v.pdrs = {{.dl = false, .mask = std::vector<std::byte>(18, std::byte{0xff}),
-             .value = std::vector<std::byte>(key.begin(), key.begin() + 18),
+  v.pdrs = {{.dl = false, .mask = std::vector<std::byte>(kPdrUlBytes, std::byte{0xff}),
+             .value = std::vector<std::byte>(key.begin(), key.end()),
              .priority = 100, .gate = 0, .action = 0}};
   const dp::Resource *const owned[] = {sessions_.get(), meters_.get()};
   const auto apply = [&](dp::Op op) {
@@ -132,7 +139,7 @@ CommandResponse UpfAppliance::SessionSelfTest(const std::array<std::byte, 22> &k
   struct Seen { bool hit; uint32_t result; ActionConfig config; };
   const auto classify = [&]() {
     bess::classifier::ConcurrentMaskedTable::Match hit;
-    Seen seen{pdr_ul_.table->LookupBatch(ConstBytes(key.data(), 18), 18, &hit, 1) == 1, 0, {}};
+    Seen seen{pdr_ul_.table->LookupBatch(key, key.size(), &hit, 1) == 1, 0, {}};
     if (seen.hit) {
       seen.result = pdr_ul_.table->RuleAt(hit.rule_id).result_id;
       seen.config = sessions_->Config(SessionResource::SessionOf(seen.result),

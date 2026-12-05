@@ -12,6 +12,7 @@
 
 #include "commands.h"
 #include "framework/plugin.h"
+#include "gtpu_echo_events.h"
 #include "tunnel/tunnel.h"
 #include "utils/endian.h"
 
@@ -26,6 +27,9 @@ const Commands GtpuResponder::cmds = {
     {"drain_end_markers", "upf.pb.GtpuResponderCommandDrainEndMarkersArg",
      MODULE_CMD_FUNC(&GtpuResponder::CommandDrainEndMarkers), Command::THREAD_SAFE,
      "upf.pb.GtpuResponderCommandDrainEndMarkersResponse"},
+    {"drain_echo_responses", "upf.pb.GtpuResponderCommandDrainEchoResponsesArg",
+     MODULE_CMD_FUNC(&GtpuResponder::CommandDrainEchoResponses), Command::THREAD_SAFE,
+     "upf.pb.GtpuResponderCommandDrainEchoResponsesResponse"},
 };
 
 CommandResponse GtpuResponder::Init(const upf::pb::GtpuResponderArg &arg) {
@@ -60,6 +64,14 @@ CommandResponse GtpuResponder::Init(const upf::pb::GtpuResponderArg &arg) {
     // utils::MemoryRefused and Init answers RESOURCE_EXHAUSTED.
     end_markers_ = init_context().memory().Create<upf::datapath::EndMarkerLog>(
         "end_markers", static_cast<size_t>(Worker::kMaxWorkers));
+  }
+  if (arg.track_echo_responses()) {
+    if (port_ != bess::tunnel::kGtpuPort)
+      return CommandFailure(EINVAL, "path monitoring requires standard GTP-U port 2152");
+    echo_responses_ = init_context().memory().Create<upf::datapath::EchoResponseLog>(
+        "echo_responses", static_cast<size_t>(Worker::kMaxWorkers));
+  }
+  if (end_markers_ || echo_responses_) {
     endpoint_attr_ = AddMetadataAttr("endpoint_id", sizeof(be32_t),
                                      bess::metadata::Attribute::AccessMode::kRead);
     if (endpoint_attr_ < 0) {
@@ -105,6 +117,11 @@ CommandResponse GtpuResponder::CommandDrainEndMarkers(
   return CommandSuccess(response);
 }
 
+CommandResponse GtpuResponder::CommandDrainEchoResponses(
+    const upf::pb::GtpuResponderCommandDrainEchoResponsesArg &) {
+  return upf::datapath::DrainEchoResponseEvents(echo_responses_.get());
+}
+
 void GtpuResponder::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   gate_idx_t ogates[bess::PacketBatch::kMaxBurst];
   const size_t cnt = batch->cnt();
@@ -118,6 +135,8 @@ void GtpuResponder::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
       .errors = errors_.get(),
       .end_markers = end_markers_.get(),
       .worker = ctx->wid.value(),
+      .echo_responses = echo_responses_.get(),
+      .echo_worker = ctx->wid.value(),
   };
 
   for (size_t i = 0; i < cnt; i++) {

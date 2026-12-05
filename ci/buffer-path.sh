@@ -101,7 +101,7 @@ bessd_apply "$GRAPH" || {
 }
 
 (cd "$ROOT" && $GO build -o "$WORK/upfd" ./cmd/upfd)
-"$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "127.0.0.1:$BESS_PORT" \
+"$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "127.0.0.1:$BESS_PORT" -gtpu-path-monitor off \
   -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1" -gtpu-decap decap0 -urr-interval "$TICK" \
   -buffer-store buf -buffer-counter cnt_buf -buffer-gate 1 -packet-rates-ul "" -packet-rates-dl "" \
   -log-level info >"$UPFD_LOG" 2>&1 &

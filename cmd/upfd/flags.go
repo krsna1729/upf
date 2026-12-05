@@ -149,6 +149,7 @@ func parsePDRFields(spec string) ([]session.Field, error) {
 	for _, f := range []session.Field{
 		session.SrcIP, session.DstIP, session.Proto, session.SrcPort,
 		session.DstPort, session.RouteDomain, session.FTEIDContext, session.QFI,
+		session.SrcIPHi, session.SrcIPLo, session.DstIPHi, session.DstIPLo, session.FlowKey,
 	} {
 		names[f.FlagName()] = f
 	}
@@ -160,7 +161,7 @@ func parsePDRFields(spec string) ([]session.Field, error) {
 		}
 		f, ok := names[name]
 		if !ok {
-			return nil, fmt.Errorf("field %q is not one of src, dst, proto, sport, dport, domain, fteid, qfi", name)
+			return nil, fmt.Errorf("unknown PDR field %q (use src, dst, proto, sport, dport, domain, fteid, qfi, src-hi, src-lo, dst-hi, dst-lo or flow)", name)
 		}
 		fields = append(fields, f)
 	}

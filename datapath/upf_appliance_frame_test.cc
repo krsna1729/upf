@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// The appliance's packet-path key and usage helpers; no EAL needed.
 #include <gtest/gtest.h>
 
 #include <array>
@@ -8,47 +7,93 @@
 #include "upf_appliance_frame.h"
 
 namespace {
-std::array<uint8_t, 64> Frame() {
+using namespace upf::appliance;
+
+std::array<uint8_t, 64> Ipv4Frame() {
   std::array<uint8_t, 64> f{};
-  f[12] = 0x08; f[14] = 0x45; f[16] = 0; f[17] = 50; f[23] = 6;
-  f[26] = 10; f[29] = 2; f[30] = 8; f[33] = 8; f[34] = 0x30; f[35] = 0x39; f[36] = 0x01; f[37] = 0xbb;
+  f[12] = 0x08; f[14] = 0x45; f[17] = 50; f[23] = 6;
+  f[26] = 10; f[29] = 2; f[30] = 8; f[33] = 8;
+  f[34] = 0x30; f[35] = 0x39; f[36] = 0x01; f[37] = 0xbb;
+  f[46] = 0x50;  // TCP data offset
+  return f;
+}
+
+// 40-byte IPv6 header, 8-byte Hop-by-Hop header and a 9-byte UDP datagram.
+// The rest of the Ethernet frame is padding, not subscriber IP octets.
+std::array<uint8_t, 80> Ipv6Frame() {
+  std::array<uint8_t, 80> f{};
+  f[12] = 0x86; f[13] = 0xdd; f[14] = 0x60; f[19] = 17;
+  f[22] = 0x20; f[23] = 0x01; f[37] = 0x0a;
+  f[38] = 0x20; f[39] = 0x01; f[46] = 0x80; f[53] = 0x42;
+  f[54] = 17;
+  f[62] = 0x04; f[63] = 0xd2; f[65] = 53; f[67] = 9;
   return f;
 }
 }  // namespace
 
-TEST(ApplianceFrame, UlKeyFollowsCompilerFieldOrder) {
-  std::array<std::byte, 22> key{};
-  auto f = Frame();
-  ASSERT_TRUE(upf::appliance::BuildPdrKey(f, false, 99, 0x01020304, 7, key));
+TEST(ApplianceFrame, Ipv4KeyKeepsPortsAfterOptions) {
+  auto f = Ipv4Frame();
+  std::memmove(&f[38], &f[34], 26);
+  std::memset(&f[34], 0xa5, 4);
+  f[14] = 0x46;
+  std::array<std::byte, kPdrUlBytes> key;
+  ASSERT_TRUE(BuildPdrKey(f, f.size(), false, 99, 0x01020304, 7, key));
   const auto *k = reinterpret_cast<const uint8_t *>(key.data());
-  EXPECT_EQ(std::memcmp(k, &f[26], 4), 0);   // source
-  EXPECT_EQ(std::memcmp(k + 4, &f[30], 4), 0);  // destination
-  EXPECT_EQ(k[8], 6);                           // protocol
-  EXPECT_EQ(std::memcmp(k + 9, &f[34], 4), 0);  // ports
-  EXPECT_EQ(k[13], 1); EXPECT_EQ(k[16], 4);     // context, no domain
-  EXPECT_EQ(k[17], 7);                          // qfi
+  EXPECT_EQ(std::memcmp(k, &f[26], 4), 0);
+  EXPECT_EQ(std::memcmp(k + 16, &f[30], 4), 0);
+  for (size_t j = 4; j < 16; ++j) {
+    EXPECT_EQ(k[j], 0);
+    EXPECT_EQ(k[j + 16], 0);
+  }
+  EXPECT_EQ(std::memcmp(k + 32, &f[38], 4), 0);
+  constexpr uint8_t flow[] = {4, 6, 1, 7, 1, 2, 3, 4};
+  EXPECT_EQ(std::memcmp(k + 36, flow, sizeof(flow)), 0);
 }
 
-TEST(ApplianceFrame, DlKeyCarriesDomainBeforeContext) {
-  std::array<std::byte, 22> key{};
-  ASSERT_TRUE(upf::appliance::BuildPdrKey(Frame(), true, 0x0a0b0c0d, 0x01020304, 0xff, key));
+TEST(ApplianceFrame, Ipv6KeyWalksExtensionsAndKeepsLowAddressHalves) {
+  auto f = Ipv6Frame();
+  std::array<std::byte, kPdrDlBytes> key;
+  ASSERT_TRUE(BuildPdrKey(f, f.size(), true, 0x0a0b0c0d, 0x01020304, 0xff, key));
   const auto *k = reinterpret_cast<const uint8_t *>(key.data());
-  EXPECT_EQ(k[13], 0x0a); EXPECT_EQ(k[16], 0x0d);
-  EXPECT_EQ(k[17], 1); EXPECT_EQ(k[20], 4);
-  EXPECT_EQ(k[21], 0xff);
+  EXPECT_EQ(std::memcmp(k, &f[22], 16), 0);
+  EXPECT_EQ(std::memcmp(k + 16, &f[38], 16), 0);
+  EXPECT_EQ(std::memcmp(k + 32, &f[62], 4), 0);
+  constexpr uint8_t flowAndDomain[] = {6, 17, 1, 0xff, 1, 2, 3, 4, 0x0a, 0x0b, 0x0c, 0x0d};
+  EXPECT_EQ(std::memcmp(k + 36, flowAndDomain, sizeof(flowAndDomain)), 0);
+  for (size_t len = 0; len < 70; ++len) {
+    EXPECT_FALSE(BuildPdrKey(std::span(f).first(len), f.size(), true, 0, 0, 0, key)) << len;
+  }
+  // The header may be in the first segment and the payload in the next.
+  EXPECT_TRUE(BuildPdrKey(std::span(f).first(70), f.size(), true, 0, 0, 0, key));
 }
 
-TEST(ApplianceFrame, ShortFrameHasNoKey) {
-  std::array<std::byte, 22> key{};
-  std::array<uint8_t, 37> f{};
-  EXPECT_FALSE(upf::appliance::BuildPdrKey(f, false, 0, 0, 0, key));
+TEST(ApplianceFrame, NoninitialIpv6FragmentDoesNotSupplyPorts) {
+  auto f = Ipv6Frame();
+  f[20] = 44;
+  f[57] = 8;  // non-initial Fragment offset, followed by port-shaped payload
+  std::array<std::byte, kPdrUlBytes> key;
+  ASSERT_TRUE(BuildPdrKey(f, f.size(), false, 0, 0, 0xff, key));
+  const auto *k = reinterpret_cast<const uint8_t *>(key.data());
+  EXPECT_EQ(std::memcmp(k, &f[22], 16), 0);
+  EXPECT_EQ(k[37], 17);
+  EXPECT_EQ(k[38], 0);
+  EXPECT_EQ(std::memcmp(k + 32, "\0\0\0\0", 4), 0);
+  f[12] = 0x08; f[13] = 0;  // malformed: IPv4 EtherType, IPv6 fragment
+  EXPECT_FALSE(BuildPdrKey(f, f.size(), false, 0, 0, 0xff, key));
 }
 
-TEST(ApplianceFrame, UsageOctetsAreTheIpv4TotalLengthElseTheFrame) {
-  auto f = Frame();
-  EXPECT_EQ(upf::appliance::UsageOctets(f, 64), 50u);
-  f[17] = 200;  // beyond the frame
-  EXPECT_EQ(upf::appliance::UsageOctets(f, 64), 64u);
-  f[12] = 0x86;
-  EXPECT_EQ(upf::appliance::UsageOctets(f, 64), 64u);
+TEST(ApplianceFrame, UsageOctetsExcludeEthernetAndPaddingForBothFamilies) {
+  auto v4 = Ipv4Frame();
+  EXPECT_EQ(UsageOctets(v4, v4.size()), 50u);
+  v4[17] = 200;  // beyond the frame
+  EXPECT_EQ(UsageOctets(v4, v4.size()), v4.size());
+  auto v6 = Ipv6Frame();
+  EXPECT_EQ(UsageOctets(v6, v6.size()), 57u);
+  std::array<uint8_t, 84> tagged{};
+  std::memcpy(tagged.data(), v6.data(), 12);
+  tagged[12] = 0x81;
+  std::memcpy(tagged.data() + 16, v6.data() + 12, v6.size() - 12);
+  EXPECT_EQ(UsageOctets(tagged, tagged.size()), 57u);
+  v6[19] = 200;
+  EXPECT_EQ(UsageOctets(v6, v6.size()), v6.size());
 }

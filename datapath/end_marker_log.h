@@ -3,6 +3,7 @@
 #ifndef UPF_DATAPATH_END_MARKER_LOG_H_
 #define UPF_DATAPATH_END_MARKER_LOG_H_
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -26,6 +27,17 @@ struct EndMarkerEvent {
 struct ErrorIndicationEvent {
   uint32_t teid = 0;
   bool operator==(const ErrorIndicationEvent &) const = default;
+};
+
+// An Echo Response's receiving endpoint and outer address pair (TS 29.281
+// 4.4.3.2), with the sequence and the Linux CLOCK_MONOTONIC receive time.
+struct EchoResponseEvent {
+  std::array<uint8_t, 16> local{};
+  std::array<uint8_t, 16> remote{};
+  uint64_t received_ns = 0;
+  uint32_t endpoint_id = 0;
+  uint16_t sequence = 0;
+  uint8_t family = 0;
 };
 
 // ControlEventLog hands GTP-U control events from the workers to the control
@@ -109,6 +121,7 @@ class ControlEventLog {
 using EndMarkerLog = ControlEventLog<EndMarkerEvent>;
 // The peer's Error Indications, for drain_errors.
 using ErrorIndicationLog = ControlEventLog<ErrorIndicationEvent>;
+using EchoResponseLog = ControlEventLog<EchoResponseEvent>;
 
 }  // namespace upf::datapath
 

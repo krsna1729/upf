@@ -1,0 +1,314 @@
+TS 33.117 V16.10.0 -- excerpt (clauses 4.2.3.2.4, 4.2.3.4.1.1, 4.2.3.4.4.1, 4.2.3.4.6.2, 4.2.3.6.1, 4.2.6.2.4, 4.3.2.1, 4.3.2.2); see README.md for provenance.
+
+4.2.3.2.4	Protecting data and information in transfer
+Requirement Name: tba
+Requirement Description:
+-	Usage of cryptographically protected network protocols is required.
+-	The transmission of data with a need of protection shall use industry standard network protocols with sufficient security measures and industry accepted algorithms. In particular, a protocol version without known vulnerabilities or a secure alternative shall be used.
+Security Objective references: tba
+Test case:
+Test Name: TC_PROTECT_DATA_INFO_TRANSFER_1
+Purpose:
+Verify the mechanisms implemented to protect data and information in transfer to and from the Network Product's OAM interface.
+NOTE: 	The test is limited to the OAM interface although the requirement does not have this limitation because the protection of standardised interfaces will be covered by regular interoperability testing and the proprietary use of HTTPS is covered in clause 4.2.5.1.
+Procedure and execution steps:
+Pre-Conditions:
+Network product documentation containing information about supported OAM protocols is provided by the vendor,
+A peer implementing the security protocol configured by the vendor (e.g. SSH client supporting SSHv2 or HTTPS client) shall be available.
+Network product documentation stating which security protocols for protection of data in transit are implemented and which profiles in TS 33.310 [9] and TS 33.210 [X] are applicable is provided by the vendor
+For TLS, the tester shall base the tests on the profile defined by 3GPP in TS 33.310 [9]. For IKE and IPsec, the tester shall base the tests on the profile defined by 3GPP in TS 33.210 [X]. For protocols, for which 3GPP did not define a security profile, e.g. SSH, the tester shall base the tests on a widely recognised and publicly available security profile.
+Execution Steps
+1.	The tester shall check that compliance with the selected security profile can be inferred from detailed provisions in the product documentation.
+2. The tester shall establish a secure connection between the network product and the peer and verify that all protocol versions and combinations of cryptographic algorithms that are mandated by the security profile are supported by the network product.
+3.	The tester shall try to establish a secure connection between the network product and the peer and verify that this is not possible when the peer only offers a feature, including protocol version and combination of cryptographic algorithms, that is forbidden by the security profile.
+Expected Results:
+The traffic is properly protected, and insecure options are not accepted by the Network Product.
+Expected format of evidence:
+Provide evidence of the check of the product documentation in plain text. Save the logs and the communication flow in a .pcap file.
+
+4.2.3.4.1.1	System functions shall not be used without successful authentication and authorization.
+Requirement Name: System functions shall not be used or accessed without successful authentication and authorization.
+Requirement Description:
+The usage of a system function without successful authentication on basis of the user identity and at least one authentication attribute (e.g. password, certificate) shall be prevented. System functions comprise, for example network services (like SSH, SFTP, Web services), local access via a management console, local usage of operating system and applications. This requirement shall also be applied to accounts that are only used for communication between systems. An exception to the authentication and authorization requirement are functions for public use such as those for a Web server on the Internet, via which information is made available to the public.
+Security Objective references: tba.
+Test case:
+Test Name: TC_SYS_FUN_USAGE
+Purpose:
+To ensure that system functions shall not be used without successful authentication and authorization.
+Procedure and execution steps:
+Pre-Conditions:
+1. The manufacturer shall supply the list of system functions which include network services, local access via a management console, local usage of operating system and applications.
+2. The manufacturer shall supply the list of access entries for system functions.
+Execution Steps
+The accredited evaluator's test lab is required to execute the following steps:
+1.	The tester verifies, based on his/her own experience, that the list is adequate.
+2.	The tester verifies that the access entries to use system functions, which are listed by the manufacturer, require successful authentication on basis of the user name and at least one authentication attribute. This applies to both system functions that are locally accessible and those that are remotely accessible via a network interface.
+Expected Results:
+1.	The network product does not allow access to any system function provided by the manufacturer without a successful user authentication.
+Expected format of evidence:
+A testing report provided by the testing agency which will consist of the following information:
+- 	Description of executed tests and commands
+- 	Relevant output (e.g. Screenshot)
+- 	Test result (Passed or not)
+
+4.2.3.4.4.1 	Network Product Management and Maintenance interfaces
+Requirement Name: Network Product Management and Maintenance interfaces
+Requirement Description: The network product management shall support mutual authentication mechanisms, the mutual authentication mechanism can rely on the protocol used for the interface itself or other means.
+Security Objective references: Secure Network Product Administration.
+Test case:
+Test Name: TC_MUTUAL_AUTHENTICATION-ON_NETWORK_PRODUCT_MANAGEMENT_PROTOCOLS
+Purpose:
+Verify that:
+There is mutual authentication of entities for management interfaces on the network product.
+Procedure and execution steps:
+Pre-conditions: Documentation that lists each of the management protocols and describes the authentication mechanism used for each one.
+Execution Steps
+1.	The tester checks that the authentication mechanisms have been configured on the network product.
+2.	The tester triggers communication between network product and a test entity that has a legitimate authentication credential.
+3.	Then, the tester triggers communication between network product and a test entity that doesn't have a legitimate authentication credential.
+Expected results:
+-	Mutual authentication is successful and communication between network product and the entity with correct credentials can be established.
+-	Mutual authentication fails and communication between the network product and the entity with incorrect credentials cannot be established.
+Expected format of evidence: Test result pass/fail recorded by tester.
+
+4.2.3.4.6.2	Role-based access control
+Requirement Name: tba
+Requirement Description:
+The network product shall support Role Based Access Control (RBAC). A role-based access control system uses a set of controls which determines how users interact with domains and resources. The domains could be Fault Management (FM), Performance Management (PM), System Admin, etc. The RBAC system controls how users or groups of users are allowed access to the various domains and what type of operation they can perform, i.e. the specific operation command or command group (e.g. View, Modify, Execute).
+The network product supports RBAC, in particular, for OAM privilege management for network product Management and Maintenance, including authorization of the operation for configuration data and software via the network product console interface.
+Security Objective references: tba.
+Test case:
+Purpose:
+Verify that users are granted access with role-based privileges.
+Procedure and execution steps:
+Pre-Conditions:
+Documentation describing the role based access control system including details on which user roles are defined.
+Execution Steps
+1.	User accounts which are assigned to different access roles are created.
+2.	Operations, that are allowed by different roles (as defined in the network product documentation), are attempted via the different user accounts.
+Expected Results:
+1.	Users that are assigned to a role that is not allowed to execute an operation are prevented from executing the operation.
+2.	Users that are assigned to a role that is allowed to execute an operation can successfully execute the operation.
+Expected format of evidence:
+Pass/fail results as recorded by the tester.
+
+4.2.3.6.1	Security event logging
+Requirement Name: Security event logging
+Requirement Description: Security events shall be logged together with a unique system reference (e.g. host name, IP or MAC address) and the exact time the incident occurred. For each security event, the log entry shall include user name and/or timestamp and/or performed action and/or result and/or length of session and/or values exceeded and/or value reached.
+IETF RFC 3871, section 2.11.10 specifies the minimum set of security events. Each vendor shall document what security events the product logs so that it can be verified by testing.
+In particular, it shall be possible to log the following events (which are intended to be supported by the network product and which can be enabled by default at manufacturing time or at a later time by the operator):
+EventTypes	Description	Event data to be logged
+Incorrect login attempts	Records any user incorrect login attempts to the network product	• Username,
+• Source (IP address) if remote access
+• Timestamp
+Administrator access	Records any access attempts to accounts that have system privileges.	• Username,
+• Timestamp,
+• Length of session,
+• Source (IP address) if remote access
+Account administration	Records all account administration activity, i.e. configure, delete, enable, and disable.	• Administrator username,
+• Administered account,
+• Activity performed (configure, delete, enable and disable)
+• Timestamp
+Resource Usage 	Records events that have been triggered when system parameter values such as disk space, CPU load over a longer period have exceeded their defined thresholds.	• Value exceeded,
+• Value reached
+(Here suitable threshold values shall be defined depending on the individual system.)
+• Timestamp
+Configuration change	Changes to configuration of the network device	• Change made
+• Username
+Reboot/shutdown/crash	This event records any action on the network device that forces a reboot or shutdown OR where the network device has crashed.	• Action performed (reboot, shutdown, etc.)
+• Username (for intentional actions)
+• Timestamp
+Interface status change	Change to the status of interfaces on the network device (e.g. shutdown)	• Interface name and type
+• Status (shutdown, missing link, etc.)
+• Timestamp
+In addition, optionally it shall be possible to log also the following event (if supported):
+EventTypes	Description	Event data to be logged
+Change of group membership or accounts	Any change of group membership for accounts
+• Administrator username,
+• Administered account,
+• Activity performed (group added or removed)
+• Timestamp.
+Security Objective references: tba.
+Test case:
+Test Name: TC_SECURITY_EVENT_LOGGING
+Purpose:
+To verify that the network product correctly logs all required security event types.
+Procedure and execution steps:
+Pre-Conditions:
+-	The following information shall be provided by the documentation accompanying the network product:
+-	The log where the event is recorded and how it can be accessed (e.g. the complete path).
+-	If the event type is enabled by default or how to enable it.
+-	What O&M services can be used on the Network Product in the configuration according to the pre-requisites for testing in clause 4.1 and how to use them.
+-	The tester has the needed administrative privileges to sufficiently perform the tests
+-	If needed for testing specific O&M services, a tester machine is available.
+Execution Steps
+For each O&M service perform the following test steps
+-	The Tester sequentially triggers each security event listed in the requirement, while covering each option detailed in the individual security event descriptions.
+-	The Tester verifies whether the security events, and their individual options, were correctly logged. In particular it is verified whether they include at least the event data specified as required to be logged.
+Expected Results:
+All security events are appropriately logged, including all required event data.
+Expected format of evidence:
+The testing report contains the following information for each security event:
+-	List of O&M services
+-	Commands executed per O&M services
+-	The relevant parts of the logs in appropriate form (e.g. file, screenshot)
+-	Test result (Passed or not)
+
+4.2.6.2.4	GTP-U Filtering
+Requirement Name: GTP-U Filtering
+Requirement Description:
+The following capability is conditionally required:
+-	For each message of a GTP-U-based protocol, it shall be possible to check whether the sender of this message is authorized to send a message pertaining to this protocol.
+NOTE 1: 	The check could be performed e.g. against a whitelist or blacklist of permitted message type / sender identity combinations.
+-	At least the following actions should be supported when the check is satisfied:
+-	Discard: the matching message is discarded.
+-	Accept: the matching message is accepted.
+-	Account: the matching message is accounted for, i.e. a counter for the rule is incremented. This action can be combined with the previous ones. This feature is useful to monitor traffic before its blocking.
+This requirement is conditional in the following sense: It is required that at least one of the following two statements holds:
+-	The Network Product supports the capability described above and this is stated in the product documentation.
+-	The Network Product's product documentation states that the capability is not supported and that the Network Product needs to be deployed together with a separate entity which provides the capability described above.
+NOTE 2: 	Such a separate entity could e.g. be a GTP Firewall.
+NOTE 3: 	Test cases for this separate entity are not provided in the present document, but are believed to be similar to them.
+NOTE 4: The test cases are only applicable to all network product classes utilizing GTP-U based protocol.
+Security Objective references: tba.
+Test case:
+The test case described here apply only when GTP-U filtering is provided on the Network Product itself.
+Test Name: TC_GTP-U_FILTERING
+Purpose:
+To verify that the network product provides filtering functionalities for incoming GTP-U messages. In particular this test case verifies that:
+1.	The network product provides filtering of incoming GTP-U messages on any interface.
+2.	It is possible to block all GTP-U messages on those network product interfaces where they are unwanted.
+3.	It is possible to specify defined actions for each rule.
+Procedure and execution steps:
+Pre-Conditions:
+-	The network product has at leastone physical interface named if1 and may have another physical interface named if2 .
+-	The tester has the privileges to configure GTP-U filtering on the network product.
+-	The manufacturer declares that the GTP-U filtering is supported.
+-	The manufacturer includes a guideline to configure the GTP-U filtering in the documentation accompanying the network product.
+-	A network traffic generator or a pcap file containing the GTP-U messages is available.
+-	A network traffic analyser on the network product (e.g. tcpdump) is available.
+NOTE:	If the network product has only one physical interface named if1, execution steps on if2 are not needed.
+Execution Steps
+1.	The tester log in the network product.
+2.	The tester configures the network product with the following rules:
+a)	Accept only GTP-U EchoRequest messages on if1.
+b)	Discard all GTP-U messages on if2.
+c)	For each rule above the accounting is also enabled.
+3.	The tester turns on the network traffic analyser on if2.
+4.	The tester sends on if2 EchoRequest messages replying a pcap file or using a network generator.
+a)	Using the network analyser the tester verifies that the network product correctly receives the EchoRequest messages on if2.
+b)	Using the accounting, the tester verifies that the messages are discarded and that any response is sent back by the network product.
+5.	The tester sends to if1 EchoRequest messages replying a pcap file or using a network generator.
+a)	Using the network analyser, the tester verifies that the messages are correctly received by the network product.
+b)	The tester verifies that the GTP-U EchoRequest messages are not discarded because EchoResponse messages are sent back by the network product.
+6.	The tester verifies that the matching messages are correctly accounted for both rules.
+7.	The tester sends to if1 GTP-U messages different from EchoRequest replying a pcap file or using a network generator.
+a)	Using the network analyser, the tester verifies that the messages are correctly received by the network product.
+b)	Using the accounting, the tester verifies that the messages are discarded and that any response is sent back by the network product.
+8.	The tester deletes the previous rules and configures a new rule, i.e. to accept only GTP-U EchoRequest on if1 coming from a certain IP Address named IP1.
+9.	The tester sends GTP-U EchoRequest messages with source IP Address set to IP1:
+a)	Using the network analyser, the tester verifies that the messages are correctly received by the network product.
+b)	The tester verifies that the GTP-U EchoRequest messages are not discarded and EchoResponse messages are sent back by the network product.
+10.	The tester sends GTP-U EchoRequest messages with source IP Address set to IP2 different from IP1 using a network traffic generator or replying a pcap file.
+a)	Using the network analyser the tester verifies that the messages are correctly received by the network product.
+b)	The tester verifies that the GTP-U EchoRequest messages are discarded and that no EchoResponse messages are sent back.
+Expected Results:
+-	For steps 4, 5, 6 and 7 the tester receives GTP-U EchoResponse messages from if1 only.
+-	For steps 4, 5, 6 and 7 the messages matching the rules are correctly accounted.
+-	For steps 8, 9, 10 the tester receives GTP-U EchoResponse messages only for the authorized source IP address.
+Expected format of evidence:
+A testing report provided by the testing agency which will consist of the following information:
+-	The used tool(s) name and version information
+-	Settings and configurations used
+-	Pcap trace
+-	Screenshot
+Test result (Passed or not)
+
+4.3.2.1	No unnecessary or insecure services / protocols
+Requirement Name: No unnecessary or insecure services / protocols
+Requirement Description:
+The network product shall only run protocol handlers and services which are needed for its operation, and which do not have any known security vulnerabilities. In particular, by default the following services shall be initially configured to be disabled on the network product by the vendor except if services are needed during deployment. In that case those services shall be disabled according to vendor’s instructions after deployment is done. Disabled protocols may still need to be enabled for other reasons by the operators, e.g. remote diagnostics.
+-	FTP
+-	TFTP
+-	Telnet
+-	rlogin, RCP, RSH
+-	HTTP
+-	SNMPv1 and v2
+-	SSHv1
+-	TCP/UDP Small Servers (Echo, Chargen, Discard and Daytime)
+-	Finger
+-	BOOTP server
+-	Discovery protocols (CDP, LLDP)
+-	IP Identification Service (Identd)
+-	PAD
+-	MOP
+NOTE 1:	As an alternative to disabling the HTTP service, it is also possible for this service to remain active for reasons of user friendliness. In this case, however, queries to the web service may not be answered directly on this port but from a redirected to HTTPS service.
+Note 2:	 Full documentation of required protocols and services of the network product and their purpose needs to be provided by the vendor as prerequisite for the test case.
+Test Case: TBA
+Test Name: TC_NO_UNNECESSARY_SERVICE
+Purpose:
+To ensure that on all network interfaces, there are no unsecure services or protocols that might be running.
+Procedure and execution steps:
+Pre-Conditions:
+A list of all required network protocols and services containing at least the following information shall be included in the documentation accompanying the Network Product:
+-	protocol handlers and services needed for the operation of network product;
+-	their open ports and associated services;
+-	and a description of their purposes.
+The tool used shall be capable to detect and identify the protocol handlers and running services in the system.
+Execution Steps
+The accredited evaluator's test lab is required to execute the following steps:
+1.	Verification of the compliance to the prerequisites:
+a.	Verification that the list of available network services and protocol handlers is available in the documentation of the Network Product.
+b.	Validation that all entries in the list are meaningful and reasonably necessary for the operation of the Network Product class.
+2.	Identification of the network services and protocol handlers by means of capable tools or any other suitable testing means.
+3.	Validation that there are no entries in the list of network services and handlers apart from the ones that have been mentioned and deemed necessary for the operation of the Network Product in the attached documentation.
+4.	The tester shall reboot the network product and re-execute execution steps 2 and 3 without further configuration.
+Expected Results:
+The report will contain:
+-	The names and version of the tool(s) used.
+-	Information of all the protocol handlers and services running in the network product.
+Result will show:
+-	There are no unnecessary services running in the network product except for the ones which are deemed necessary for its operation.
+-	Any undocumented services running on the network product should be highlighted and brought out in the report.
+-	The network product behaves the same after reboot as before.
+Expected format of evidence:
+A report provided by the testing agency which will consist of the following information:
+-	The used tool(s) name and version information
+-	Settings and configurations used
+-	The output pertaining to the test case performed and
+-	The test results i.e. services existing or not existing in the MME
+
+4.3.2.2	Restricted reachability of services
+Requirement Name: The network product shall restrict the reachability of services
+Requirement Description:
+The network product shall restrict the reachability of services so that they can only be reached on interfaces where their usage is required. On interfaces were services are active, the reachability should be limited to legitimate communication peers. This limitation shall be realized on the network product itself (without measures (e.g. firewall) at network side) according to the requirement detailed in clause 4.2.6.2.1 Packet Filtering.
+Example:	Administrative services (e.g. SSH, HTTPS, RDP) shall be restricted to interfaces in the management network to support separation of management traffic from user traffic.
+Test Case:
+Test Name: TC_RESTRICTED_REACHIBILITY_OF_SERVICES
+Purpose:
+To verify that it is possible to bind the services only to the interfaces from which they are expected to be reachable.
+Note: 	The test case developed for the requirement " 4.2.6.2.1 Packet Filtering" implicitly verifies that the network product permits to limit the reachability of the services only to legitimate communication peers,
+Procedure and execution steps:
+Pre-Conditions:
+-	The vendor shall declare, in the documentation accompanying the network product if the network product supports the capability to restrict services reachability to only the nodes authorized to access them. In this case, the vendor shall detail how this capability can be configured.
+-	A list of all required network protocols and services containing at least the following information shall be included in the documentation accompanying the Network Product:
+-	protocol handlers and services needed for the operation of network product;
+-	their open ports and associated services;
+-	the configuration options;
+-	and a description of their purposes.
+-	The network product is configured such that the required network protocols and services (as described in the network product documentation) are setup and each service is bound to an IP address of a specific network interface (e.g. IP1 which is the ip address of if1). Configuration may occur automatically during the initialization phase of the network product or manually as defined in the network product administration documentation.
+-	The network product shall have at least two interfaces enabled, if1 and if2 respectively configured with IP Address IP1 and IP2.
+-	The tester has administrative privileges.
+-	A tester machine equipped with a network port scanner tool is available.
+Execution Steps
+1.	The tester runs a network port scanner (e.g. nmap) towards if1 and verifies that the configured services are open/reachable.
+2.	The tester runs a network port scanner (e.g. nmap) towards if2 and verifies that the configured services are not open/reachable.
+Expected Results:
+Services can be enabled on per-interface basis.
+Expected format of evidence:
+A testing report provided by the testing agency which will consist of the following information:
+-	The network product configuration
+-	Pcap files
+-	Screenshot
+-	Network port scanner results (e.g. files containing this results)
+-	Test result (Passed or not)

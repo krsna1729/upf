@@ -398,7 +398,7 @@ def main():
              '-urr-interval', '1s', '-target', 'session-major', '-max-sessions', capacity,
              '-session-actions', 2, '-session-qers', 2, '-gtpu-decap', 'decap0',
              '-fteid-address', 'endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1',
-             '-metrics', f'127.0.0.1:{mp}']
+             '-metrics', f'127.0.0.1:{mp}', '-gtpu-path-monitor', 'off']
         if args.transaction_trace:
             upf_command += ['-transaction-trace', str(out / 'transactions.go.trace')]
         if args.perf:

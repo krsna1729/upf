@@ -79,6 +79,7 @@
 #include "fteid_resource.h"
 #include "meter/meter.h"
 #include "rcu/rcu_domain.h"
+#include "upf_pdr_key.h"
 #include "upf_datapath.pb.h"
 #include "utils/dpdk_memory.h"
 
@@ -301,7 +302,7 @@ class SessionResource final : public bess::dataplane::Resource {
  private:
   class Staged;
   struct Rule {
-    static constexpr size_t kKeyBytes = 44;  // twice the longer, 22-byte DL key
+    static constexpr size_t kKeyBytes = 2 * kPdrDlBytes;
     explicit Rule(const SessionValue::Pdr &pdr);
     bool operator==(const Rule &other) const noexcept;
     Table::Ranges Ranges() const noexcept {
@@ -355,7 +356,7 @@ class SessionResource final : public bess::dataplane::Resource {
   }
 
   Table &TableOf(bool dl) const noexcept { return dl ? dl_ : ul_; }
-  size_t KeyLen(bool dl) const noexcept { return dl ? 22 : 18; }
+  size_t KeyLen(bool dl) const noexcept { return dl ? kPdrDlBytes : kPdrUlBytes; }
   static std::string RuleKey(const SessionValue::Pdr &pdr);
   std::optional<Table::Prepared> PrepareErase(const Rule &rule) const;
   std::expected<std::vector<uint8_t>, std::string> Validate(const SessionValue &v) const;
