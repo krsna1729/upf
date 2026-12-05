@@ -116,7 +116,7 @@ if [ "$MODE" = full ]; then
     echo "bench-n4: the graph did not apply" >&2; exit 1; }
   echo "bessd up ($DAEMON_PID), graph $GRAPH applied"
   UPFD_ARGS+=(-bess "127.0.0.1:$BESS_PORT" -gtpu-path-monitor off -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=$N3_ADDR" -gtpu-decap decap0
-    -pdr-table-ul pdr_ul -pdr-table-dl pdr_dl
+    -pdr-table-ul pdr_ul -pdr-table-dl pdr_dl -packet-rates-ul "" -packet-rates-dl ""
     -meters-ul mt_ul -meters-dl mt_dl -tunnels enc)
 else
   echo "== N4 only: no -bess, so session messages are refused (cause 64): the"
