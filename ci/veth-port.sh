@@ -73,7 +73,7 @@ PINGS=${PINGS:-3}
 BESSD=$STAGE/bin/bessd
 BESSCTL=$STAGE/bin/bessctl
 
-WORK=$(mktemp -d /tmp/upf-veth-port-XXXXXX)
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/upf-veth-port-XXXXXX")
 LOG=$WORK/bessd.log
 UPFD_LOG=$WORK/upfd.log
 GRAPH_RUN=$WORK/veth-port.yaml

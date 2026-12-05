@@ -18,12 +18,17 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/ci/bess-env.sh"
+# Scratch under TMPDIR (default build/run), never /tmp (docs/engineering-guide.md).
+export TMPDIR=${TMPDIR:-$ROOT/build/run}
+mkdir -p "$TMPDIR"
+export GLOG_log_dir=${GLOG_log_dir:-$TMPDIR/glog}
+mkdir -p "$GLOG_log_dir"
 PLUG=${PLUG:-$ROOT/datapath/build}
 SECONDS_RUN=${SECONDS_RUN:-5}
 
 BESSCTL=$STAGE/bin/bessctl
-LOG=$(mktemp /tmp/upf-smoke-XXXXXX.log)
-PIDFILE=$(mktemp /tmp/upf-bessd-XXXXXX.pid)
+LOG=$(mktemp "$TMPDIR/upf-smoke-XXXXXX.log")
+PIDFILE=$(mktemp "$TMPDIR/upf-bessd-XXXXXX.pid")
 
 bessd_start "$LOG" "$PIDFILE" || exit 1
 cleanup() { bessd_stop; }
@@ -212,13 +217,14 @@ check_next "IPv6 Echo request receives a type-2 response" \
 # The peer's own Error Indication is control traffic on gate 2. The responder
 # logs it without a reply; the drain is what the controller's ERIR report
 # reads. 0x55667788 is 1432778632.
-ERRORS=$(mktemp /tmp/upf-smoke-errors-XXXXXX.txt)
+ERRORS=$(mktemp "$TMPDIR/upf-smoke-errors-XXXXXX.txt")
 "$BESSCTL" -s "127.0.0.1:$BESS_PORT" action resp_err drain_errors '{}' >"$ERRORS" 2>&1 || true
 check_file "the responder logged the peer's Error Indication" "$ERRORS" "1432778632"
 
 check_clean_shutdown "$BESSD_PID" || FAIL=1
 if [ "$FAIL" = 0 ]; then
-  echo "smoke: PASS (log: $LOG)"
+  echo "smoke: PASS"
+  rm -f "$LOG" "$PIDFILE" "$ERRORS" # a green run leaves nothing behind
 else
   echo "smoke: log kept at $LOG" >&2
 fi

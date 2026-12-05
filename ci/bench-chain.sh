@@ -25,6 +25,11 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/ci/bess-env.sh"
+# Scratch under TMPDIR (default build/run), never /tmp (docs/engineering-guide.md).
+export TMPDIR=${TMPDIR:-$ROOT/build/run}
+mkdir -p "$TMPDIR"
+export GLOG_log_dir=${GLOG_log_dir:-$TMPDIR/glog}
+mkdir -p "$GLOG_log_dir"
 PLUG=${PLUG:-$ROOT/datapath/build}
 CORES=${CORES:-2-3}
 ROUNDS=${ROUNDS:-3}
@@ -32,9 +37,9 @@ SECONDS_RUN=${SECONDS_RUN:-5}
 
 BESSD=$STAGE/bin/bessd
 BESSCTL=$STAGE/bin/bessctl
-LOG=$(mktemp /tmp/upf-bench-XXXXXX.log)
-PIDFILE=$(mktemp /tmp/upf-bench-XXXXXX.pid)
-MANIFEST=$(mktemp /tmp/upf-bench-XXXXXX.yaml)
+LOG=$(mktemp "$TMPDIR/upf-bench-XXXXXX.log")
+PIDFILE=$(mktemp "$TMPDIR/upf-bench-XXXXXX.pid")
+MANIFEST=$(mktemp "$TMPDIR/upf-bench-XXXXXX.yaml")
 
 # The admitted uplink G-PDU: TEID 0x11223345, no PDU Session Container, and
 # outer peer 10.20.30.2 -> local endpoint 10.20.30.1.

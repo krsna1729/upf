@@ -74,7 +74,7 @@ EM_SOCK=@upf-veth-transport-$BASHPID-em
 BESSD=$STAGE/bin/bessd
 BESSCTL=$STAGE/bin/bessctl
 
-WORK=$(mktemp -d /tmp/upf-veth-transport-XXXXXX)
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/upf-veth-transport-XXXXXX")
 LOG=$WORK/bessd.log
 UPFD_LOG=$WORK/upfd.log
 N4_LOG=$WORK/n4bench.log

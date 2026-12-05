@@ -25,6 +25,11 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/ci/bess-env.sh"
+# Scratch under TMPDIR (default build/run), never /tmp (docs/engineering-guide.md).
+export TMPDIR=${TMPDIR:-$ROOT/build/run}
+mkdir -p "$TMPDIR"
+export GLOG_log_dir=${GLOG_log_dir:-$TMPDIR/glog}
+mkdir -p "$GLOG_log_dir"
 WT=${WT:-$BESS}                             # the tree whose fast/ build holds live_perf
 PLUG=${PLUG:-$ROOT/datapath/build}
 GRAPH=${GRAPH:-$ROOT/deploy/session-live.yaml}
@@ -61,7 +66,7 @@ BESSCTL=$STAGE/bin/bessctl
 [ -f "$PLUG/libupf_datapath.so" ] || {
   echo "bench-n4: build the plugin first: (cd datapath && ninja -C build)" >&2; exit 1; }
 
-WORK=$(mktemp -d /tmp/upf-bench-n4-XXXXXX)
+WORK=$(mktemp -d "$TMPDIR/upf-bench-n4-XXXXXX")
 DAEMON_PID=""
 UPFD_PID=""
 cleanup() {
