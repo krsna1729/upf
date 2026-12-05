@@ -74,7 +74,7 @@ EM_SOCK=@upf-veth-transport-$BASHPID-em
 BESSD=$STAGE/bin/bessd
 BESSCTL=$STAGE/bin/bessctl
 
-WORK=$(mktemp -d /tmp/upf-veth-transport-XXXXXX)
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/upf-veth-transport-XXXXXX")
 LOG=$WORK/bessd.log
 UPFD_LOG=$WORK/upfd.log
 N4_LOG=$WORK/n4bench.log
@@ -367,7 +367,7 @@ got=$(wait_neighbor "$GW6" RESOLVED "$PEER_MAC") &&
 (cd "$ROOT" && $GO build -o "$WORK/upfd" ./cmd/upfd && $GO build -o "$WORK/n4bench" ./cmd/n4bench)
 "$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "127.0.0.1:$BESS_PORT" -gtpu-path-monitor off \
   -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,instance=n6,ipv4=$N3_IP,ipv6=$N3_IP6" \
-  -gtpu-decap decap0 -max-domains 4 \
+  -gtpu-decap decap0 -max-domains 4 -packet-rates-ul "" -packet-rates-dl "" \
   -instances "name=n6,domain=$N6_DOMAIN,next-hop=1,pool=$UE_POOL" \
   -pdr-fields-ul src,dst,proto,sport,dport,fteid,qfi \
   -pdr-fields-dl src,dst,proto,sport,dport,domain,fteid,qfi \

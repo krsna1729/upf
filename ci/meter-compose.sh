@@ -18,13 +18,18 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/ci/bess-env.sh"
+# Scratch under TMPDIR (default build/run), never /tmp (docs/engineering-guide.md).
+export TMPDIR=${TMPDIR:-$ROOT/build/run}
+mkdir -p "$TMPDIR"
+export GLOG_log_dir=${GLOG_log_dir:-$TMPDIR/glog}
+mkdir -p "$GLOG_log_dir"
 PLUG=${PLUG:-$ROOT/datapath/build}
 GRAPH=$ROOT/deploy/meter-compose.yaml
 SECONDS_RUN=${SECONDS_RUN:-2}
 
 BESSCTL=$STAGE/bin/bessctl
-LOG=$(mktemp /tmp/upf-compose-XXXXXX.log)
-PIDFILE=$(mktemp /tmp/upf-compose-XXXXXX.pid)
+LOG=$(mktemp "$TMPDIR/upf-compose-XXXXXX.log")
+PIDFILE=$(mktemp "$TMPDIR/upf-compose-XXXXXX.pid")
 
 bessd_start "$LOG" "$PIDFILE" || exit 1
 cleanup() { bessd_stop; }
@@ -88,6 +93,7 @@ fi
 check_clean_shutdown "$BESSD_PID" || FAIL=1
 if [ "$FAIL" = 0 ]; then
   echo "meter-compose: ok (two meter levels, one Meter, two policies)"
+  rm -f "$LOG" "$PIDFILE" # a green run leaves nothing behind
 else
   echo "meter-compose: log kept at $LOG" >&2
   exit 1

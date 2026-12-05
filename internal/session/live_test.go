@@ -37,8 +37,9 @@ func liveConfig() Config {
 		PDRFields: []Field{SrcIP, DstIP, Proto, SrcPort, DstPort, FTEIDContext, QFI},
 		Meters:    "mt_ul",
 		Counters:  "cnt_ul",
-		// deploy/session-path.yaml carries the quota modules; a session with
-		// no Packet Rate never writes to them.
+		// deploy/session-live.yaml carries the quota modules, as
+		// deploy/session-path.yaml does; a session with no Packet Rate never
+		// writes to them.
 		PacketRates: "pr_ul",
 		NextHop:     1,
 		// The deployed daemon names the encap module for both directions

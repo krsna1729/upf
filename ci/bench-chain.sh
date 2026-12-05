@@ -25,6 +25,11 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/ci/bess-env.sh"
+# Scratch under TMPDIR (default build/run), never /tmp (docs/engineering-guide.md).
+export TMPDIR=${TMPDIR:-$ROOT/build/run}
+mkdir -p "$TMPDIR"
+export GLOG_log_dir=${GLOG_log_dir:-$TMPDIR/glog}
+mkdir -p "$GLOG_log_dir"
 PLUG=${PLUG:-$ROOT/datapath/build}
 CORES=${CORES:-2-3}
 ROUNDS=${ROUNDS:-3}
@@ -32,28 +37,31 @@ SECONDS_RUN=${SECONDS_RUN:-5}
 
 BESSD=$STAGE/bin/bessd
 BESSCTL=$STAGE/bin/bessctl
-LOG=$(mktemp /tmp/upf-bench-XXXXXX.log)
-PIDFILE=$(mktemp /tmp/upf-bench-XXXXXX.pid)
-MANIFEST=$(mktemp /tmp/upf-bench-XXXXXX.yaml)
+LOG=$(mktemp "$TMPDIR/upf-bench-XXXXXX.log")
+PIDFILE=$(mktemp "$TMPDIR/upf-bench-XXXXXX.pid")
+MANIFEST=$(mktemp "$TMPDIR/upf-bench-XXXXXX.yaml")
 
 # The admitted uplink G-PDU: TEID 0x11223345, no PDU Session Container, and
 # outer peer 10.20.30.2 -> local endpoint 10.20.30.1.
 GPDU="AgAAAAABAgAAAAACCABFAABJAAFAAEAR6ngKFB4CChQeAQhoCGgANQAAMP8AJREiM0VFAAAlAAFAAEARILcKAAABCAgICATSADUAEQAAaGVsbG8tdXBm"
 # A deterministic malformed Ethernet/IPv4 frame: no IPv4 header follows EtherType.
 MALFORMED="AgAAAAABAgAAAAACCAA="
+# The inner Ethernet/IPv4 frame (10.0.0.1 -> 8.8.8.8/UDP, "hello-upf") the
+# encap-side variants feed GtpuEncap, which reads the inner EtherType.
+INNER="AgAAAAABAgAAAAACCABFAAAlAAFAAEARILcKAAABCAgICATSADUAEQAAaGVsbG8tdXBm"
 # The encap ActionId, as one SetMetadata argument.
 ATTRS='{attrs: [{name: action_id, size: 4, value_int: 1}]}'
 
 export LD_LIBRARY_PATH=$STAGE/lib:$DPDK_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 
 write_manifest() { # write_manifest <variant>; a "b1" suffix means Source burst 1
-  local v=$1 burst=32
-  case "$v" in *b1) burst=1; v=${v%b1};; esac
+  local v=$1 kind=$1 burst=32 # v names the modules; kind picks the chain
+  case "$kind" in *b1) burst=1; kind=${kind%b1};; esac
   local s=${1}_src # every module is <variant>_<role>: see the header
   {
     printf 'modules:\n'
     printf '  - {name: %s, mclass: Source, arg: {pkt_size: 87, burst: %s}}\n' "$s" "$burst"
-    case "$v" in
+    case "$kind" in
       sink)
         printf '  - {name: %s_sink, mclass: Sink}\n' "$v"
         printf 'connections:\n  - {upstream: %s, downstream: %s_sink}\n' "$s" "$v"
@@ -134,9 +142,9 @@ write_manifest() { # write_manifest <variant>; a "b1" suffix means Source burst 
         printf '  - {upstream: %s_bp, downstream: %s_md}\n' "$v" "$v"
         printf '  - {upstream: %s_md, downstream: %s_sink}\n' "$v" "$v"
         ;;
-      em) # the classifier alone, default gate: all packets miss
+      em) # the classifier alone: no rules, every packet misses to gate 0
         printf '  - {name: %s_rw, mclass: Rewrite, arg: {templates: ["%s"]}}\n' "$v" "$GPDU"
-        printf '  - {name: %s_em, mclass: ExactMatch, arg: {fields: [{offset: 26, num_bytes: 4}]}}\n' "$v"
+        printf '  - {name: %s_em, mclass: ExactMatch, arg: {fields: [{offset: 26, num_bytes: 4}], default_gate: 0}}\n' "$v"
         printf '  - {name: %s_sink, mclass: Sink}\n' "$v"
         printf 'connections:\n  - {upstream: %s, downstream: %s_rw}\n' "$s" "$v"
         printf '  - {upstream: %s_rw, downstream: %s_em}\n' "$v" "$v"
@@ -174,7 +182,7 @@ write_manifest() { # write_manifest <variant>; a "b1" suffix means Source burst 
         ;;
       *) echo "unknown variant $v" >&2; return 1 ;;
     esac
-    case "$v" in
+    case "$kind" in
       decap)
         printf 'resources:\n  %s_dec/fteids:\n    - key: {endpoint_id: 1, address_family: 4, local_address: "ChQeAQ==", teid: 287454021}\n      value: {direction: 0, context_id: 1}\n' "$v"
         ;;
@@ -284,7 +292,7 @@ done
 
 kill "$DAEMON" 2>/dev/null || true
 # The numbers are on stdout; the log and the pidfile are the run's own files, so
-# a green run leaves nothing in /tmp (a failed one stops before this line, and
+# a green run leaves nothing under TMPDIR (a failed one stops before this line, and
 # the trap keeps its manifest and the log's path is printed).
 echo "bench: daemon log (kept if this run failed): $LOG"
 rm -f "$LOG" "$PIDFILE"

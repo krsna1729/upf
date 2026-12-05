@@ -25,19 +25,24 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/ci/bess-env.sh"
+# Scratch under TMPDIR (default build/run), never /tmp (docs/engineering-guide.md).
+export TMPDIR=${TMPDIR:-$ROOT/build/run}
+mkdir -p "$TMPDIR"
+export GLOG_log_dir=${GLOG_log_dir:-$TMPDIR/glog}
+mkdir -p "$GLOG_log_dir"
 PLUG=${PLUG:-$ROOT/datapath/build}
 GRAPH=${GRAPH:-$ROOT/deploy/session-instances.yaml}
 GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} mise which go 2>/dev/null || echo go)}
 SECONDS_RUN=${SECONDS_RUN:-3}
 
 BESSCTL=$STAGE/bin/bessctl
-LOG=$(mktemp /tmp/upf-instances-XXXXXX.log)
-PIDFILE=$(mktemp /tmp/upf-instances-XXXXXX.pid)
+LOG=$(mktemp "$TMPDIR/upf-instances-XXXXXX.log")
+PIDFILE=$(mktemp "$TMPDIR/upf-instances-XXXXXX.pid")
 
 bessd_start "$LOG" "$PIDFILE" || exit 1
 cleanup() {
   bessd_stop
-  echo "instances: daemon log in $LOG"
+  [ ! -e "$LOG" ] || echo "instances: daemon log in $LOG"
 }
 trap cleanup EXIT
 
@@ -82,5 +87,6 @@ check "the ims stream's G-PDU carries its tunnel" "$TEID_HEX" "11 22 33 45"
 check_clean_shutdown "$BESSD_PID" || FAIL=1
 if [ "$FAIL" = 0 ]; then
   echo "instances: both tunnels are on the wire (the exits' counters are the Go half's)"
+  rm -f "$LOG" "$PIDFILE" # a green run leaves nothing behind
 fi
 exit "$FAIL"

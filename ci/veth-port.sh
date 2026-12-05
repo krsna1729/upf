@@ -73,7 +73,7 @@ PINGS=${PINGS:-3}
 BESSD=$STAGE/bin/bessd
 BESSCTL=$STAGE/bin/bessctl
 
-WORK=$(mktemp -d /tmp/upf-veth-port-XXXXXX)
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/upf-veth-port-XXXXXX")
 LOG=$WORK/bessd.log
 UPFD_LOG=$WORK/upfd.log
 GRAPH_RUN=$WORK/veth-port.yaml
@@ -356,7 +356,7 @@ fi
 "$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "127.0.0.1:$BESS_PORT" -gtpu-path-monitor off \
   -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,instance=n6,ipv4=$N3_ADDR" \
   -fteid-address "endpoint=2,reference=n9,transport-domain=2,source=core,instance=n6,ipv4=$N9_IP" \
-  -gtpu-decap decap0 -max-domains 4 \
+  -gtpu-decap decap0 -max-domains 4 -packet-rates-ul "" -packet-rates-dl "" \
   -instances "name=n6,domain=$N6_DOMAIN,next-hop=1,pool=$UE/32" \
   -pdr-fields-ul src,dst,proto,sport,dport,fteid,qfi \
   -pdr-fields-dl src,dst,proto,sport,dport,domain,fteid,qfi \

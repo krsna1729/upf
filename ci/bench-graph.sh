@@ -22,6 +22,11 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/ci/bess-env.sh"
+# Scratch under TMPDIR (default build/run), never /tmp (docs/engineering-guide.md).
+export TMPDIR=${TMPDIR:-$ROOT/build/run}
+mkdir -p "$TMPDIR"
+export GLOG_log_dir=${GLOG_log_dir:-$TMPDIR/glog}
+mkdir -p "$GLOG_log_dir"
 PLUG=${PLUG:-$ROOT/datapath/build}
 GRAPH=${GRAPH:-$ROOT/deploy/session-path.yaml}
 GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} mise which go 2>/dev/null || echo go)}
@@ -42,7 +47,7 @@ BESSCTL=$STAGE/bin/bessctl
   exit 1
 }
 
-WORK=$(mktemp -d /tmp/upf-bench-graph-XXXXXX)
+WORK=$(mktemp -d "$TMPDIR/upf-bench-graph-XXXXXX")
 LOG=$WORK/bessd.log
 DAEMON_PID=""
 UPFD_PID=""
@@ -75,7 +80,11 @@ DAEMON_PID=$!
 for _ in $(seq 1 60); do "$BESSCTL" -s "127.0.0.1:$BESS_PORT" status >/dev/null 2>&1 && break; sleep 0.5; done
 "$BESSCTL" -s "127.0.0.1:$BESS_PORT" status >/dev/null 2>&1 || {
   echo "bench-graph: the daemon did not come up; log follows" >&2; tail -20 "$LOG" >&2; exit 1; }
-"$BESSCTL" -s "127.0.0.1:$BESS_PORT" apply "$GRAPH" >/dev/null
+# The graph's marker port on a per-run path: BESS unlinks a path when it binds,
+# so a fixed /tmp socket would be taken from any other daemon using it.
+MARKER_SOCK=$TMPDIR/m-$BESS_PORT.sock # n4-path's short form: sun_path is 108 bytes
+sed "s|/tmp/upf-end-marker.sock|$MARKER_SOCK|" "$GRAPH" >"$WORK/graph.yaml"
+"$BESSCTL" -s "127.0.0.1:$BESS_PORT" apply "$WORK/graph.yaml" >/dev/null
 "$BESSCTL" -s "127.0.0.1:$BESS_PORT" resume >/dev/null
 
 "$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "127.0.0.1:$BESS_PORT" -gtpu-path-monitor off \
@@ -118,4 +127,4 @@ echo "         input_Mpps = both chains' input per second, Mpps."
 # The run's own files, not a result: this bench prints numbers rather than
 # samples, so a green run leaves nothing behind. A failed one keeps everything
 # and the trap above says where.
-rm -rf "$WORK"
+rm -rf "$WORK" "$MARKER_SOCK"*

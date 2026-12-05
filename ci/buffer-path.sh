@@ -36,6 +36,11 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/ci/bess-env.sh"
+# Scratch under TMPDIR (default build/run), never /tmp (docs/engineering-guide.md).
+export TMPDIR=${TMPDIR:-$ROOT/build/run}
+mkdir -p "$TMPDIR"
+export GLOG_log_dir=${GLOG_log_dir:-$TMPDIR/glog}
+mkdir -p "$GLOG_log_dir"
 PLUG=${PLUG:-$ROOT/datapath/build}
 GRAPH=${GRAPH:-$ROOT/deploy/buffer-path.yaml}
 GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} mise which go 2>/dev/null || echo go)}
@@ -43,7 +48,7 @@ GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} mise which go 2>/dev/null 
 TICK=${TICK:-1s}
 BESSCTL=$STAGE/bin/bessctl
 
-WORK=$(mktemp -d /tmp/upf-buffer-XXXXXX)
+WORK=$(mktemp -d "$TMPDIR/upf-buffer-XXXXXX")
 LOG=$WORK/bessd.log
 UPFD_LOG=$WORK/upfd.log
 UPFD_PID=
@@ -73,7 +78,7 @@ cleanup() {
   [ -n "$UPFD_PID" ] && kill "$UPFD_PID" 2>/dev/null || true
   stop_bessd
   if [ "$status" = 0 ]; then
-    rm -rf "$WORK"
+    rm -rf "$WORK" "${MARKER_SOCK:-}"
   else
     # A failed run keeps what it left: the daemon's log is where the refusal
     # is, and the controller's is where its own account of it is.
@@ -94,7 +99,11 @@ if ! bessd_wait 60 0.5; then
   tail -30 "$LOG" >&2
   exit 1
 fi
-bessd_apply "$GRAPH" || {
+# The graph's marker port on a per-run path: BESS unlinks a path when it binds,
+# so a fixed /tmp socket would be taken from any other daemon using it.
+MARKER_SOCK=$TMPDIR/m-$BESS_PORT.sock # n4-path's short form: sun_path is 108 bytes
+sed "s|/tmp/upf-end-marker.sock|$MARKER_SOCK|" "$GRAPH" >"$WORK/graph.yaml"
+bessd_apply "$WORK/graph.yaml" || {
   echo "buffer-path: the graph did not apply -- a bessd without packet_store key_attrs (commit 128fd237) refuses it; log follows" >&2
   tail -20 "$LOG" >&2
   exit 1
