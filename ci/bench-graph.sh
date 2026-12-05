@@ -82,7 +82,8 @@ for _ in $(seq 1 60); do "$BESSCTL" -s "127.0.0.1:$BESS_PORT" status >/dev/null 
   echo "bench-graph: the daemon did not come up; log follows" >&2; tail -20 "$LOG" >&2; exit 1; }
 # The graph's marker port on a per-run path: BESS unlinks a path when it binds,
 # so a fixed /tmp socket would be taken from any other daemon using it.
-sed "s|/tmp/upf-end-marker.sock|$WORK/m.sock|" "$GRAPH" >"$WORK/graph.yaml"
+MARKER_SOCK=$TMPDIR/m-$BESS_PORT.sock # n4-path's short form: sun_path is 108 bytes
+sed "s|/tmp/upf-end-marker.sock|$MARKER_SOCK|" "$GRAPH" >"$WORK/graph.yaml"
 "$BESSCTL" -s "127.0.0.1:$BESS_PORT" apply "$WORK/graph.yaml" >/dev/null
 "$BESSCTL" -s "127.0.0.1:$BESS_PORT" resume >/dev/null
 
@@ -126,4 +127,4 @@ echo "         input_Mpps = both chains' input per second, Mpps."
 # The run's own files, not a result: this bench prints numbers rather than
 # samples, so a green run leaves nothing behind. A failed one keeps everything
 # and the trap above says where.
-rm -rf "$WORK"
+rm -rf "$WORK" "$MARKER_SOCK"*

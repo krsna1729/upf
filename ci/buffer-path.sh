@@ -78,7 +78,7 @@ cleanup() {
   [ -n "$UPFD_PID" ] && kill "$UPFD_PID" 2>/dev/null || true
   stop_bessd
   if [ "$status" = 0 ]; then
-    rm -rf "$WORK"
+    rm -rf "$WORK" "${MARKER_SOCK:-}"
   else
     # A failed run keeps what it left: the daemon's log is where the refusal
     # is, and the controller's is where its own account of it is.
@@ -101,7 +101,8 @@ if ! bessd_wait 60 0.5; then
 fi
 # The graph's marker port on a per-run path: BESS unlinks a path when it binds,
 # so a fixed /tmp socket would be taken from any other daemon using it.
-sed "s|/tmp/upf-end-marker.sock|$WORK/m.sock|" "$GRAPH" >"$WORK/graph.yaml"
+MARKER_SOCK=$TMPDIR/m-$BESS_PORT.sock # n4-path's short form: sun_path is 108 bytes
+sed "s|/tmp/upf-end-marker.sock|$MARKER_SOCK|" "$GRAPH" >"$WORK/graph.yaml"
 bessd_apply "$WORK/graph.yaml" || {
   echo "buffer-path: the graph did not apply -- a bessd without packet_store key_attrs (commit 128fd237) refuses it; log follows" >&2
   tail -20 "$LOG" >&2
