@@ -826,10 +826,11 @@ type Session struct {
 	// PDRs, FARs, QERs and URRs, under the compiler's lock.
 	ix recIndex
 
-	// The fields below are packed by alignment, 8-byte first and the bytes
-	// last, so the struct is 144 B, a malloc size class: 152 B, which the
-	// order the fields were added in gave it, rounds up to 160 and cost every
-	// session 16 B (TestASessionHoldsAtMostItsBytes).
+	// The fields below are packed by alignment -- 8-byte, then 4-byte with
+	// the bools filling the gap before slot, copies last -- so the struct is
+	// 144 B, a malloc size class: 152 B, which the order the fields were
+	// added in gave it, rounds up to 160 and cost every session 16 B
+	// (TestASessionHoldsAtMostItsBytes).
 	LocalSEID uint64
 	CPSEID    uint64 // the CP function's F-SEID, for events and reports
 

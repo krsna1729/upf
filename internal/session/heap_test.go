@@ -11,6 +11,7 @@ import (
 	"runtime/metrics"
 	"strings"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/krsna1729/upf/internal/scaletest"
@@ -145,14 +146,21 @@ func establishCounted(t *testing.T, c *Compiler, n int) []uint64 {
 // 9V45) and 94 B on ones without it (AMD EPYC 7763, 9V74). The bound is on
 // the pointer prefix the per-object scanner reads, so the measurement runs
 // in a child process with that scanner forced (GODEBUG cpu.avx512vl=off is
-// read at process start, so it cannot be set here).
+// read at process start, so it cannot be set here). A GOAMD64=v4 build has
+// no such option: AVX-512 is its baseline, and this test would read the
+// dense figure there.
 func TestASessionIsFewObjectsTheCollectorBarelyScans(t *testing.T) {
 	if os.Getenv(perObjectScanEnv) == "" {
 		godebug := "cpu.avx512vl=off"
 		if v := os.Getenv("GODEBUG"); v != "" {
 			godebug = v + "," + godebug
 		}
-		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v", "-test.count=1")
+		args := []string{"-test.run=^" + t.Name() + "$", "-test.v", "-test.count=1"}
+		if d, ok := t.Deadline(); ok {
+			// The child times itself out with the parent rather than outlive it.
+			args = append(args, "-test.timeout="+time.Until(d).String())
+		}
+		cmd := exec.Command(os.Args[0], args...)
 		cmd.Env = append(os.Environ(), perObjectScanEnv+"=1", "GODEBUG="+godebug)
 		out, err := cmd.CombinedOutput()
 		t.Logf("child (GODEBUG=%s):\n%s", godebug, out)
