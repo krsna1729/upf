@@ -57,7 +57,7 @@ for target in graph appliance session-major; do
 done
 
 "$GO" build -o "$WORK/vethlayout" ./ci/vethlayout
-for layout in one-mac one-vlan one-hybrid two-n3n9-n6 two-n3n6-n9 two-n6n9-n3 three-vif three-direct; do
+for layout in one-mac one-vlan one-hybrid two-n3n9-n6 two-n3n6-n9 two-n6n9-n3 three-vif three-direct four-fanin; do
   count=$("$WORK/vethlayout" -layout "$layout" -port-count)
   ifaces=$(seq -s, 1 "$count" | sed 's/[0-9][0-9]*/bind&/g')
   "$WORK/vethlayout" -layout "$layout" -ifaces "$ifaces" >"$WORK/json/vethlayout-$layout.json"
