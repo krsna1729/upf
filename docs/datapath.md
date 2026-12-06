@@ -35,11 +35,14 @@ tables share an ID space the smallest table sets its limit.
 
 Optional directional counters `cnt_ul` and `cnt_dl` enable URRs in their
 direction. Packet-rate QERs require `pr_ul` or `pr_dl` for their direction;
-MARs require `atsss`. Without `buf`, BUFF drops; when `buf` is present,
-the graph must provide `cnt_buf` and connect a `pdr_dl` output gate to it.
-That output gate is the buffering gate. For each of `track_errors`,
-`track_end_markers` and `track_echo_responses`, at most one `GtpuResponder`
-may set it and that module must be connected to `decap0` gate 2.
+MARs require `atsss`. Without `buf`, BUFF drops. When `buf` is present,
+the graph must connect a `pdr_dl` output gate to `cnt_buf` and connect
+`cnt_buf` gate 0 to `buf`. The `pdr_dl` output gate is the buffering gate.
+For each of `track_errors`, `track_end_markers` and `track_echo_responses`,
+at most one `GtpuResponder` may set it and that module must be connected to
+`decap0` gate 2.
+`ci/graph-bindings.sh` checks these bindings from the manifests and BESS schema
+without applying the graphs. The packet lanes check the corresponding data paths.
 
 Apply `deploy/appliance.yaml` for the port-only production composition, then
 run from the repository root (substitute the deployed addresses):
@@ -988,6 +991,13 @@ sends through a matching VLAN sub-interface. It does not forward what the
 graph returns, and a UDP socket on 2152 absorbs the tunnels. The veth names
 are unique per run, existing names are refused, and cleanup removes only the
 pairs the lane created. IPv6 chatter is disabled on these IPv4-only veths.
+
+The lane needs non-interactive `sudo`. Its sink opens an `AF_PACKET` socket
+as well as UDP 2152. If `sink.log` reports `operation not
+permitted`, the capture failed and the process did not keep UDP 2152 open.
+Check `before.prom` and `after.prom`: extra packets at `route_check` without
+extra decapsulations can come from host ICMP replies to the unabsorbed
+tunnels, not from duplicate G-PDU forwarding.
 
 **On a NIC (not reproducible on a veth).** The placement measurement
 `docs/design.md` describes needs a device with an RSS engine: the af_packet PMD

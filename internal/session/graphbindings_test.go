@@ -60,6 +60,7 @@ func TestGraphBindings(t *testing.T) {
 		"upf":                           {TargetGraph, production, 2, 0, 0},
 		"veth-port":                     {TargetGraph, graph, 0, 0, 0},
 		"veth-transport":                {TargetGraph, graph, 1, 0, 0},
+		"vethlayout-four-fanin":         {TargetGraph, layout, 0, 0, 0},
 		"vethlayout-one-hybrid":         {TargetGraph, layout, 0, 0, 0},
 		"vethlayout-one-mac":            {TargetGraph, layout, 0, 0, 0},
 		"vethlayout-one-vlan":           {TargetGraph, layout, 0, 0, 0},
