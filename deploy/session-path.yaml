@@ -8,7 +8,7 @@
 # downlink  src_dn -> rewrite_dn -> tag_n6 -> Vif -> pdr_dl -> mt_dl -> cnt_dl -> rt -> enc -> mt_transport -> dump/sink
 #
 # A third, idle path is the control plane's own: the unix_port cp_marker uses
-# the `upfd -end-marker` base path plus `.1` for transport route domain 1. It
+# the `.1` socket suffix to select transport route domain 1. It
 # delivers an End Marker packet (TS 29.244 5.3.2) to a sink, where
 # ci/session-path.sh reads it from the daemon's log.
 #
@@ -53,7 +53,7 @@ ports:
   # binds, so a run that died leaves nothing behind for the next one.
   - name: cp_marker
     driver: UnixSocketPort
-    arg: {path: /tmp/upf-end-marker.sock.1}
+    arg: {path: /tmp/upf-end-marker.sock.1, confirm_connect: true}
 
 modules:
   # The peer's GTP-U Error Indication (TS 29.281 7.3.1): type 26, header TEID 0,

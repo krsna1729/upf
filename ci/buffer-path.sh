@@ -78,7 +78,8 @@ cleanup() {
   [ -n "$UPFD_PID" ] && kill "$UPFD_PID" 2>/dev/null || true
   stop_bessd
   if [ "$status" = 0 ]; then
-    rm -rf "$WORK" "${MARKER_SOCK:-}"
+    rm -rf "$WORK"
+    [ -z "${MARKER_SOCK:-}" ] || rm -f "$MARKER_SOCK.1"
   else
     # A failed run keeps what it left: the daemon's log is where the refusal
     # is, and the controller's is where its own account of it is.
@@ -111,8 +112,7 @@ bessd_apply "$WORK/graph.yaml" || {
 
 (cd "$ROOT" && $GO build -o "$WORK/upfd" ./cmd/upfd)
 "$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "127.0.0.1:$BESS_PORT" -gtpu-path-monitor off \
-  -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1" -gtpu-decap decap0 -urr-interval "$TICK" \
-  -buffer-store buf -buffer-counter cnt_buf -buffer-gate 1 -packet-rates-ul "" -packet-rates-dl "" \
+  -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1" -urr-interval "$TICK" \
   -log-level info >"$UPFD_LOG" 2>&1 &
 UPFD_PID=$!
 for _ in $(seq 1 20); do

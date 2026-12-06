@@ -87,8 +87,9 @@ sed "s|/tmp/upf-end-marker.sock|$MARKER_SOCK|" "$GRAPH" >"$WORK/graph.yaml"
 "$BESSCTL" -s "127.0.0.1:$BESS_PORT" apply "$WORK/graph.yaml" >/dev/null
 "$BESSCTL" -s "127.0.0.1:$BESS_PORT" resume >/dev/null
 
+# -urr-interval 0: the benchmark measures session messages, not the report tick.
 "$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "127.0.0.1:$BESS_PORT" -gtpu-path-monitor off \
-  -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=$N3" -gtpu-decap decap0 -log-level warn >"$WORK/upfd.log" 2>&1 &
+  -urr-interval 0 -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=$N3" -log-level warn >"$WORK/upfd.log" 2>&1 &
 UPFD_PID=$!
 for _ in $(seq 1 20); do
   "$BESSCTL" -s "127.0.0.1:$BESS_PORT" status >/dev/null 2>&1 && sleep 0.25 && break

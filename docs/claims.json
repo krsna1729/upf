@@ -478,7 +478,7 @@
    },
    "clause": null,
    "part": "engineering",
-   "title": "a restarted controller does not inherit its predecessor's dataplane state: `upfd` empties the session tables in bounded transactions before its PFCP socket opens, and with `-checkpoint` the journal's sessions are replayed after it, so the run holds exactly the sessions it can name",
+   "title": "a restarted controller empties the session tables in bounded transactions before its PFCP socket opens, then replays a compatible checkpoint if available",
    "declared": "in (docs/design.md's restart wall, no PFCP clause): the sweep empties the compiler's maps in the daemon with `ResetResources` (one request, batched inside the daemon: no session key is read over the wire and the 64 MiB message limit no longer bounds a table), and reads the ARP responder tables through `ReadResource`'s bounded pages, erasing only the entries inside the interface's declared pools, in transactions of a bounded size (at most 1000 changes each, stopping at the first the daemon refuses: a partial sweep is the caller's to refuse), and leaves every resource the graph itself declares; a dataplane it cannot read back, like a sweep that fails part-way, is fatal at startup rather than served over",
    "spec": "TS 29.244",
    "group": "control plane",
@@ -640,7 +640,7 @@
    "clause": null,
    "part": "engineering",
    "title": "`upfd`'s management surface (docs/design.md: \"what upfd owns\")",
-   "declared": "**partly in**: the numbers -- `upfd -metrics host:port` serves the session layer's counters (sessions held, establishments, modifications, deletions, refusals), the reporting loop's (reports sent, refused, held, dropped) and whether a CP function is associated, as Prometheus text at the node that measured them; the graph's shape (module names, key fields, next hops), the network instances, the reporting interval and the checkpoint file are flags. What is not in: nothing of the two the row used to name -- GTP-U echo and the end marker are the dataplane's own rows below, and DDN/BAR are the buffering's, and both are in and live-armed",
+   "declared": "**partly in**: `upfd -metrics host:port` serves session and reporting counters and CP association status as Prometheus text. The applied BESS graph supplies module roles, key fields and routing mode; deployment next hops, network instances, reporting interval and checkpoint path remain controller settings.",
    "spec": "TS 29.244",
    "group": "control plane",
    "messages": [
@@ -648,12 +648,12 @@
    ],
    "message": "Cross-cutting (no message)",
    "statement": "",
-   "detail": "**partly in**: the numbers -- `upfd -metrics host:port` serves the session layer's counters (sessions held, establishments, modifications, deletions, refusals), the reporting loop's (reports sent, refused, held, dropped) and whether a CP function is associated, as Prometheus text at the node that measured them; the graph's shape (module names, key fields, next hops), the network instances, the reporting interval and the checkpoint file are flags. What is not in: nothing of the two the row used to name -- GTP-U echo and the end marker are the dataplane's own rows below, and DDN/BAR are the buffering's, and both are in and live-armed",
+   "detail": "**partly in**: `upfd -metrics host:port` serves session and reporting counters and CP association status as Prometheus text. The applied BESS graph supplies module roles, key fields and routing mode; deployment next hops, network instances, reporting interval and checkpoint path remain controller settings.",
    "effect": "",
    "extra": [
     {
      "name": "evidence",
-     "value": "TestTheMetricsEndpointReportsTheNodesNumbers, TestTheMetricsAddressIsBoundAtStartup, `cmd/upfd`: TestParseInstancesReadsTheDeployment and the graph-flag cases; `internal/session`: TestStatsCountWhatTheSMFAsked, and the checkpoint row below"
+     "value": "TestTheMetricsEndpointReportsTheNodesNumbers, TestTheMetricsAddressIsBoundAtStartup, TestParseInstancesReadsTheDeployment, and TestStatsCountWhatTheSMFAsked"
     }
    ],
    "kind": "engineering",
@@ -707,7 +707,7 @@
    "clause": null,
    "part": "engineering",
    "title": "a restart keeps the sessions rather than losing them, when the run was given a checkpoint",
-   "declared": "in (docs/design.md's restart wall, no PFCP clause): `upfd -checkpoint <path>` journals every applied session message before the SMF is answered and replays it before the PFCP socket opens (after the sweep, so the dataplane holds the journal's sessions and nothing else); a replayed session keeps the local SEID the SMF addresses it by; a restart that restored the journal re-advertises the recorded Recovery Time Stamp, so the SMF does not re-establish sessions this node still holds, and a restart with no usable journal mints a new one and clears the file; the association's end clears it too, because the CP function's restart voids the sessions it describes",
+   "declared": "in (docs/design.md's restart wall): `upfd -checkpoint <path>` journals applied session messages before answering the SMF. Successful replay after the startup sweep keeps local SEIDs and reuses the recorded Recovery Time Stamp; an unusable checkpoint, missing or changed graph binding, or replay refusal starts clean with a newer stamp so the SMF re-establishes. Association end also clears the journal.",
    "spec": "TS 29.244",
    "group": "control plane",
    "messages": [
@@ -715,7 +715,7 @@
    ],
    "message": "Cross-cutting (no message)",
    "statement": "",
-   "detail": "in (docs/design.md's restart wall, no PFCP clause): `upfd -checkpoint <path>` journals every applied session message before the SMF is answered and replays it before the PFCP socket opens (after the sweep, so the dataplane holds the journal's sessions and nothing else); a replayed session keeps the local SEID the SMF addresses it by; a restart that restored the journal re-advertises the recorded Recovery Time Stamp, so the SMF does not re-establish sessions this node still holds, and a restart with no usable journal mints a new one and clears the file; the association's end clears it too, because the CP function's restart voids the sessions it describes",
+   "detail": "in (docs/design.md's restart wall): `upfd -checkpoint <path>` journals applied session messages before answering the SMF. Successful replay after the startup sweep keeps local SEIDs and reuses the recorded Recovery Time Stamp; an unusable checkpoint, missing or changed graph binding, or replay refusal starts clean with a newer stamp so the SMF re-establishes. Association end also clears the journal.",
    "effect": "",
    "extra": [
     {
@@ -1232,12 +1232,12 @@
    ],
    "message": "Session Establishment",
    "statement": "5.2.1: packet processing is *session look-up, then the highest-precedence PDR of that session*",
-   "detail": "`deploy/upf.yaml`'s `pdr_ul` key includes the inner 5-tuple, `fteid_context`, and QFI. Before this lookup, `GtpuDecap` admits the outer tunnel by `{endpoint_id,address_family,local_address,teid}` and writes the matched entry's compiler-allocated `context_id` into `fteid_context`. `ci/veth-port.sh` declares the matching field order and exercises session selection; `ci/interop/up.sh` uses graph-derived defaults.",
-   "effect": "Custom graphs must declare the same PDR field order as the `-pdr-fields-ul` and `-pdr-fields-dl` options. The production graph uses the packed dual-stack field order shown in the README and carries the same F-TEID admission context.",
+   "detail": "`deploy/upf.yaml`'s `pdr_ul` key includes the inner 5-tuple, `fteid_context`, and QFI. Before this lookup, `GtpuDecap` admits the outer tunnel by `{endpoint_id,address_family,local_address,teid}` and writes the matched entry's compiler-allocated `context_id` into `fteid_context`. `upfd` reads the field order from the applied PDR tables.",
+   "effect": "Custom graphs declare their PDR fields, in order, in the WildcardMatch arguments. The production graph uses a packed dual-stack key and carries the F-TEID admission context.",
    "extra": [
     {
      "name": "evidence",
-     "value": "static: `deploy/upf.yaml` declares the endpoint PDR fields; `ci/veth-port.sh` uses the matching field order and observes session selection on veth traffic; `ci/interop/up.sh` uses graph-derived defaults"
+     "value": "static: `deploy/upf.yaml` declares the endpoint PDR fields; `ci/veth-port.sh` observes session selection on veth traffic"
     }
    ],
    "kind": "conformance",
@@ -1362,7 +1362,7 @@
    },
    "clause": "5.10",
    "part": "procedures",
-   "title": "**fixed**: the responder connected to `GtpuDecap` gate 2 logs peer Error Indications by TEID in a per-worker event ring (`track_errors`; TS 29.281 7.3.1 receive half), and the report tick drains it with `drain_errors` (`-gtpu-errors <module>`): each indication naming a session's tunnel becomes a Session Report Request with the ERIR bit and an Error Indication Report carrying the FAR's remote F-TEID. No capability bit is advertised because 8.2.25 defines none, so the report is sent by any graph that tracks indications",
+   "title": "**fixed**: `upfd` binds the responder on `decap0` gate 2 that sets `track_errors`. The reporting tick drains its per-worker event rings with `drain_errors`: each indication naming a session's tunnel becomes a Session Report Request with the ERIR bit and an Error Indication Report carrying the FAR's remote F-TEID. Table 8.2.25-1 defines no feature bit for Error Indication reporting.",
    "declared": "",
    "spec": "TS 29.244",
    "messages": [
@@ -1370,7 +1370,7 @@
    ],
    "message": "Error Indication and its report",
    "statement": "5.10, 7.5.8.4 and 8.2.21's third bit (ERIR): on receipt of a GTP-U Error Indication the UP shall send a Session Report Request with an **Error Indication Report** (Report Type ERIR) carrying the remote F-TEID",
-   "detail": "**fixed**: the responder connected to `GtpuDecap` gate 2 logs peer Error Indications by TEID in a per-worker event ring (`track_errors`; TS 29.281 7.3.1 receive half), and the report tick drains it with `drain_errors` (`-gtpu-errors <module>`): each indication naming a session's tunnel becomes a Session Report Request with the ERIR bit and an Error Indication Report carrying the FAR's remote F-TEID. No capability bit is advertised because 8.2.25 defines none, so the report is sent by any graph that tracks indications",
+   "detail": "**fixed**: `upfd` binds the responder on `decap0` gate 2 that sets `track_errors`. The reporting tick drains its per-worker event rings with `drain_errors`: each indication naming a session's tunnel becomes a Session Report Request with the ERIR bit and an Error Indication Report carrying the FAR's remote F-TEID. Table 8.2.25-1 defines no feature bit for Error Indication reporting.",
    "effect": "the SMF learns a gNB-side tunnel is gone while the session is still up, which is what lets it move the session instead of sending into a dead tunnel",
    "extra": [
     {
@@ -1420,7 +1420,7 @@
    },
    "clause": "8.2.41",
    "part": "procedures",
-   "title": "**fixed**: with `track_end_markers`, the responder connected to `GtpuDecap` gate 2 records each End Marker (TS 29.281 7.3.2) as an (endpoint_id, local TEID) event in a per-worker single-producer ring; the report tick drains it once (`drain_end_markers`, `-gtpu-end-markers <module>`), and every URR that asks for REEMR (8.2.19 octet 7) and measures a PDR on that endpoint-scoped local F-TEID is reported in a Usage Report whose Usage Report Trigger carries EMRRE, beside any other trigger due in the same tick. A REEMR URR is refused when the deployment drains no End Marker log. A full ring drops and counts events, and the tick logs the loss",
+   "title": "**fixed**: `upfd` binds the responder on `decap0` gate 2 that sets `track_end_markers`. It records each received End Marker (TS 29.281 7.3.2) as an (endpoint_id, local TEID) event in a per-worker ring. Each tick drains it with `drain_end_markers`; a REEMR URR measuring a PDR on that endpoint-scoped F-TEID is reported with EMRRE. REEMR URRs are refused without a bound End Marker log or with the tick disabled. A full ring drops and counts events, and the tick logs the loss.",
    "declared": "",
    "spec": "TS 29.244",
    "messages": [
@@ -1428,7 +1428,7 @@
    ],
    "message": "End Marker and its reception report",
    "statement": "8.2.19 REEMR and 8.2.41 octet 7 bit 5: \"EMRRE (End Marker Reception REport): this indicates that the UP function has received End Marker from the old I-UPF\"",
-   "detail": "**fixed**: with `track_end_markers`, the responder connected to `GtpuDecap` gate 2 records each End Marker (TS 29.281 7.3.2) as an (endpoint_id, local TEID) event in a per-worker single-producer ring; the report tick drains it once (`drain_end_markers`, `-gtpu-end-markers <module>`), and every URR that asks for REEMR (8.2.19 octet 7) and measures a PDR on that endpoint-scoped local F-TEID is reported in a Usage Report whose Usage Report Trigger carries EMRRE, beside any other trigger due in the same tick. A REEMR URR is refused when the deployment drains no End Marker log. A full ring drops and counts events, and the tick logs the loss",
+   "detail": "**fixed**: `upfd` binds the responder on `decap0` gate 2 that sets `track_end_markers`. It records each received End Marker (TS 29.281 7.3.2) as an (endpoint_id, local TEID) event in a per-worker ring. Each tick drains it with `drain_end_markers`; a REEMR URR measuring a PDR on that endpoint-scoped F-TEID is reported with EMRRE. REEMR URRs are refused without a bound End Marker log or with the tick disabled. A full ring drops and counts events, and the tick logs the loss.",
    "effect": "the SMF learns the old I-UPF's stream has ended on this UPF's tunnel, which is when it can release the old path's forwarding resources",
    "extra": [
     {
@@ -2868,7 +2868,7 @@
    "message": "End Marker and its reception report",
    "statement": "Table 8.2.64-1 NOTE 2: \"The SGW-U/I-UPF shall store the GTP-U message type for a GTP-U signalling message which is required to be forwarded, e.g. for an End Marker message.\"",
    "detail": "**fixed**: the appliance and session-major targets relay a received End Marker (TS 29.281 7.3.2) through the GTP-U tunnels its F-TEID's PDRs forward into, in the packet path, as the graph target's `GtpuDecap` does (status-44). `UpfAppliance`'s `<appliance>/fteids` and an `UpfSessionAppliance` session's F-TEIDs decode an entry's `end_marker_relays` with `GtpuDecap`'s codec (`fteid_codec.h`), and a session-major update replaces a kept F-TEID's relays when its tunnels move. The End Marker joins the burst's F-TEID lookup, is recorded for REEMR and dropped, and each relay becomes an End Marker with that tunnel's TEID from its local address to its peer, routed by the transport Router in its domain and emitted after the burst, so it leaves behind the G-PDUs its burst carried ahead of it",
-   "effect": "on `-target appliance` and `-target session-major`, the target RAN, the target UPF and an upstream I-UPF of a Mode 4/6 handover see the old path end on their own tunnel, after the old path's last G-PDU, as on the graph target",
+   "effect": "on both appliance targets, the target RAN, the target UPF and an upstream I-UPF of a Mode 4/6 handover see the old path end on their own tunnel, after the old path's last G-PDU, as on the graph target",
    "extra": [
     {
      "name": "evidence",

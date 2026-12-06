@@ -384,8 +384,8 @@ comparison use the same profile; a fast-tree (`-O1`) run is not comparable.
 
 **Population.** `ci/bench-churn.py --sessions 1000000 --cohort 65536
 --probes 16 --transport tcp --rates 1000,10000
---modes far,replace,establish,delete`, `upfd -session-workers 8
--target session-major -session-actions 2 -session-qers 2`. The population is
+--modes far,replace,establish,delete`, eight `upfd` session workers and the
+session-major layout with two action and two QER slots per direction. The population is
 checked equal to 1,000,000 before any cell, and reconciled after each cell.
 Establish and delete cells offer `min(rate x seconds, cohort)` distinct
 sessions; replace cycles a session (erase plus establish, two N4 messages);
@@ -3776,7 +3776,7 @@ Summary of the landed state on `upf/main` (`33208e5`) + `bess/develop`
    OOM events.
 2. **Minimum floor to maximum scale:** Empty floor is **125–180 MiB** on **2
    cores** (`upfd` 20–48 MiB + `bessd` 68.6 MiB baseline + 33.6 MiB at 8,192
-   buffers); default `-capacity 65536` is **~425 MiB** (`[INFERENCE]`); marginal
+   buffers); the 65,536-session sizing profile is **~425 MiB** (`[INFERENCE]`); marginal
    slope is **~3.7 GiB per 1M sessions** at `GOGC=25`, with a power-of-two step
    in `upf/fteids` (`SharedExactIndex`, $72\text{ B} \times 2^k$) at 747,094 and
    1,494,204 keys and a fixed **100.3 MiB per route domain** when destination

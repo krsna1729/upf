@@ -8,7 +8,7 @@
 # downlink  src_dn -> rewrite_dn -> set_dn_domain -> pdr_dl -> mt_dl -> cnt_dl -> atsss -> rt -> enc -> sink_n3
 #
 # A third, idle path is the control plane's own: the unix_port cp_marker (the
-# port `upfd -end-marker` writes to) delivers an End Marker packet
+# port discovered by upfd) delivers an End Marker packet
 # (TS 29.244 5.3.2) to a sink, where ci/session-path.sh reads it out of the
 # daemon's log. Nothing of a session's traffic passes through it.
 #
@@ -59,7 +59,7 @@ ports:
   # binds, so a run that died leaves nothing behind for the next one.
   - name: cp_marker
     driver: UnixSocketPort
-    arg: {path: /tmp/upf-end-marker.sock}
+    arg: {path: /tmp/upf-end-marker.sock.1, confirm_connect: true}
 modules:
   - name: decap0
     mclass: GtpuDecap

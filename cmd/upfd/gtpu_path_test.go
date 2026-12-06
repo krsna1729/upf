@@ -17,23 +17,21 @@ import (
 	"github.com/krsna1729/upf/internal/session"
 )
 
-// The monitor is on wherever there is a datapath, and refuses a datapath it
-// cannot probe rather than running silently without detection.
-func TestGTPUPathMonitorIsOnWheneverThereIsADatapath(t *testing.T) {
+// The monitor runs only on a graph that records Echo Responses and has the
+// routed sockets to send Echo Requests through: a datapath it cannot probe is
+// refused rather than run silently without detection.
+func TestGTPUPathMonitorNeedsWhatItProbesWith(t *testing.T) {
 	for _, c := range []struct {
-		module, target, bess, marker string
-		want                         string
-		fails                        bool
+		echo, marker string
+		fails        bool
 	}{
-		{"auto", "graph", "127.0.0.1:10514", "/run/em.sock", "echo0", false},
-		{"auto", "session-major", "127.0.0.1:10514", "/run/em.sock", "upf", false},
-		{"auto", "graph", "", "", "", false},
-		{"auto", "graph", "127.0.0.1:10514", "", "", true},
-		{"off", "graph", "127.0.0.1:10514", "", "", false},
-		{"echo_err", "graph", "", "/run/em.sock", "", true},
+		{"echo0", "/run/em.sock", false},
+		{"upf", "/run/em.sock", false},
+		{"", "/run/em.sock", true},
+		{"echo0", "", true},
 	} {
-		got, err := pathMonitorModule(c.module, c.target, "upf", c.bess, c.marker)
-		if got != c.want || (err != nil) != c.fails {
+		got, err := pathMonitorModule(session.Binding{Echo: c.echo}, c.marker)
+		if (err != nil) != c.fails || (!c.fails && got != c.echo) {
 			t.Errorf("%+v: got %q, %v", c, got, err)
 		}
 	}

@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+package bess
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/dynamicpb"
+	"google.golang.org/protobuf/types/known/anypb"
+
+	pb "github.com/krsna1729/bess/sdk/go/controlv2"
+)
+
+// Graph is a pipeline with each module's and port's Init argument decoded by
+// the daemon's schema: what upfd binds its session layer to
+// (session.ConfigFromGraph).
+type Graph struct {
+	Modules     []GraphModule
+	Ports       []GraphPort
+	Connections []GraphConnection
+	// Capacity is each resource's size as the daemon reports it
+	// ("<module>/<table>", GetResourceStatus has_capacity). Nil for a graph
+	// read from a manifest: nothing is applied, so nothing is sized.
+	Capacity map[string]uint64
+}
+
+// GraphModule is one module. Arg is nil when the module was applied without
+// an argument, which the module reads as its defaults.
+type GraphModule struct {
+	Name, Class string
+	Arg         protoreflect.Message
+}
+
+// GraphPort is one port; Arg as for GraphModule.
+type GraphPort struct {
+	Name, Driver string
+	Arg          protoreflect.Message
+}
+
+// GraphConnection is one edge: upstream's output gate to downstream.
+type GraphConnection struct {
+	Upstream   string
+	OGate      uint32
+	Downstream string
+}
+
+// AppliedGraph is the daemon's applied pipeline and its resources' sizes.
+func (c *Client) AppliedGraph(ctx context.Context) (Graph, error) {
+	snap, err := c.sdk.Pipeline(ctx)
+	if err != nil {
+		return Graph{}, fmt.Errorf("bess: pipeline: %w", err)
+	}
+	p := snap.Pipeline
+	g := Graph{Capacity: map[string]uint64{}}
+	for _, m := range p.GetModules() {
+		arg, err := c.argFrom(m.GetArg())
+		if err != nil {
+			return Graph{}, fmt.Errorf("bess: module %s: %w", m.GetName(), err)
+		}
+		g.Modules = append(g.Modules, GraphModule{Name: m.GetName(), Class: m.GetMclass(), Arg: arg})
+	}
+	for _, port := range p.GetPorts() {
+		arg, err := c.argFrom(port.GetArg())
+		if err != nil {
+			return Graph{}, fmt.Errorf("bess: port %s: %w", port.GetName(), err)
+		}
+		g.Ports = append(g.Ports, GraphPort{Name: port.GetName(), Driver: port.GetDriver(), Arg: arg})
+	}
+	for _, e := range p.GetConnections() {
+		g.Connections = append(g.Connections, GraphConnection{Upstream: e.GetUpstream(), OGate: e.GetOgate(), Downstream: e.GetDownstream()})
+	}
+	status, err := c.sdk.Control().GetResourceStatus(ctx, &pb.GetResourceStatusRequest{})
+	if err != nil {
+		return Graph{}, fmt.Errorf("bess: resource status: %w", err)
+	}
+	for _, r := range status.GetResources() {
+		if r.GetHasCapacity() {
+			g.Capacity[r.GetName()] = r.GetCapacity()
+		}
+	}
+	return g, nil
+}
+
+func (c *Client) argFrom(a *anypb.Any) (protoreflect.Message, error) {
+	if a == nil {
+		return nil, nil
+	}
+	m, err := c.messageFrom(a)
+	if err != nil {
+		return nil, err
+	}
+	return m.ProtoReflect(), nil
+}
+
+// GraphFromJSON reads a manifest's ports, modules and connections, given as
+// JSON in the manifest's own field names, typing each argument the way the
+// daemon would: by the init_arg_type its schema names for the class or driver.
+// It applies nothing, so the result has no capacities.
+func (c *Client) GraphFromJSON(ctx context.Context, data []byte) (Graph, error) {
+	var manifest struct {
+		Ports []struct {
+			Name, Driver string
+			Arg          json.RawMessage
+		}
+		Modules []struct {
+			Name, Mclass string
+			Arg          json.RawMessage
+		}
+		Connections []struct {
+			Upstream, Downstream string
+			Ogate                uint32
+		}
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return Graph{}, fmt.Errorf("bess: manifest: %w", err)
+	}
+	schema, err := c.sdk.Schema(ctx)
+	if err != nil {
+		return Graph{}, fmt.Errorf("bess: schema: %w", err)
+	}
+	classes, drivers := map[string]string{}, map[string]string{}
+	for _, s := range schema.GetModuleClasses() {
+		classes[s.GetName()] = s.GetInitArgType()
+	}
+	for _, s := range schema.GetPortDrivers() {
+		drivers[s.GetName()] = s.GetInitArgType()
+	}
+	var g Graph
+	for _, m := range manifest.Modules {
+		typ, ok := classes[m.Mclass]
+		if !ok {
+			return Graph{}, fmt.Errorf("bess: module %s: no class %s in the schema", m.Name, m.Mclass)
+		}
+		arg, err := c.argFromJSON(typ, m.Arg)
+		if err != nil {
+			return Graph{}, fmt.Errorf("bess: module %s: %w", m.Name, err)
+		}
+		g.Modules = append(g.Modules, GraphModule{Name: m.Name, Class: m.Mclass, Arg: arg})
+	}
+	for _, port := range manifest.Ports {
+		typ, ok := drivers[port.Driver]
+		if !ok {
+			return Graph{}, fmt.Errorf("bess: port %s: no driver %s in the schema", port.Name, port.Driver)
+		}
+		arg, err := c.argFromJSON(typ, port.Arg)
+		if err != nil {
+			return Graph{}, fmt.Errorf("bess: port %s: %w", port.Name, err)
+		}
+		g.Ports = append(g.Ports, GraphPort{Name: port.Name, Driver: port.Driver, Arg: arg})
+	}
+	for _, e := range manifest.Connections {
+		g.Connections = append(g.Connections, GraphConnection{Upstream: e.Upstream, OGate: e.Ogate, Downstream: e.Downstream})
+	}
+	return g, nil
+}
+
+func (c *Client) argFromJSON(typ string, raw json.RawMessage) (protoreflect.Message, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	md, err := c.descriptor(typ)
+	if err != nil {
+		return nil, err
+	}
+	m := dynamicpb.NewMessage(md)
+	if err := protojson.Unmarshal(raw, m); err != nil {
+		return nil, fmt.Errorf("%s from %s: %w", typ, raw, err)
+	}
+	return m, nil
+}

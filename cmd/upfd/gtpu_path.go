@@ -87,29 +87,23 @@ type pathReportResult struct {
 	err    error
 }
 
-// pathMonitorModule resolves -gtpu-path-monitor to the responder module to
-// read, or "" for none. Echo-based detection is a mandatory capability (TS
-// 23.007 20.3.1), so it runs wherever there is a datapath to probe. It owns
-// only the transport it needs: Echo Requests leave through the routed
-// -end-marker sockets, and Node Reports reuse the N4 socket like every other
-// UPF-initiated request, so the N4 bind address is not its concern.
-func pathMonitorModule(module, target, appliance, bessAddr, endMarker string) (string, error) {
+// pathMonitorModule is the responder module whose Echo Response log feeds
+// path monitoring under -gtpu-path-monitor=on. Echo-based detection is a
+// mandatory capability (TS 23.007 20.3.1), so a graph without what it needs is
+// refused rather than run unmonitored. It owns only the transport it needs:
+// Echo Requests leave through the graph's routed cp_marker* sockets, and Node
+// Reports reuse the N4 socket like every other UPF-initiated request.
+func pathMonitorModule(b session.Binding, endMarker string) (string, error) {
 	switch {
-	case module == "off":
-		return "", nil
-	case bessAddr == "" && module == "auto":
-		return "", nil // no datapath, no sessions, no paths
-	case bessAddr == "":
-		return "", errors.New("-gtpu-path-monitor needs -bess")
+	case b.Echo == "":
+		return "", errors.New("GTP-U path monitoring needs the graph to record Echo Responses: a GtpuResponder " +
+			"behind decap0 gate 2 with track_echo_responses (the appliance's own argument, for an appliance), " +
+			"or set -gtpu-path-monitor=off")
 	case endMarker == "":
-		return "", errors.New("GTP-U path monitoring sends Echo Requests through the routed End Marker sockets: set -end-marker, or -gtpu-path-monitor=off")
-	case module != "auto":
-		return module, nil
-	case target == "graph":
-		return "echo0", nil // deploy/upf.yaml's GtpuResponder
-	default:
-		return appliance, nil
+		return "", errors.New("GTP-U path monitoring sends Echo Requests through the graph's cp_marker* " +
+			"UnixSocketPorts: add them, or set -gtpu-path-monitor=off")
 	}
+	return b.Echo, nil
 }
 
 func newPathMonitor(interval, t3 time.Duration, n3 int, recovery time.Duration,

@@ -140,37 +140,6 @@ func parseMAC(value string) ([6]byte, error) {
 	return out, nil
 }
 
-// parsePDRFields reads a -pdr-fields-* flag: the PDR table's key, in the order
-// the graph declares its fields. A name that is not one of the graph's fields
-// is refused here, where the operator can fix it, rather than keying every
-// rule on a field the graph does not match.
-func parsePDRFields(spec string) ([]session.Field, error) {
-	names := map[string]session.Field{}
-	for _, f := range []session.Field{
-		session.SrcIP, session.DstIP, session.Proto, session.SrcPort,
-		session.DstPort, session.RouteDomain, session.FTEIDContext, session.QFI,
-		session.SrcIPHi, session.SrcIPLo, session.DstIPHi, session.DstIPLo, session.FlowKey,
-	} {
-		names[f.FlagName()] = f
-	}
-	fields := make([]session.Field, 0, len(names))
-	for _, name := range strings.Split(spec, ",") {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			continue
-		}
-		f, ok := names[name]
-		if !ok {
-			return nil, fmt.Errorf("unknown PDR field %q (use src, dst, proto, sport, dport, domain, fteid, qfi, src-hi, src-lo, dst-hi, dst-lo or flow)", name)
-		}
-		fields = append(fields, f)
-	}
-	if len(fields) == 0 {
-		return nil, fmt.Errorf("%q names no field", spec)
-	}
-	return fields, nil
-}
-
 // parseInstances reads an -instances flag: the deployment's network instances
 // (TS 29.244 8.2.4), ';'-separated, each a comma-separated list of
 //
@@ -324,7 +293,7 @@ func parseInstances(spec string, maxDomains uint32, routeMode session.RouteMode)
 			// and one whose forwards all tunnel (tunnel-next-hop) needs no
 			// plain hop. In destination mode the Router's routes are the
 			// egress table, so none of these keys is required.
-			return nil, fmt.Errorf("%q: an interface needs an egress: next-hop=, tunnel-next-hop=, access-next-hop=, sgi-lan-next-hop= or vn-next-hop= (or -route-mode=destination)", entry)
+			return nil, fmt.Errorf("%q: an interface needs an egress: next-hop=, tunnel-next-hop=, access-next-hop=, sgi-lan-next-hop= or vn-next-hop=, or a destination-mode Router", entry)
 		}
 		ifaces = append(ifaces, ifc)
 	}

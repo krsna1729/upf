@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"slices"
 	"syscall"
+	"time"
 
 	"github.com/wmnsk/go-pfcp/ie"
 )
@@ -95,12 +96,24 @@ func (c *Compiler) clearTransportPaths(s *Session) {
 	}
 }
 
-// PreparePathEcho checks the routed packet-injection endpoints before N4
-// accepts sessions. These are the actual UnixSocketPorts used by End Markers.
-func (c *Compiler) PreparePathEcho(ctx context.Context) error {
+// PrepareTransportSockets connects to the routed packet-injection ports, the
+// UnixSocketPorts End Markers and Echo Requests leave by, one per F-TEID
+// endpoint's transport route domain, before N4 accepts sessions. A port
+// another client still holds -- the previous run, until bessd sees it hang up
+// -- is retried until ctx ends.
+func (c *Compiler) PrepareTransportSockets(ctx context.Context) error {
 	for _, ep := range c.cfg.FTEIDEndpoints {
-		if _, err := c.transportSocket(ctx, c.target.EndMarkerSocket(ep.TransportRouteDomain)); err != nil {
-			return err
+		path := c.target.EndMarkerSocket(ep.TransportRouteDomain)
+		for {
+			_, err := c.transportSocket(ctx, path)
+			if err == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return err
+			case <-time.After(100 * time.Millisecond):
+			}
 		}
 	}
 	return nil

@@ -97,12 +97,19 @@ func TestLiveSessionProgramsTheDaemon(t *testing.T) {
 		t.Fatalf("dialing %s: %v", target, err)
 	}
 	defer client.Close()
-	if err := client.Refresh(ctx); err != nil {
-		t.Fatalf("reading the daemon's schema: %v", err)
+	applied, err := client.AppliedGraph(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
+	cfg, _, err := ConfigFromGraph(applied)
+	if err != nil {
+		t.Fatalf("binding the applied graph: %v", err)
+	}
+	cfg.FTEIDEndpoints = testConfig().FTEIDEndpoints
+	cfg.Up.NextHop, cfg.Down.NextHop = 1, 2
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	c := New(liveConfig(), client, log)
+	c := New(cfg, client, log)
 
 	// Establish: eleven records across six resources, in one transaction.
 	resp := c.Establish(establishment(0x1111, "10.45.0.2")).(*message.SessionEstablishmentResponse)

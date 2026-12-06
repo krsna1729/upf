@@ -38,12 +38,6 @@ export TMPDIR=${TMPDIR:-$ROOT/build/run}
 mkdir -p "$TMPDIR"
 export GLOG_log_dir=${GLOG_log_dir:-$TMPDIR/glog}
 mkdir -p "$GLOG_log_dir"
-TARGET_ARGS=(-target "$TARGET")
-case "$TARGET" in
-  appliance) TARGET_ARGS+=(-appliance upf -urr-interval 1s) ;;
-  # deploy/session-path-session-major.yaml's session arguments.
-  session-major) TARGET_ARGS+=(-appliance upf -urr-interval 1s -max-sessions 1024 -session-actions 4 -session-qers 4) ;;
-esac
 GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} mise which go 2>/dev/null || echo go)}
 
 BESSCTL=$STAGE/bin/bessctl
@@ -98,7 +92,7 @@ fi
 # The node a real SMF talks to, with the graph's shape (its flags' defaults are
 # deploy/upf.yaml's module names; the N3 address and both next hops match).
 "$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "127.0.0.1:$BESS_PORT" -gtpu-path-monitor off \
-  "${TARGET_ARGS[@]}" -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=$N3" -gtpu-decap decap0 -log-level info >"$UPFD_LOG" 2>&1 &
+  -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=$N3" -log-level info >"$UPFD_LOG" 2>&1 &
 UPFD_PID=$!
 for _ in $(seq 1 20); do
   grep -q "n4 listening" "$UPFD_LOG" 2>/dev/null && break
@@ -154,7 +148,7 @@ if [ "$FAIL" = 0 ]; then
   wait "$UPFD_PID" 2>/dev/null || true
   : >"$UPFD_LOG"
   "$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "127.0.0.1:$BESS_PORT" -gtpu-path-monitor off \
-    "${TARGET_ARGS[@]}" -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=$N3" -gtpu-decap decap0 -log-level info >>"$UPFD_LOG" 2>&1 &
+    -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=$N3" -log-level info >>"$UPFD_LOG" 2>&1 &
   UPFD_PID=$!
   for _ in $(seq 1 20); do
     grep -q "n4 listening" "$UPFD_LOG" 2>/dev/null && break
@@ -201,7 +195,7 @@ if [ "$FAIL" = 0 ]; then
   kill "$UPFD_PID" 2>/dev/null || true
   wait "$UPFD_PID" 2>/dev/null || true
   "$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "127.0.0.1:$BESS_PORT" -gtpu-path-monitor off \
-    "${TARGET_ARGS[@]}" -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=$N3" -gtpu-decap decap0 -log-level info -checkpoint "$CP" >>"$CP1" 2>&1 &
+    -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=$N3" -log-level info -checkpoint "$CP" >>"$CP1" 2>&1 &
   UPFD_PID=$!
   for _ in $(seq 1 20); do
     grep -q "n4 listening" "$CP1" 2>/dev/null && break
@@ -228,7 +222,7 @@ if [ "$FAIL" = 0 ]; then
   kill "$UPFD_PID" 2>/dev/null || true
   wait "$UPFD_PID" 2>/dev/null || true
   "$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "127.0.0.1:$BESS_PORT" -gtpu-path-monitor off \
-    "${TARGET_ARGS[@]}" -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=$N3" -gtpu-decap decap0 -log-level info -checkpoint "$CP" >>"$CP2" 2>&1 &
+    -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=$N3" -log-level info -checkpoint "$CP" >>"$CP2" 2>&1 &
   UPFD_PID=$!
   for _ in $(seq 1 20); do
     grep -q "n4 listening" "$CP2" 2>/dev/null && break

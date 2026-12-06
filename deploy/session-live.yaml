@@ -81,7 +81,7 @@ modules:
   - name: cnt_dl
     mclass: UrrCount
     arg: {capacity: 65536}
-  # The quota modules upfd's -packet-rates-ul/-dl name by default, as in
+  # upfd binds these quota modules by name, as in
   # deploy/upf.yaml: a session with no Packet Rate never writes to them.
   - name: pr_ul
     mclass: PacketRate

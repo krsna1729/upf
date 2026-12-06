@@ -104,11 +104,8 @@
 # /tmp/upf-iface-path- prefix with the run's own directory.
 
 ports:
-  # No NIC: the streams are Sources and the exits are Dumps. The port exists so
-  # the file matches the deployment's shape (deploy/upf.yaml binds a real one).
-  - name: cp_marker
-    driver: UnixSocketPort
-    arg: {path: /tmp/upf-iface-path-end-marker.sock}
+  # No NIC: the streams are Sources and the exits are Dumps. The End Marker
+  # inputs are the test's own (ci/ifacepath writes the peer's markers in).
   - name: em_in_n3
     driver: UnixSocketPort
     arg: {path: /tmp/upf-iface-path-em-n3.sock}

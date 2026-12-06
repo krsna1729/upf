@@ -125,7 +125,7 @@ modules:
     arg: {capacity: 65536}
   - name: rt
     mclass: Router
-    # Two route domains (upfd -max-domains 2): they key the PDR tables; this
+    # Two route domains key the PDR tables; this
     # Router forwards by next-hop id and holds no FIB.
   - name: sink_n6
     mclass: Sink

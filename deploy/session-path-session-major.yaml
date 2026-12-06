@@ -6,6 +6,7 @@ ports:
   driver: UnixSocketPort
   arg:
     path: /tmp/upf-end-marker.sock.1
+    confirm_connect: true
 # The End Marker relay test's tap (TestLiveEndMarkerIsRelayedBehindItsGPDUs):
 # it writes an N3 burst in, and reads back, in order, what N3 sends toward
 # its relay peer. It waits for the "yes" before it writes. The lanes render
@@ -19,7 +20,7 @@ modules:
 - name: upf
   mclass: UpfSessionAppliance
   arg:
-    # upfd/liveConfig: -max-sessions 1024 -session-actions 4 -session-qers 4.
+    # upfd and the live compiler read the session layout from this module.
     session: {capacity: 1024, max_actions: 4, max_qers: 4}
     interfaces:
     - ingress_gate: 0

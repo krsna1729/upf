@@ -69,13 +69,21 @@ ci/smoke-gtpu.sh
 
 # against a daemon that has deploy/upf.yaml applied
 ./upfd -bess 127.0.0.1:10514 -n4 0.0.0.0:8805 -node-id 10.0.0.1 \
-  -pdr-fields-ul src-hi,src-lo,dst-hi,dst-lo,sport,dport,flow \
-  -pdr-fields-dl src-hi,src-lo,dst-hi,dst-lo,sport,dport,flow,domain \
   -fteid-address 'endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1' \
-  -fteid-address 'endpoint=2,reference=n9,transport-domain=2,source=core,ipv4=192.0.2.3' \
-  -gtpu-decap decap0 -gtpu-errors echo0 -gtpu-end-markers echo0 \
-  -urr-interval 1s -end-marker /tmp/upf-end-marker.sock
+  -fteid-address 'endpoint=2,reference=n9,transport-domain=2,source=core,ipv4=192.0.2.3'
 ```
+
+Apply the manifest before starting `upfd`. The controller reads the running
+graph once at startup: target, module roles, PDR keys, routing, table limits
+and tracking come from BESS. Restart `upfd` after changing the graph.
+See [the binding contract](docs/datapath.md#compiler-targets) for custom graphs.
+
+When upgrading, remove the old dataplane settings from command lines,
+`UPFD_*` variables and JSON config files; removed settings are errors.
+`upfd -print-config` shows only effective controller settings and does not
+connect to BESS. The startup log shows the graph binding. The first restart
+with a pre-binding checkpoint starts clean with a newer Recovery Time Stamp,
+so the SMF re-establishes its sessions.
 
 The sample maps endpoint 1 to N3 and endpoint 2 to N9. Each endpoint binds an
 ingress F-TEID identity and a transport route domain; N9 may be omitted when the
@@ -87,20 +95,23 @@ relays the compiler writes with each F-TEID.
 The production graph accepts SMF-provisioned IPv6 subscriber prefixes as well
 as IPv4 addresses. Route the subscriber prefixes on N6 through the UPF;
 this is routed IPv6, not proxy Neighbor Discovery for individual subscriber
-addresses. Custom IPv4-only graphs can keep their existing `-pdr-fields-*`
-settings. Update the plugin and controller together for appliance targets.
+addresses. Custom IPv4-only graphs can still use the supported IPv4 packet
+offsets in their PDR tables. Update the plugin and controller together for
+appliance targets.
 
-GTP-U path monitoring is on whenever upfd has a datapath (`-bess`). It reads
-Echo Responses from the shipped manifests' `track_echo_responses` responder
-(`echo0` for `-target graph`, the `-appliance` module otherwise; name another
-with `-gtpu-path-monitor`) and sends Echo Requests through the routed
-transport injection sockets, so `-end-marker` is required. upfd sends a PFCP
-Node Report to the associated SMF on UDP 8805 when an in-use path fails, and
-a recovery report if the path returns within `-gtpu-path-recovery-window`.
-The SMF owns session cleanup. `-gtpu-path-monitor=off` disables monitoring
-for labs and custom graphs without those modules. See the
-[implementation plan](docs/ipv6-path-report-plan.md) for the protocol and lane
-boundaries.
+GTP-U path monitoring defaults to on with `-bess` and requires both Echo
+Response tracking and routed `cp_marker*` injection ports in the applied
+graph. `upfd` must be able to connect to the Unix socket paths exposed by
+`bessd`; containers must share the socket directory at the same path.
+`upfd` sends a PFCP Node Report to the associated SMF when an in-use path
+fails, and a recovery report if it returns within
+`-gtpu-path-recovery-window`. The SMF owns session cleanup.
+Set `-gtpu-path-monitor=off` for labs or custom graphs without those roles.
+
+The reporting interval defaults to 1s. `-urr-interval=0` disables periodic
+usage, Error Indication and End Marker reception reporting and causes REEMR
+URRs to be refused. Deployments with buffering, including the appliance
+targets, require a positive interval for Downlink Data Reports.
 
 `upfd` dials bessd in plaintext unless `-bess-tls-ca` is set. Keep plaintext
 for a co-located bessd, on a unix socket (`-bess unix:/run/bess/control.sock`)
@@ -220,7 +231,7 @@ as CI runs it, each test binary under its row.
 
 ## Status
 
-Evidence register: **56 claims passed, none skipped or failed**.
+Evidence register: **58 claims passed, none skipped or failed** (last recorded results).
 
 - Packet Rate: the graph target enforces one packet-rate QER per PDR direction
   and reports its status on query or requested release (`status-36`).

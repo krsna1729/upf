@@ -51,10 +51,10 @@ ports = f'''ports:
     num_tx_queues: 1
   - name: cp_marker_n3
     driver: UnixSocketPort
-    arg: {{path: "{marker}.1"}}
+    arg: {{path: "{marker}.1", confirm_connect: true}}
   - name: cp_marker_n9
     driver: UnixSocketPort
-    arg: {{path: "{marker}.2"}}
+    arg: {{path: "{marker}.2", confirm_connect: true}}
 
 '''
 new = replace_once(text, r"^ports:\n.*?(?=^modules:)", ports,

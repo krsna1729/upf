@@ -50,10 +50,12 @@ behavior. Control-plane TLS is unchanged.
 
 ### Peer handling and known limits
 
-Path monitoring is on by default whenever upfd has a datapath (`-bess`);
-`-gtpu-path-monitor=off` turns it off for the whole node. It treats every GTP-U
-peer the same way, as TS 29.281 does: a path is the transport domain, local
-IP and remote IP of a FAR's outer header, whether the peer is a gNB, an eNB, an
+Path monitoring is on by default whenever upfd has a datapath (`-bess`).
+Startup requires an applied graph with Echo Response tracking and routed
+injection sockets; `-gtpu-path-monitor=off` turns monitoring off for the
+whole node. It treats every GTP-U peer the same way, as TS 29.281 does: a path
+is the transport domain, local IP and remote IP of a FAR's outer header,
+whether the peer is a gNB, an eNB, an
 N3IWF or another UPF, over IPv4 or IPv6. Forwarding-only (Access to Access)
 tunnels and multicast peers are not probed (§7.2.1).
 

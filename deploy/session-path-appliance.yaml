@@ -5,6 +5,7 @@ ports:
   driver: UnixSocketPort
   arg:
     path: /tmp/upf-end-marker.sock.1
+    confirm_connect: true
 # The End Marker relay test's tap (TestLiveEndMarkerIsRelayedBehindItsGPDUs):
 # it writes an N3 burst in, and reads back, in order, what N3 sends toward
 # its relay peer. It waits for the "yes" before it writes. The lanes render

@@ -187,8 +187,8 @@ modules:
     mclass: AtsssSteer
     arg: {policy_attr: steering_policy_id, next_hop_attr: next_hop_id}
 
-  # A route domain per reference point (1..3); upfd's own `-max-domains` must
-  # agree with this bound. rt forwards by next-hop id and holds no FIB.
+  # A route domain per reference point (1..3). rt forwards by next-hop id
+  # and holds no FIB.
   - name: rt
     mclass: Router
   - name: enc

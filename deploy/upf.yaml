@@ -65,10 +65,10 @@ ports:
   # transport route domain (base path plus "." and the domain number).
   - name: cp_marker_n3
     driver: UnixSocketPort
-    arg: {path: /tmp/upf-end-marker.sock.1}
+    arg: {path: /tmp/upf-end-marker.sock.1, confirm_connect: true}
   - name: cp_marker_n9
     driver: UnixSocketPort
-    arg: {path: /tmp/upf-end-marker.sock.2}
+    arg: {path: /tmp/upf-end-marker.sock.2, confirm_connect: true}
 
 modules:
   # Decap metadata writers precede readers so all attributes receive storage.
@@ -269,7 +269,7 @@ modules:
     arg: {track_errors: true, track_end_markers: true, track_echo_responses: true}
     # No port argument: the standard GTP-U port 2152. track_end_markers reads
     # the endpoint_id the tags above write: the End Markers it records are what
-    # upfd -gtpu-end-markers drains and reports (REEMR). track_echo_responses
+    # upfd drains for REEMR reports when the report tick runs. track_echo_responses
     # feeds upfd's GTP-U path monitor (-gtpu-path-monitor, on by default).
 
   # A received End Marker on an F-TEID whose PDR forwards into a tunnel leaves
@@ -342,10 +342,8 @@ modules:
   # no next hop would be dropped wholesale by the Router, so the downlink does
   # not go straight from the classifier to the encap. Meters are per-chain for
   # the same reason the tables are.
-  # The capacities are the id spaces the session compiler's config names: the
-  # Meter's default is 1024, and a session whose meter id is beyond the
-  # capacity is refused as an invalid id. A deployment that wants a different
-  # number changes it here and in upfd's -capacity together.
+  # upfd uses these Meter capacities and the packet-rate table capacities
+  # to bound its shared meter ID pool. A Meter's default capacity is 1024.
   - name: mt_ul
     mclass: Meter
     arg: {capacity: 65536, levels: 2}
@@ -354,7 +352,7 @@ modules:
     arg: {capacity: 65536}
   # A QER's Packet Rate (8.2.63) and the CP's seeded status (8.2.139): each
   # direction's module reads the rule result's packet_rate_id and enforces the
-  # quota; the capacities match the compiler's -capacity meter space.
+  # quota; upfd includes these capacities in the shared meter ID bound.
   - name: pr_ul
     mclass: PacketRate
     arg: {capacity: 65536}

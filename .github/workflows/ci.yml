@@ -54,6 +54,7 @@ env:
     ci/smoke-gtpu.sh ci/session-path.sh ci/route-path.sh ci/iface-path.sh
     ci/atsss-steer.sh
     ci/subscriber-ipv6.sh ci/gtpu-path-echo.sh
+    ci/graph-bindings.sh
   CORE_LANES: >-
     ci/smoke-gtpu.sh ci/session-path.sh ci/route-path.sh ci/iface-path.sh
     ci/session-instances.sh ci/session-live.sh ci/n4-path.sh

@@ -349,17 +349,14 @@ else
 fi
 
 # upfd is the compiler's own driver on N4: the instance it is given is the N6
-# interface's (the domain the manifest puts on that port), and the field lists
-# mirror the manifest's tables. It and n4bench are built here the way
-# ci/n4-path.sh builds them.
+# interface's (the domain the manifest puts on that port); the tables, their
+# keys and the hop-mode Router are read from the applied graph. It and
+# n4bench are built here the way ci/n4-path.sh builds them.
 (cd "$ROOT" && $GO build -o "$WORK/upfd" ./cmd/upfd && $GO build -o "$WORK/n4bench" ./cmd/n4bench)
 "$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "127.0.0.1:$BESS_PORT" -gtpu-path-monitor off \
   -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,instance=n6,ipv4=$N3_ADDR" \
   -fteid-address "endpoint=2,reference=n9,transport-domain=2,source=core,instance=n6,ipv4=$N9_IP" \
-  -gtpu-decap decap0 -max-domains 4 -packet-rates-ul "" -packet-rates-dl "" \
   -instances "name=n6,domain=$N6_DOMAIN,next-hop=1,pool=$UE/32" \
-  -pdr-fields-ul src,dst,proto,sport,dport,fteid,qfi \
-  -pdr-fields-dl src,dst,proto,sport,dport,domain,fteid,qfi \
   -log-level info >"$UPFD_LOG" 2>&1 &
 UPFD_PID=$!
 for _ in $(seq 1 40); do

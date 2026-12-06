@@ -6,8 +6,8 @@
 ports:
   - {name: n3, driver: PMDPort, arg: {port_id: 0}, num_rx_queues: 1}
   - {name: n6, driver: PMDPort, arg: {port_id: 1}, num_rx_queues: 1}
-  - {name: cp_marker_n3, driver: UnixSocketPort, arg: {path: /tmp/upf-end-marker.sock.1}}
-  - {name: cp_marker_n9, driver: UnixSocketPort, arg: {path: /tmp/upf-end-marker.sock.2}}
+  - {name: cp_marker_n3, driver: UnixSocketPort, arg: {path: /tmp/upf-end-marker.sock.1, confirm_connect: true}}
+  - {name: cp_marker_n9, driver: UnixSocketPort, arg: {path: /tmp/upf-end-marker.sock.2, confirm_connect: true}}
 modules:
   - name: upf
     mclass: UpfAppliance

@@ -1,21 +1,21 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Production, session-major profile (upfd -target session-major): deploy/appliance.yaml
-# with UpfSessionAppliance -- one upf/sessions entry per PFCP session, rewritten
-# beside running workers. upfd's -max-sessions/-session-actions/-session-qers must
-# equal session.capacity/max_actions/max_qers. Packet pool: bessd
+# Production, session-major profile: deploy/appliance.yaml with UpfSessionAppliance
+# -- one upf/sessions entry per PFCP session, rewritten beside running workers.
+# upfd selects this target by module class and reads its session layout here.
+# Packet pool: bessd
 # --buffers=131071, as deploy/appliance.yaml.
 ports:
   - {name: n3, driver: PMDPort, arg: {port_id: 0}, num_rx_queues: 1}
   - {name: n6, driver: PMDPort, arg: {port_id: 1}, num_rx_queues: 1}
-  - {name: cp_marker_n3, driver: UnixSocketPort, arg: {path: /tmp/upf-end-marker.sock.1}}
-  - {name: cp_marker_n9, driver: UnixSocketPort, arg: {path: /tmp/upf-end-marker.sock.2}}
+  - {name: cp_marker_n3, driver: UnixSocketPort, arg: {path: /tmp/upf-end-marker.sock.1, confirm_connect: true}}
+  - {name: cp_marker_n9, driver: UnixSocketPort, arg: {path: /tmp/upf-end-marker.sock.2, confirm_connect: true}}
 modules:
   - name: upf
     mclass: UpfSessionAppliance
     arg:
       session: {capacity: 65536, max_actions: 4, max_qers: 4}
       # buffer_counters only (URR cells live in the sessions): ActionIds
-      # 1..capacity, upfd's -capacity; one worker plane, 16 B per id.
+      # 1..capacity; one worker plane, 16 B per id.
       counters: {capacity: 65536, worker_planes: 1}
       pdr_ul: {max_tuples: 32}
       pdr_dl: {max_tuples: 32}
