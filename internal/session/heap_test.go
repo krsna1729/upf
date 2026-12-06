@@ -4,9 +4,12 @@ package session
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -133,7 +136,31 @@ func establishCounted(t *testing.T, c *Compiler, n int) []uint64 {
 // noscan slabs (slab.go), leaving the Session and its noscan record index;
 // 94.1 B once the Session's pointers came first and byCP stopped holding a
 // second pointer to it.
+//
+// The collector's scan accounting depends on the CPU. Where the AVX-512 set
+// Go's span scanner wants is present (internal/runtime/gc/scan:
+// HasFastScanSpanPacked), a dense span counts every marked object whole
+// (mgcmark_greenteagc.go scanSpan), so the same heap reads 168-184 B per
+// session on such runners (Intel Xeon 8370C, 8573C and 6975P-C, AMD EPYC
+// 9V45) and 94 B on ones without it (AMD EPYC 7763, 9V74). The bound is on
+// the pointer prefix the per-object scanner reads, so the measurement runs
+// in a child process with that scanner forced (GODEBUG cpu.avx512vl=off is
+// read at process start, so it cannot be set here).
 func TestASessionIsFewObjectsTheCollectorBarelyScans(t *testing.T) {
+	if os.Getenv(perObjectScanEnv) == "" {
+		godebug := "cpu.avx512vl=off"
+		if v := os.Getenv("GODEBUG"); v != "" {
+			godebug = v + "," + godebug
+		}
+		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v", "-test.count=1")
+		cmd.Env = append(os.Environ(), perObjectScanEnv+"=1", "GODEBUG="+godebug)
+		out, err := cmd.CombinedOutput()
+		t.Logf("child (GODEBUG=%s):\n%s", godebug, out)
+		if err != nil || !strings.Contains(string(out), "--- PASS: "+t.Name()) {
+			t.Fatalf("the child measurement failed: %v", err)
+		}
+		return
+	}
 	const n = 20000
 	var c *Compiler
 	f := measureFootprint(n, func() {
@@ -149,6 +176,10 @@ func TestASessionIsFewObjectsTheCollectorBarelyScans(t *testing.T) {
 	}
 	runtime.KeepAlive(c)
 }
+
+// perObjectScanEnv marks the child process TestASessionIsFewObjectsTheCollectorBarelyScans
+// measures in.
+const perObjectScanEnv = "UPF_TEST_PER_OBJECT_SCAN"
 
 // TestDeletedSessionsGiveTheStoreBack: deleting every session returns every
 // table entry and blob it held, and establishing them again costs what it
