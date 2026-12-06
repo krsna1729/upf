@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"runtime/metrics"
 	"testing"
+	"unsafe"
 
 	"github.com/krsna1729/upf/internal/scaletest"
 	"github.com/wmnsk/go-pfcp/ie"
@@ -57,7 +58,9 @@ func TestASessionHoldsAtMostItsBytes(t *testing.T) {
 	// (store.go); 1,395 B with rule identities as store blobs; 1,369 B
 	// with F-TEID owners in a flat index; 1,319 B with the session sets as
 	// bitsets over slots; 1,195 B with the records in segmented slabs
-	// (slab.go).
+	// (slab.go); 1,225 B with packet rates (#109, #124); 1,242 B once the
+	// write lock pushed the Session into the next size class (#133), 1,226 B
+	// with it packed back (TestASessionFitsItsSizeClass).
 	if live > 1255 {
 		t.Errorf("a session retains %.0f B of live objects, want at most 1255", live)
 	}
@@ -66,11 +69,22 @@ func TestASessionHoldsAtMostItsBytes(t *testing.T) {
 	// the session-memory series: 2,022-2,109 B. Pointer-free records:
 	// 1,739 B. Rule identities as store blobs: 1,660 B. F-TEID owners in a
 	// flat index: 1,631 B. Session sets as bitsets: 1,567 B. Records in
-	// slabs: 1,276 B.
+	// slabs: 1,276 B. Packet rates: 1,302-1,316 B. The write lock's size
+	// class: 1,327-1,351 B, over this bound on most runs.
 	if per > 1340 {
 		t.Errorf("a session holds %.0f B of heap, want at most 1340", per)
 	}
 	runtime.KeepAlive(c)
+}
+
+// TestASessionFitsItsSizeClass: a Session is one allocation per session, so
+// a byte that pushes it past a malloc size class costs every session the
+// whole step to the next class -- 152 B rounds to 160 -- and the heap bound
+// above sees that only through run-to-run noise.
+func TestASessionFitsItsSizeClass(t *testing.T) {
+	if got := unsafe.Sizeof(Session{}); got > 144 {
+		t.Errorf("a Session is %d B, want at most 144 (the size class; reorder its fields by alignment)", got)
+	}
 }
 
 // footprint is what build leaves live, per item, after a GC: heap bytes in
