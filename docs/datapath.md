@@ -19,23 +19,33 @@ plugs into. It is deliberately narrower than the other files:
 
 ## Compiler targets
 
-`upfd -target graph` (the default) preserves the module graph's flags and
-`<module>/<table>` resource names. `-target appliance -appliance upf` addresses
-one `UpfAppliance` module between input and output port modules, not dummy
-modules or a hidden graph. PFCP parsing, session compilation, key/value types
-and PDR result records are shared. `internal/session/target.go` owns resource
-names, command destinations, the startup reset list and End Marker sockets.
-`-target session-major -appliance upf` is the same appliance with the
-session-major layout, `UpfSessionAppliance` ("Session-major" below):
-`deploy/session-major.yaml`, plus `-max-sessions`, `-session-actions` and
-`-session-qers` equal to the module's `session` arguments.
+`upfd` binds once to the graph already applied to `bessd`. A single
+`UpfAppliance` module selects the appliance target; a single
+`UpfSessionAppliance` selects session-major and supplies its `session`
+capacity and per-session action and QER limits. With neither class present,
+`upfd` binds the module graph. More than one appliance module is an error.
+PFCP parsing, session compilation, key/value types and PDR results are shared.
 
-`deploy/appliance.yaml` is the port-only production composition. From the
-repository root, create `build/run`, apply that manifest, and run:
+The graph target requires `decap0` (`GtpuDecap`), `pdr_ul` and `pdr_dl`
+(`WildcardMatch`), `mt_ul` and `mt_dl` (`Meter`), `enc` (`GtpuEncap`) and `rt`
+(`Router`). The PDR keys follow each table's `fields` in order; an unknown
+offset or attribute, or the wrong byte width, prevents startup. The applied
+capacities bound action IDs, meter IDs and TEIDs; when several bound
+tables share an ID space the smallest table sets its limit.
+
+Optional directional counters `cnt_ul` and `cnt_dl` enable URRs in their
+direction. Packet-rate QERs require `pr_ul` or `pr_dl` for their direction;
+MARs require `atsss`. Without `buf`, BUFF drops; when `buf` is present,
+the graph must provide `cnt_buf` and connect a `pdr_dl` output gate to it.
+That output gate is the buffering gate. For each of `track_errors`,
+`track_end_markers` and `track_echo_responses`, at most one `GtpuResponder`
+may set it and that module must be connected to `decap0` gate 2.
+
+Apply `deploy/appliance.yaml` for the port-only production composition, then
+run from the repository root (substitute the deployed addresses):
 
 ```sh
-upfd -target appliance -appliance upf -urr-interval 1s \
-  -end-marker build/run/upf-end-marker.sock \
+./upfd -bess 127.0.0.1:10514 -n4 0.0.0.0:8805 -node-id 10.0.0.1 \
   -fteid-address 'endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1' \
   -fteid-address 'endpoint=2,reference=n9,transport-domain=2,source=core,ipv4=192.0.2.3'
 ```
@@ -60,18 +70,18 @@ then an End Marker) and reads back, in order, what N3 sends toward the
 relay's peer.
 
 
-| logical table | graph resource | appliance resource (`-appliance upf`) |
+| logical table | graph resource | appliance resource (module `upf` in the shipped manifests) |
 |---|---|---|
-| F-TEIDs | `<gtpu-decap>/fteids` | `upf/fteids` |
-| UL / DL PDRs | `<pdr-table-ul|dl>/rules` | `upf/pdr_ul`, `upf/pdr_dl` |
-| UL / DL QER meters | `<meters-ul|dl>/meters` | `upf/meters` |
-| UL / DL packet-rate quotas | `<packet-rates-ul|dl>/rates` | none: the appliance refuses a Packet Rate |
-| UL / DL URR counters | `<counters-ul|dl>/counters` | `upf/counters_ul`, `upf/counters_dl` |
-| buffering arrival counters | `<buffer-counter>/counters` | `upf/buffer_counters` |
-| UL / DL / MAR tunnels | `<tunnels-ul|tunnels>/tunnels` | `upf/tunnels` |
-| ATSSS policies / health | `<atsss>/policies`, `<atsss>/health` | `upf/policies`, `upf/health` |
+| F-TEIDs | `decap0/fteids` | `upf/fteids` |
+| UL / DL PDRs | `pdr_ul/rules`, `pdr_dl/rules` | `upf/pdr_ul`, `upf/pdr_dl` |
+| UL / DL QER meters | `mt_ul/meters`, `mt_dl/meters` | `upf/meters` |
+| UL / DL packet-rate quotas | `pr_ul/rates`, `pr_dl/rates` | none: the appliance refuses a Packet Rate |
+| UL / DL URR counters | `cnt_ul/counters`, `cnt_dl/counters` | `upf/counters_ul`, `upf/counters_dl` |
+| buffering arrival counters | `cnt_buf/counters` | `upf/buffer_counters` |
+| UL / DL / MAR tunnels | `enc/tunnels` | `upf/tunnels` |
+| ATSSS policies / health | `atsss/policies`, `atsss/health` | `upf/policies`, `upf/health` |
 | subscriber ARP entries | `<instances arp=...>/entries` | `upf/entries` |
-| buffering flow configuration | `<buffer-store>/flows` | `upf/flows` |
+| buffering flow configuration | `buf/flows` | `upf/flows` |
 
 The action-id pool is shared by UL, DL and MAR tunnel allocations, but **UL
 and DL counter cells must remain separate**. A PDR can change direction while
@@ -95,16 +105,25 @@ All appliance commands go to the real module name (`upf`):
   `upf.pb.GtpuResponderCommand*Arg` types. These commands have one destination
   table/state each, so need no additional selector field.
 
-Appliance mode ignores graph module-name flags and enables buffering, ATSSS,
-error tracking and received End Marker tracking. Set a positive `-urr-interval`
-because buffering requires its reporting loop. Nonempty `arp=` still enables
+Appliance mode enables buffering, ATSSS, error tracking and received End
+Marker tracking. Echo Response tracking requires the appliance module's
+`track_echo_responses` argument. Buffering requires a positive `-urr-interval`
+(default 1s). Nonempty `arp=` still enables
 the subscriber ARP proxy per network instance; its graph module name is not
 used. ARP has one address-keyed table: conflicting MAC identities for one
 address in a session are refused, and another session cannot take an address
 already claimed. Startup ARP cleanup combines the enabled interfaces'
 subscriber pools while retaining deployment-owned addresses. Buffering rules
-use gate 1, forwards gate 0 and drops gate 8192. Outgoing End Markers still use
-`<-end-marker>.<transport_route_domain>` sockets.
+use gate 1, forwards gate 0 and drops gate 8192.
+
+For all targets, `upfd` discovers routed injection sockets from
+`UnixSocketPort` ports whose names start with `cp_marker` and which a `PortInc`
+reads. Each needs `confirm_connect: true` and a path
+`<base>.<transport_route_domain>`; all share the same base, with one port per
+domain. When any are bound, every configured F-TEID transport domain needs a
+port. A missing or unreachable required socket prevents startup. With no
+bound ports, the controller cannot construct outgoing End Markers. This is
+separate from recording or relaying received End Markers.
 
 Routing and health remain deployment-owned and are never swept. The inner
 Router owns `upf/next_hops`, `upf/neighbors`, `upf/routes`,
@@ -178,7 +197,7 @@ PFCP session**, `upf/sessions` (`UpfSessionKey` → `UpfSession`,
 `upf_datapath.proto`). Files: `upf_appliance_sessions.{h,cc}` (the store),
 the session branches of `_path.cc`, `_resources.cc` and `_selftest.cc`.
 
-| logical table | `-target appliance` | `-target session-major` |
+| logical table | appliance | session-major |
 |---|---|---|
 | F-TEIDs, UL / DL PDRs, QER meters, URR counters, tunnels | `upf/fteids`, `upf/pdr_*`, `upf/meters`, `upf/counters_*`, `upf/tunnels` | the session's `upf/sessions` entry |
 | meters shared across sessions | — | `upf/meters` (referenced by an entry's QER) |
@@ -186,7 +205,7 @@ the session branches of `_path.cc`, `_resources.cc` and `_selftest.cc`.
 
 upfd compiles exactly as for the appliance, then folds the session's writes
 into the entry (`internal/session/sessionmajor.go`); session ids come from an
-aged pool of `-max-sessions`. `get_counts` keeps `table=counters_ul|counters_dl|buffer_counters`.
+aged pool sized by `session.capacity`. `get_counts` keeps `table=counters_ul|counters_dl|buffer_counters`.
 
 **Deletion carries the session's counters.** Erasing the entry returns
 `SessionEraseCounts`: each direction's `UrrCountCommandGetCountsResponse`,
@@ -535,10 +554,9 @@ the arrival signal the Downlink Data Report is decided from on the BUFF branch.
   End Marker log's shape). A full ring drops and counts; nothing fills up for
   good. The table of counts it replaced had 64 slots that were never cleared, so
   after 64 distinct peer TEIDs in the daemon's life no indication was reported
-  again. One drain serves every session of a tick (`-gtpu-errors`,
-  `internal/session/erir.go`). Its End Marker log is `drain_end_markers`
-  (`-gtpu-end-markers`): the same shape, so a TEID that changes hands carries no
-  history to the next session.
+  again. One drain serves every session of a tick (`internal/session/erir.go`).
+  Its End Marker log is `drain_end_markers`: the same shape, so a TEID that
+  changes hands carries no history to the next session.
 * **Reads** are the `get_counts` command
   (`upf.pb.UrrCountCommandGetCountsArg` → `…Response`), which is also how the
   control side asks for a *window*: with `restart_window` the module clears each
@@ -893,8 +911,9 @@ Router reads `vif_id`. A graph without those consumers must add
 builds domain 0's for each enabled family at `Init` and another domain's on
 its first route, so keep domain IDs small and `max_domains` just above the
 largest. A next-hop-mode Router (the inner `rt` in most graphs) has none and
-takes no `max_domains`. `upfd -max-domains` bounds the deployment's domain IDs;
-where the inner Router routes by destination, it must match that Router.
+takes no `max_domains`. In destination mode `upfd` reads the inner `rt`'s
+`max_domains` (zero means one); in next-hop mode the controller's supported
+domain limit applies instead.
 
 ### What is proven where
 
@@ -919,7 +938,7 @@ checks its route-domain match and the post-encap Router's resolved output:
 **The transport Router live (`ci/veth-transport.sh`,
 `deploy/veth-transport.yaml`; no NIC needed).** The veth's peer is a Linux host
 in a namespace the lane creates; it answers ARP/ND and captures. upfd (dual-stack
-N3 endpoint, `-end-marker`) and `n4bench -mode handover` program an IPv4-gNB
+N3 endpoint and a bound marker port) and `n4bench -mode handover` program an IPv4-gNB
 and an IPv6-gNB session and hand both over with SNDEM. The peer's capture shows
 the routed IPv4 and IPv6 End Markers (type 254, old TEID, resolved MAC), outer
 TTL/hop limit 63 on G-PDUs of both families with the inner TTL one below what

@@ -177,40 +177,6 @@ func TestParseInstancesRefuses(t *testing.T) {
 	}
 }
 
-// TestParsePDRFieldsNamesTheGraphsKey: the flag names the fields the manifest
-// declares, in its order, and a name that is not one of them is refused rather
-// than silently dropped -- a dropped field is a rule keyed on less than the
-// table matches.
-func TestParsePDRFieldsNamesTheGraphsKey(t *testing.T) {
-	got, err := parsePDRFields("src, dst, proto, sport, dport, fteid, qfi")
-	if err != nil {
-		t.Fatalf("the graph's seven fields were refused: %v", err)
-	}
-	want := []session.Field{session.SrcIP, session.DstIP, session.Proto,
-		session.SrcPort, session.DstPort, session.FTEIDContext, session.QFI}
-	if len(got) != len(want) {
-		t.Fatalf("the flag parsed %d fields, want %d", len(got), len(want))
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("field %d is %v, want %v", i, got[i], want[i])
-		}
-	}
-	// The admission context replaced the per-endpoint key fields; a profile
-	// still naming them must not quietly key less than it says.
-	if _, err := parsePDRFields("teid,endpoint"); err == nil {
-		t.Error("the removed endpoint key fields were accepted")
-	}
-	if _, err := parsePDRFields("src,domain,tunnel"); err == nil {
-		t.Error("a field name the graph has no such field for was accepted")
-	} else if !strings.Contains(err.Error(), "\"tunnel\"") {
-		t.Errorf("the refusal says %v, want it to name the field", err)
-	}
-	if _, err := parsePDRFields(" , "); err == nil {
-		t.Error("a flag naming no field was accepted")
-	}
-}
-
 func TestParseFTEIDAddresses(t *testing.T) {
 	entries := entryList{
 		"endpoint=7,reference=n3,transport-domain=1,source=access,instance=foo,ipv4=192.0.2.9,ipv6=2001:db8::9",

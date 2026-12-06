@@ -72,8 +72,8 @@ flowchart TB
 | FAR (Apply Action, Forwarding Parameters: Destination Interface, Network Instance, Outer Header Creation) | a *treatment* resource the action references (forward / drop / buffer / notify) plus the next hop and GTP-U encap parameters |
 | QER (Gate Status, MBR, GBR, Averaging Window, QFI) | the PDR result carries the selected flow-meter ID first and the session-shared meter ID second; `Meter(levels: 2)` processes them in order, so a red first level does not charge the second. GBR/MBR map to committed/peak rate, Averaging Window to burst, and QFI goes into tunnel records. Gate status from every named QER is folded; see `ci/meter-compose.sh` and claims status-20/35 |
 | URR (Measurement Method, Reporting Triggers, thresholds, period) | per-rule counters in the `UrrCount` module, one entry per rule a URR's PDRs name, keyed by the rule's ActionId, plus the decision in `session.EvaluateAll` -- each tick takes the sessions that counted traffic (`get_changes`, acknowledged worker-local dirty bitmaps) or whose period/time deadline is due, reads only their rules through `get_counts` in chunks of 65,536 ActionIds, and judges each such session whole -- and `session.Evaluate`, the single-session reading that names its own rules: it reads the module's counters, reports the period, a threshold or a quota, and stops the traffic of a spent quota. Every limit and the period are measured over the usage since the URR's last report (a report opens the next window), which is the window the report itself carries; the alternative -- accumulate from provisioning and compare the running total -- needs a second base per URR, and the SMF's lever (an Update URR that provisions a new quota, which clears the flag) is the same either way. Time is the dataplane's own fact: the counting module stamps a rule's first packet of a reading and the last one it counted (one stamp pair per rule, shared and stored once per counted batch -- a timestamp is the rule's, not a worker's), the reading carries the wall clock it took them at, and the controller places them on the clock an SMF reads; a reading the reporting side makes closes the window and the next packet opens the next one, while a diagnostic read of the same command leaves it alone. A time threshold and a time quota are then measured against the time the *window's* traffic ran -- the window's own first packet to the reading's last -- which is the base the volume limits use too, with the idle gaps taken out of it. A graph whose counters carry no stamps falls back to the window's length, the same number while the traffic is continuous. Sending the report as a PFCP Session Report Request is `internal/n4`'s `Report` (the one exchange this node initiates, with retries and the Session Report Response routed back to the caller), driven by `upfd -urr-interval`; a report the SMF does not answer is held by the loop (a bounded per-session queue, the oldest report first, so the UR-SEQNs the SMF reads stay in order, retried with a doubling backoff and at most one attempt per tick, since each attempt costs the n4 layer's whole retry budget) rather than dropped, because an unanswered send leaves the outcome unknown while a refusal is an answer. Two facts hold the counters together: a rule's entry exists exactly while a URR measures it (a rule that drops keeps it, so an erase always finds it), and the first reading of a URR is the window's baseline (the cells outlive an erased entry and the id pool reissues ActionIds, so a fresh rule's first reading may hold the previous holder's totals) |
-| Error Indication Report (ERIR: a tunnel this UPF sends into that the peer's GTP-U reports unreachable, 5.10) | `GtpuDecap` sends unknown G-PDUs and control to gate 2; `GtpuResponder` answers unknown G-PDUs with Error Indications and counts peer Error Indications per TEID for `-gtpu-errors` |
-| End Marker Reception Report (a URR's REEMR, 8.2.19; the Usage Report Trigger's EMRRE, 8.2.41) | `GtpuResponder` records each End Marker that reaches decap gate 2 as an (endpoint_id, local TEID) event in a per-worker ring (`track_end_markers`); the tick drains it once (`-gtpu-end-markers`) and each REEMR URR measuring a PDR on that F-TEID is reported with EMRRE. The relay through every PDR on that F-TEID whose FAR forwards into a GTP-U tunnel is decap's own, in the packet path (gate 3, the relays the compiler writes with the `<decap>/fteids` entry) |
+| Error Indication Report (ERIR: a tunnel this UPF sends into that the peer's GTP-U reports unreachable, 5.10) | `GtpuDecap` sends unknown G-PDUs and control to gate 2; `GtpuResponder` answers unknown G-PDUs with Error Indications and records peer Error Indications per TEID when `track_errors` is set |
+| End Marker Reception Report (a URR's REEMR, 8.2.19; the Usage Report Trigger's EMRRE, 8.2.41) | `GtpuResponder` records each End Marker that reaches decap gate 2 as an (endpoint_id, local TEID) event in a per-worker ring (`track_end_markers`); the tick drains it once and each REEMR URR measuring a PDR on that F-TEID is reported with EMRRE. The relay through every PDR on that F-TEID whose FAR forwards into a GTP-U tunnel is decap's own, in the packet path (gate 3, the relays the compiler writes with the `<decap>/fteids` entry) |
 | Session (CP F-SEID, UP F-SEID) | one transaction's worth of resources, all named `<session-id>/…` |
 | Network Instance (N3/N6/N9) | a route domain; overlapping subscriber prefixes never collide because each domain has its own table |
 | Outer Header Creation (TEID, peer address) | the tunnel encap parameters of the treatment |
@@ -132,7 +132,10 @@ sequenceDiagram
 Not implemented: forwarding to the CP function (Destination Interface 3 is
 refused, cause 73; see `docs/compliance.md`). End Marker *construction* on
 SNDEM is implemented (`session/endmarker.go`); it is a message this node
-sends, not a report. Path monitoring's peer handling and limits are in
+sends, not a report. With usable graph-bound injection sockets, `upfd`
+advertises EMPU in UP Function Features. TS 29.244 V16.9.1 Table 8.2.25-1
+defines EMPU (octet 6, bit 1): “Sending of End Marker packets supported by
+the UP function.” Path monitoring's peer handling and limits are in
 `docs/ipv6-path-report-plan.md`.
 
 ## The packet path, and how its cost is proven
@@ -436,12 +439,9 @@ Moving the pin is a decision, not a `go get`: read the diff of `message/` and
 
 ## Restart and failure semantics
 
-- The compiler's id spaces (actions, meters, TEIDs) are bounded by
-  `upfd -capacity`, and the graph's tables must be at least that wide: the
-  Meter takes `capacity`, the GtpuEncap takes `max_tunnels`
-  (and the decap's session table its own default), and a module refuses an id
-  beyond its limit as invalid -- a mismatch is a session the SMF sees refused,
-  not a slow path.
+- The compiler bounds its action, meter and TEID ID pools by the capacities
+  of the bound tables. A pool shared across tables is limited by the smallest
+  of them; there is no separate controller capacity setting to keep in sync.
 - Two sessions cannot hold one rule. The PDR tables are shared by every
   session and one key is one rule, so a graph whose key is the tuple alone makes
   two sessions whose keys agree -- one UE address, or one SDF prefix -- compile
@@ -490,17 +490,11 @@ Moving the pin is a decision, not a `go get`: read the diff of `message/` and
   controller re-reads `Capabilities`/`Pipeline`/`Resources`, reapplies the
   graph, and re-programs sessions from its own PFCP state; PFCP peers see
   `Association Release`/`Heartbeat` timeouts meanwhile.
-- `upfd` restarts: its PFCP state (CP F-SEIDs, session identity, URR
-  configuration) is in memory only, and its id pools start empty while BESS
-  still holds the previous incarnation's records -- the pools hand out the
-  same ids, and an action's object is changed id by id
-  (`core/modules/action_table.h`: immutable, one id at a time), so a write to
-  an occupied id replaces it: a rule that outlives its controller can come to
-  name another session's action, and on the downlink another session's tunnel.
-  There is no checkpoint and no replay path yet, so a restart is followed by
-  emptying the session tables -- the controller does it itself, before its PFCP
-  socket opens (`session.Compiler.Sweep`), and leaves the graph's own resources
-  alone. The maps the compiler owns are emptied in the daemon with
+- `upfd` restarts: its in-memory session state and ID pools start empty
+  while BESS can still hold the previous incarnation's records. Before
+  opening its PFCP socket the controller sweeps those records
+  (`session.Compiler.Sweep`) and leaves the graph's own resources alone.
+  The maps the compiler owns are emptied in the daemon with
   `Control.ResetResources`: one request names them, the daemon converges each
   to no entries and applies the erases in batches, so no session key is read
   over the wire and the 64 MiB message limit no longer bounds a table. One
@@ -515,9 +509,8 @@ Moving the pin is a decision, not a `go get`: read the diff of `message/` and
   partial sweep leaves the tables half-empty, so `upfd` treats any sweep error
   as fatal rather than serving PFCP beside one (a few hundred entries are still
   one transaction). A reset refused after some of its batches are applied is the
-  same partial state. What is still missing is the replay path that
-  would keep the sessions across a restart instead of emptying them: Wall 4
-  below is that work.
+  same partial state. Wall 4 below describes checkpoint replay after a
+  successful sweep.
 - Either restart must be a *reapply*, never a trust fall: the controller
   verifies by reading back what it wrote (the SDK's readback and
   `ReadBackDiffers`-style comparison exist for this).
@@ -546,12 +539,13 @@ Moving the pin is a decision, not a `go get`: read the diff of `message/` and
    *In:* `internal/routing` holds the deployment's interfaces -- each a network
    instance name (8.2.4), a route domain, the next hop a forward out of it takes,
    and the subscriber prefixes it serves -- with two instances allowed to serve
-   one prefix and one interface not; `upfd -instances`/`-max-domains` configure
-   them; the compiler reads the Network Instance of a PDI *and* of a FAR's
+   one prefix and one interface not; `upfd -instances` configures them within
+   the applied graph's domain bound. The compiler reads the Network Instance
+   of a PDI *and* of a FAR's
    forwarding parameters, resolves each against them, refuses a name the
    deployment does not serve (cause 73, naming what it does) and an address
    outside the interface's pool, puts the interface's domain in the rule's key
-   wherever the graph declares it (`domain` in `-pdr-fields-*`), and sends a
+   wherever the applied PDR table declares the `route_domain` attribute, and sends a
    forward out by the FAR's instance (or the PDI's) rather than by the
    direction's. An SDF port range is a WildcardMatch range on its field
    (BESS D-186): the key masks the port out and names the inclusive bounds.
@@ -1094,8 +1088,8 @@ holds 2N+16 entries, and UrrCount holds 64K because the sessions carry no URR.
   workers when control-message progress must be independent of a stalled apply.
   `-n4-receive-buffer` (default 4 MiB, Linux-capped) absorbs earlier UDP bursts;
   it does not replace bounded application admission.
-- **Hard session capacity.** Graph/appliance default to `-capacity`;
-  session-major uses `-max-sessions`. The compiler reserves a slot before model
+- **Hard session capacity.** Graph and appliance use the bound action pool;
+  session-major uses the module's `session.capacity`. The compiler reserves a slot before model
   construction or dataplane work, counting established, in-flight and uncertain
   establishments. Full capacity returns cause 75. Known refusals (including
   native busy with no earlier unanswered attempt) release slots and resource
@@ -1349,11 +1343,14 @@ The walls, in order:
    Time Stamp, so the SMF does not consider its sessions lost and does not
    re-establish them -- it would be re-establishing into rules the restored
    sessions still hold, and `compile` would refuse every one of them for the
-   key. A restart with no usable journal mints a new stamp (and clears the file
-   to begin with it), so the SMF's re-establishment is exactly what the sweep
-   made room for. That is also why the association's end clears the journal: the
-   CP function restarted, so the sessions it describes are void (7.4.1) and a
-   later restart of ours must not hand them back.
+   key. The journal records the startup graph binding. If it has no binding
+   digest (including pre-upgrade journals), or the binding changed, `upfd`
+   skips replay. If any replayed session is refused, `upfd` discards the
+   partial replay. In either case it starts clean with a newer Recovery Time
+   Stamp and clears the journal, so the SMF re-establishes the sessions.
+   The association's end clears the journal too: the CP function restarted,
+   so the sessions it describes are void (7.4.1) and a later restart of ours
+   must not hand them back.
    *Proof:* `internal/session`'s TestTheCheckpointReplaysSessions (a second
    compiler holds the same session under the SEID the SMF addresses -- a
    modification at that SEID is accepted -- with the deleted session still gone
@@ -1442,7 +1439,7 @@ capacity 22.7% and FAR capacity 5.7%, and cut the 1K replacement p99 36%
   plus `1,900.5 B` admitted in `bessd`).
 - **Minimum floor to maximum scale:** The empty product floor is **125–180 MiB**
   on **2 CPU cores** (`upfd` 20–48 MiB + `bessd` 68.6 MiB baseline + 33.6 MiB
-  for 8,192 packet buffers). The default `-capacity 65536` profile fits in
+  for 8,192 packet buffers). The 65,536-session sizing profile fits in
   **~425 MiB** (`[INFERENCE]` from per-table formulas). Memory scales linearly
   at **~3.7 GiB per million sessions** (`GOGC=25`), with one power-of-two step
   in `SharedExactIndex` (`upf/fteids`, $72\text{ B} \times 2^k$) at
@@ -1514,7 +1511,7 @@ routing adds a fixed **100.3 MiB per route domain** in `bessd`).
 |---:|---:|---:|---:|---:|---:|---|
 | **0 (Empty Floor)** | 8.9 | 20–48 | 102–135 | **125–180** | **2 cores** (1 worker + 1 shared ctl) | **Measured** (`ci/check-test-memory.py`, `bessd` baseline + `8,192` buffers) |
 | **1,000** | 1.5 | 48 | 145 | **~195** | **2 cores** | **`[INFERENCE]`** (`bench_sizing.h`: `65,536` min action-ID floor) |
-| **65,536 (`-capacity` default)** | 94.4 | 160 | 265 | **~425** | **2–3 cores** | **`[INFERENCE]`** ($N=65,536$, $P=2^{17}$ F-TEID index) |
+| **65,536** | 94.4 | 160 | 265 | **~425** | **2–3 cores** | **`[INFERENCE]`** ($N=65,536$, $P=2^{17}$ F-TEID index) |
 | **500,000** | 720.5 | 1,050 | 1,020 | **~2,070** | **3 cores** | **`[INFERENCE]`** ($N=500,000$, $P=2^{20}$ F-TEID index) |
 | **1,000,000 (Target 1M)** | 1,441.0 | 1,866 (`GOGC=10`) / 2,051 (`GOGC=25`) | 1,849 | **3,888–4,089** | **3 P-cores** (CPU 8 worker, CPU 6 `bessd`, CPU 4 `upfd`) | **Measured** (`native-exact`, `sparse-A/B`, `GOGC` sweep) |
 | **1,494,000 ($P=2^{21}$ F-TEID cap)** | 2,153.0 | 2,850 | 2,610 | **~5,460** | **3–4 P-cores** | **`[INFERENCE]`** (`bench_sizing_test.cc`: top of $P=2^{21}$ `SharedExactIndex`) |
@@ -1589,8 +1586,8 @@ transport use different metadata and routes.
 | `rt` | `ROUTE_MODE_NEXT_HOP_ID` by default | `next_hop_id` from the PDR result | Inner session forwarding. Hop 1 reaches N6, hops 2/3 reach `GtpuEncap`, and hop 5 is the optional service-LAN re-injection path. |
 | `rt_transport` | `ROUTE_MODE_DESTINATION` | IPv4/IPv6 destination in `transport_route_domain` | Routes outer GTP-U packets, responses and End Markers to N3/N9. |
 
-`upfd -route-mode=destination` changes the compiler's inner-routing result:
-the action names hop 0 and the matching `rt` must use destination mode.
+When `rt` is in destination mode, the compiler writes hop 0 into the action
+and the Router picks the next hop.
 Destination mode performs a per-domain dual-stack longest-prefix lookup.
 Next-hop mode reads the configured hop directly. Both modes rewrite Ethernet
 addresses for a resolved adjacency and decrement IPv4 TTL; destination mode

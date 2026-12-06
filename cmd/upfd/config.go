@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -27,7 +28,7 @@ import (
 // deployment nobody described. It is one JSON object whose keys are flag names
 // and whose values are strings, numbers or booleans:
 //
-//	{"n4": "0.0.0.0:8805", "capacity": 65536, "instances": "name=internet,domain=0,next-hop=1"}
+//	{"n4": "0.0.0.0:8805", "max-pdrs": 64, "instances": "name=internet,domain=0,next-hop=1"}
 //
 // -print-config prints exactly that, after every source has been applied, which
 // is also the shortest way to build the first file.
@@ -186,10 +187,53 @@ func jsonKind(v any) string {
 func effectiveConfig(fs *flag.FlagSet) ([]byte, error) {
 	out := map[string]string{}
 	fs.VisitAll(func(f *flag.Flag) {
-		if f.Name == configFlag {
+		if f.Name == configFlag || removed(f) {
 			return
 		}
 		out[f.Name] = f.Value.String()
 	})
 	return json.MarshalIndent(out, "", "  ")
+}
+
+// removedFlags once restated the graph applied to bessd; upfd reads all of it
+// from the graph now (session.ConfigFromGraph). Each stays registered so that
+// a deployment still setting one -- on the command line, as UPFD_<FLAG> or in
+// a config file -- is refused rather than silently ignored.
+var removedFlags = []string{
+	"target", "appliance", "max-sessions", "session-actions", "session-qers", "capacity",
+	"route-mode", "max-domains", "pdr-fields-ul", "pdr-fields-dl", "pdr-table-ul", "pdr-table-dl",
+	"meters-ul", "meters-dl", "packet-rates-ul", "packet-rates-dl", "counters-ul", "counters-dl",
+	"tunnels", "tunnels-ul", "gtpu-decap", "gtpu-errors", "gtpu-end-markers",
+	"buffer-store", "buffer-counter", "buffer-gate", "atsss", "end-marker",
+}
+
+type removedFlag struct{}
+
+func (removedFlag) String() string { return "" }
+func (removedFlag) Set(string) error {
+	return errors.New("removed: upfd reads the dataplane's shape from the graph applied to bessd (see its startup log)")
+}
+
+func registerRemovedFlags(fs *flag.FlagSet) {
+	for _, name := range removedFlags {
+		fs.Var(removedFlag{}, name, "removed")
+	}
+}
+
+func removed(f *flag.Flag) bool {
+	_, ok := f.Value.(removedFlag)
+	return ok
+}
+
+// printDefaults is fs.PrintDefaults without the removed flags.
+func printDefaults(fs *flag.FlagSet) {
+	visible := flag.NewFlagSet(fs.Name(), flag.ContinueOnError)
+	visible.SetOutput(fs.Output())
+	fs.VisitAll(func(f *flag.Flag) {
+		if !removed(f) {
+			visible.Var(f.Value, f.Name, f.Usage)
+			visible.Lookup(f.Name).DefValue = f.DefValue
+		}
+	})
+	visible.PrintDefaults()
 }

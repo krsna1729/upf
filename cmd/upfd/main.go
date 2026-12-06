@@ -31,7 +31,6 @@ import (
 
 	"github.com/krsna1729/upf/internal/bess"
 	"github.com/krsna1729/upf/internal/n4"
-	"github.com/krsna1729/upf/internal/routing"
 	"github.com/krsna1729/upf/internal/session"
 )
 
@@ -55,9 +54,6 @@ func run() error {
 	var fteidAddresses entryList
 	flag.Var(&fteidAddresses, "fteid-address",
 		"repeatable endpoint=<id>,reference=<n3|n9>,transport-domain=<id>,source=<access|core>,instance=<name>,ipv4=<addr>,ipv6=<addr>; config/environment entries are ';'-separated")
-	capacity := flag.Uint("capacity", 1<<16,
-		"the id spaces the session compiler keeps: the capacity of the graph's "+
-			"Meter and GtpuEncap tables; also the graph/appliance session bound")
 	maxPDRs := flag.Uint("max-pdrs", 64,
 		"the most PDRs one session may hold: an establishment or a modification "+
 			"that would grow past it is refused; a drop PDR takes no action id, so "+
@@ -73,23 +69,12 @@ func run() error {
 	n3NextHop := flag.Uint("n3-next-hop", 2,
 		"the Router next hop a downlink forward leaves by: the encap's gate "+
 			"(the classifier's result names it)")
-	atsss := flag.String("atsss", "",
-		"the AtsssSteer module whose policies a MAR-steered PDR uses (TS 29.244 7.5.2.8): "+
-			"its \"<name>/policies\" resource is written with the MAR's two access actions, and the "+
-			"module writes the selected next hop and tunnel. Empty: this deployment does not "+
-			"steer, and a PDR that names a MAR is refused with cause 73")
 	accessNextHop := flag.Uint("access-next-hop", 0,
 		"the Router next hop a forward whose FAR names Destination Interface Access "+
 			"(TS 29.244 8.2.24, value 0) leaves by, whichever direction the PDR is on: the "+
 			"encap, on a downlink forward, and the indirect-forwarding tunnel on an uplink "+
 			"one. 0 (the default): the downlink direction's own -n3-next-hop, which is what "+
 			"a deployment without uplink forwarding needs")
-	routeMode := flag.String("route-mode", "hop",
-		"how the graph's Router decides a forward's egress: hop (the default) resolves a FAR's "+
-			"egress to the next-hop id its action names; destination writes no hop id and lets the "+
-			"Router look each packet's own IPv4 destination up in its route domain, so one egress "+
-			"can reach many destinations by the deployment's routes. The graph's Router must carry "+
-			"the matching `mode` argument, and a destination-mode graph decrements the TTL itself")
 	instances := flag.String("instances", "",
 		"the deployment's network instances (TS 29.244 8.2.4), ';'-separated, each "+
 			"\"name=<instance>,domain=<route domain>[,next-hop=<id>][,tunnel-next-hop=<id>]\"+"+
@@ -98,66 +83,14 @@ func run() error {
 			"egresses, one per FAR Destination Interface value (8.2.24) and per outer header "+
 			"creation: a plain forward toward Core, a tunnel toward Core, a tunnel toward Access "+
 			"(N3 or N9), one toward the service LAN and one that re-enters the subscriber side. "+
-			"With -route-mode=destination the *-next-hop keys are unnecessary (the Router's "+
-			"routes are the egress table) and an instance line may name no egress. empty: the "+
+			"With a destination-mode graph (rt's mode ROUTE_MODE_DESTINATION) the *-next-hop keys are "+
+			"unnecessary (the Router's routes are the egress table) and an instance line may name no "+
+			"egress; its domains must be below rt's max_domains. empty: the "+
 			"one-instance deployment, where no PDI's Network Instance is read")
-	maxDomains := flag.Uint("max-domains", 1,
-		"the bound on route-domain ids: every -instances domain must be below it. With "+
-			"-route-mode=destination it must equal the inner Router's max_domains, or a packet "+
-			"classified in a domain the router does not have resolves to no table")
-	pdrFieldsUL := flag.String("pdr-fields-ul", defaultPDRFieldsUL,
-		"the uplink PDR table's fields, in the graph's order")
-	pdrFieldsDL := flag.String("pdr-fields-dl", defaultPDRFieldsDL,
-		"the downlink PDR table's fields, in the graph's order")
-	metersUL := flag.String("meters-ul", "mt_ul", "the uplink Meter module")
-	pdrTableUL := flag.String("pdr-table-ul", "pdr_ul",
-		"the WildcardMatch module holding the uplink PDR rules")
-	pdrTableDL := flag.String("pdr-table-dl", "pdr_dl",
-		"the WildcardMatch module holding the downlink PDR rules")
-	metersDL := flag.String("meters-dl", "mt_dl", "the downlink Meter module")
-	packetRatesUL := flag.String("packet-rates-ul", "pr_ul",
-		"the uplink PacketRate module (QER packet-rate quotas); empty: a QER naming a Packet Rate is refused")
-	packetRatesDL := flag.String("packet-rates-dl", "pr_dl",
-		"the downlink PacketRate module; empty: a QER naming a downlink Packet Rate is refused")
-	countersUL := flag.String("counters-ul", "cnt_ul",
-		"the uplink UrrCount module (per-rule usage counters); empty: the graph charges nothing")
-	countersDL := flag.String("counters-dl", "cnt_dl",
-		"the downlink UrrCount module (per-rule usage counters); empty: the graph charges nothing")
-	tunnels := flag.String("tunnels", "enc", "the GtpuEncap module (per-session downlink parameters)")
-	tunnelsUL := flag.String("tunnels-ul", "enc",
-		"the GtpuEncap module for uplink forwards that add an outer header of their own "+
-			"(Destination Interface Access or Core with an Outer Header Creation: indirect "+
-			"forwarding and the uplink of an N9 tunnel). A deployment with one encap module "+
-			"names it in both flags, which is what the defaults say; empty means the uplink "+
-			"has none, and a FAR that needs one is then refused with cause 73 rather than "+
-			"compiled to a rule the encap drops for want of a session record")
-	bufferStore := flag.String("buffer-store", "",
-		"the packet store module a FAR whose Apply Action is BUFF holds its packets in: with "+
-			"-buffer-counter and -buffer-gate, buffering is served end to end -- the first "+
-			"buffered packet is reported to the SMF over N4, and the held packets are released "+
-			"when the SMF's next instruction moves the path. Empty: such a FAR's rule drops")
-	bufferCounter := flag.String("buffer-counter", "",
-		"the UrrCount module on the buffering branch, in front of the store: its per-rule "+
-			"counters are what marks the first buffered packet of a flow (the Downlink Data "+
-			"Report's trigger), read once per -urr-interval tick")
-	bufferGate := flag.Uint("buffer-gate", 0,
-		"the PDR table gate that delivers on the buffering branch")
-	gtpuDecap := flag.String("gtpu-decap", "decap", "the GtpuDecap module whose /fteids resource admits endpoint-scoped F-TEIDs")
-	gtpuErrors := flag.String("gtpu-errors", "",
-		"the GtpuResponder module whose error table is read once per -urr-interval "+
-			"tick: the responder behind GtpuDecap gate 2 receives unknown G-PDUs and "+
-			"control messages, including the peer's Error Indications (TS 29.281 7.3.1). A session "+
-			"whose FAR sends with a TEID the peer reported is reported to the SMF as "+
-			"an Error Indication Report (TS 29.244 5.10). Empty: the graph's responder "+
-			"does not track them (its track_errors argument) and no such report is sent")
-	gtpuEndMarkers := flag.String("gtpu-end-markers", "",
-		"the GtpuResponder module whose End Marker log is drained once per -urr-interval "+
-			"tick (its track_end_markers argument). An End Marker on a PDR's local F-TEID is "+
-			"reported as a Usage Report with the EMRRE trigger for each URR of that PDR that "+
-			"asks for REEMR (TS 29.244 8.2.19, 8.2.41). Empty: a URR that asks for REEMR is refused")
-	pathResponder := flag.String("gtpu-path-monitor", "auto",
-		"GTP-U module whose track_echo_responses log feeds N3/N9 path failure and recovery reports (TS 23.007 20.3.1, TS 23.527 5.4). "+
-			"auto: echo0 with -target graph, the -appliance module otherwise; on whenever -bess is set, and then needs -end-marker. off: no path monitoring")
+	pathResponder := flag.String("gtpu-path-monitor", "on",
+		"on: feed N3/N9 path failure and recovery reports (TS 23.007 20.3.1, TS 23.527 5.4) from the Echo Responses "+
+			"the graph's tracking responder records, with Echo Requests sent through its cp_marker* ports; with -bess "+
+			"the graph must have both. off: no path monitoring")
 	pathInterval := flag.Duration("gtpu-echo-interval", minEchoInterval,
 		"minimum time between new GTP-U Echo Requests per active path (at least 60s)")
 	pathT3 := flag.Duration("gtpu-echo-t3", time.Second, "GTP-U Echo T3-RESPONSE timeout")
@@ -180,38 +113,16 @@ func run() error {
 			"collection kept live is over this share of the Go memory limit (the cgroup's, "+
 			"less a headroom, or GOMEMLIMIT); modifications and deletions are never refused "+
 			"for it. 0: admit every session")
-	urrInterval := flag.Duration("urr-interval", 0,
-		"how often to read every session's usage counters and report what each URR owes "+
-			"over N4 (0: never, so URRs measure and report nothing)")
+	urrInterval := flag.Duration("urr-interval", time.Second,
+		"how often to read every session's usage counters, the graph's Error Indication and End Marker "+
+			"logs and the buffering counters, and report what each owes over N4 (0: never, so URRs, Error "+
+			"Indications and End Markers report nothing, a REEMR URR is refused, and a graph that buffers "+
+			"refuses to start)")
 	checkpointPath := flag.String("checkpoint", "",
 		"the session checkpoint file (docs/design.md's restart wall): every applied "+
 			"session message is journalled to it before the SMF is answered, and a restart "+
 			"replays it before the PFCP socket opens, keeping the sessions and the "+
 			"Recovery Time Stamp the SMF knows; empty: every start is a clean slate")
-	endMarker := flag.String("end-marker", "",
-		"the base graph unix_port path for End Markers; upfd appends .<transport_route_domain> to select the old routed tunnel")
-	target := flag.String("target", "graph",
-		"what the session compiler writes to: graph (the default) is the module graph, every "+
-			"table \"<module>/<table>\" of the module its flag names; appliance is one module "+
-			"(-appliance) that runs the whole user plane and owns every table; session-major is "+
-			"that appliance with the session-major layout (UpfSessionAppliance): each PFCP "+
-			"session is one \"<module>/sessions\" entry, rewritten beside running workers. With "+
-			"appliance or session-major the "+
-			"module flags (-gtpu-decap, -pdr-table-*, -meters-*, -counters-*, -tunnels*, -atsss, "+
-			"-buffer-store, -buffer-counter, -buffer-gate, -gtpu-errors, -gtpu-end-markers) are not "+
-			"read: the appliance has every table and buffers, steers and tracks errors and End "+
-			"Markers, so -urr-interval must be positive. A nonempty -instances arp= enables "+
-			"the appliance's subscriber ARP proxy for that interface")
-	applianceModule := flag.String("appliance", "upf",
-		"the appliance module's name, with -target appliance or session-major")
-	maxSessions := flag.Uint("max-sessions", 65536,
-		"-target session-major: the module's session.capacity (session ids 1..N)")
-	sessionActions := flag.Uint("session-actions", 4,
-		"-target session-major: the module's session.max_actions, the actions one session holds "+
-			"(one per forwarding, buffering or measured PDR, plus its ATSSS tunnels), 1..16")
-	sessionQERs := flag.Uint("session-qers", 4,
-		"-target session-major: the module's session.max_qers, the rate-bearing QER meters "+
-			"one session holds, 0..16")
 	// The config file's own flag: its value is read back from the flag set
 	// (applyLayers), because it must be layered like any other flag before the
 	// file it names is read.
@@ -226,14 +137,18 @@ func run() error {
 		"print the effective settings -- every flag's value after the command line, the "+
 			"environment and -config's file were applied -- in -config's own JSON format, "+
 			"and exit")
+	registerRemovedFlags(flag.CommandLine)
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(),
 			"upfd: the UPF controller -- PFCP (N4) towards the SMF, BESS over control_v2.\n\n"+
+				"The dataplane's shape -- which modules serve which role, the PDR key, the route\n"+
+				"mode, the table sizes, what is tracked -- is read from the graph applied to\n"+
+				"bessd, and logged at startup (docs/datapath.md).\n\n"+
 				"Settings come from three places, highest first: the command line, the\n"+
 				"environment (UPFD_<FLAG>: upper case, '-' as '_'), and the optional JSON\n"+
 				"config file -config names. Each fills only the flags the sources above it\n"+
 				"left alone, and -print-config prints the result.\n\n")
-		flag.PrintDefaults()
+		printDefaults(flag.CommandLine)
 	}
 	flag.Parse()
 
@@ -254,11 +169,6 @@ func run() error {
 		}
 		fmt.Printf("%s\n", out)
 		return nil
-	}
-
-	mode, err := session.ParseRouteMode(*routeMode)
-	if err != nil {
-		return fmt.Errorf("-route-mode: %w", err)
 	}
 
 	var lvl slog.Level
@@ -312,10 +222,10 @@ func run() error {
 	if *bessAddr == "" && (*bessTLSCA != "" || *bessTLSCert != "" || *bessTLSKey != "") {
 		return errors.New("-bess-tls-ca, -bess-tls-cert and -bess-tls-key need -bess")
 	}
-	pathModule, err := pathMonitorModule(*pathResponder, *target, *applianceModule, *bessAddr, *endMarker)
-	if err != nil {
-		return err
+	if *pathResponder != "on" && *pathResponder != "off" {
+		return fmt.Errorf("-gtpu-path-monitor %q is on or off", *pathResponder)
 	}
+	var pathModule string
 	// The session layer, when there is one: the metrics endpoint reports what
 	// it holds whatever the run, and the reporting loop needs it to exist.
 	var compiler *session.Compiler
@@ -338,42 +248,48 @@ func run() error {
 			return err
 		}
 		defer client.Close()
-		graph, err := graphConfig(graphArgs{
-			target:    *target,
-			appliance: *applianceModule,
-			sessions: session.SessionLayout{MaxSessions: uint32(*maxSessions),
-				Actions: int(*sessionActions), QERs: int(*sessionQERs)},
+		applied, err := client.AppliedGraph(ctx)
+		if err != nil {
+			return err
+		}
+		graph, binding, err := graphConfig(applied, graphArgs{
 			fteidAddresses: fteidAddresses,
-			capacity:       uint32(*capacity),
 			maxPDRs:        uint32(*maxPDRs),
 			maxRecords:     uint32(*maxRecords),
 			n6NextHop:      uint32(*n6NextHop), n3NextHop: uint32(*n3NextHop),
 			accessNextHop: uint32(*accessNextHop),
-			atsss:         *atsss,
-			routeMode:     mode,
-			pdrTableUL:    *pdrTableUL, pdrTableDL: *pdrTableDL,
-			pdrFieldsUL: *pdrFieldsUL, pdrFieldsDL: *pdrFieldsDL,
-			instances: *instances, maxDomains: uint32(*maxDomains),
-			gtpuDecap:      *gtpuDecap,
-			gtpuErrors:     *gtpuErrors,
-			gtpuEndMarkers: *gtpuEndMarkers,
-			endMarker:      *endMarker,
-			metersUL:       *metersUL,
-			metersDL:       *metersDL,
-			packetRatesUL:  *packetRatesUL,
-			packetRatesDL:  *packetRatesDL, tunnels: *tunnels, tunnelsUL: *tunnelsUL,
-			countersUL: *countersUL, countersDL: *countersDL,
-			bufferStore: *bufferStore, bufferCounter: *bufferCounter, bufferGate: uint32(*bufferGate),
+			instances:     *instances,
 		})
 		if err != nil {
 			return err
 		}
+		for _, r := range binding.Roles {
+			if r.Module != "" {
+				log.Info("graph binding", "role", r.Role, "module", r.Module)
+			} else {
+				log.Info("graph binding", "role", r.Role, "absent", r.Off)
+			}
+		}
+		log.Info("graph binding", "target", binding.Target, "route_mode", graph.RouteMode,
+			"max_domains", binding.MaxDomains, "max_actions", graph.MaxActions, "max_meters", graph.MaxMeters,
+			"max_teids", graph.MaxTEIDs, "digest", binding.Digest())
 		// A buffering deployment must say how often its counters are read, and it
-		// is refused before anything is swept, replayed or listened on: the
-		// guard is a fact about the flags, so it belongs before the first effect.
+		// is refused before anything is swept, replayed or listened on.
 		if graph.Buffering != nil && *urrInterval <= 0 {
 			return fmt.Errorf("buffering (the %q store) needs a positive -urr-interval: the Downlink Data Report is what that loop's reading of the buffering counters owes the SMF",
 				graph.Buffering.Store)
+		}
+		if *urrInterval <= 0 && (graph.GTPUErrors != "" || graph.GTPUEndMarkers != "") {
+			// Nothing drains the logs without the tick: the reports are off,
+			// and a URR that asks for End Marker reports is refused.
+			log.Warn("-urr-interval 0: Error Indication and End Marker reports are off",
+				"errors", graph.GTPUErrors, "end_markers", graph.GTPUEndMarkers)
+			graph.GTPUErrors, graph.GTPUEndMarkers = "", ""
+		}
+		if *pathResponder == "on" {
+			if pathModule, err = pathMonitorModule(binding, graph.EndMarker); err != nil {
+				return err
+			}
 		}
 		graph.NodeID = id
 		if a, err := netip.ParseAddr(id); err == nil {
@@ -405,12 +321,14 @@ func run() error {
 		}
 		cfg.Sessions = session.New(graph, client, log)
 		compiler = cfg.Sessions.(*session.Compiler)
-		if paths != nil {
-			check, cancel := context.WithTimeout(ctx, time.Second)
-			err := compiler.PreparePathEcho(check)
+		if graph.EndMarker != "" {
+			// The routed End Marker and Echo ports, connected and confirmed
+			// before N4 opens; a port the previous run still holds is waited for.
+			check, cancel := context.WithTimeout(ctx, 5*time.Second)
+			err := compiler.PrepareTransportSockets(check)
 			cancel()
 			if err != nil {
-				return fmt.Errorf("GTP-U path monitor: %w", err)
+				return err
 			}
 		}
 		if admission != nil {
@@ -449,12 +367,12 @@ func run() error {
 		// advertises a new Recovery Time Stamp, so the SMF re-establishes
 		// everything rather than the half that fitted.
 		if checkpoint != nil {
-			// The journal is attached whether or not this run can restore from
-			// it: this is the run whose messages have to be recorded, and a
-			// first start -- an empty file, nothing to restore -- is exactly the
-			// case with everything to write.
-			compiler.Checkpoint(checkpoint)
-			if _, ok := checkpoint.Recovery(); !ok {
+			checkpoint.Bind(binding.Digest())
+			if checkpoint.BindingChanged() {
+				log.Warn("session checkpoint was written under another graph binding: "+
+					"this run advertises a new Recovery Time Stamp and the SMF re-establishes",
+					"path", *checkpointPath, "digest", binding.Digest())
+			} else if _, ok := checkpoint.Recovery(); !ok {
 				log.Info("session checkpoint carries no Recovery Time Stamp: "+
 					"this run advertises a new one and the SMF re-establishes",
 					"path", *checkpointPath)
@@ -466,6 +384,12 @@ func run() error {
 				log.Warn("the checkpoint could not be replayed; starting clean",
 					"path", *checkpointPath, "error", err)
 				compiler.AssociationEnded("the checkpoint could not be replayed")
+				if compiler.Stats().Sessions != 0 {
+					return errors.New("could not discard all partially restored sessions")
+				}
+				if err := compiler.Sweep(ctx); err != nil {
+					return fmt.Errorf("sweeping after checkpoint replay failed: %w", err)
+				}
 			} else {
 				restored = true
 			}
@@ -481,13 +405,11 @@ func run() error {
 		cfg.UPFunctionFeatures[2] |= n4.MNOP
 		if hasEndMarker(graph) {
 			// EMPU advertises End Marker construction (TS 29.244 8.2.25) when
-			// the routed End Marker base path is configured.
+			// the graph has the routed End Marker ports.
 			cfg.UPFunctionFeatures[1] |= n4.EMPU
 		}
 		ready := []any{"bess", *bessAddr, "bess_version", client.Version(),
-			"daemon_epoch", client.Epoch(), "fteid_endpoints", graph.FTEIDEndpoints, "target", *target,
-			"uplink", graph.Up.PDRTable,
-			"downlink", graph.Down.PDRTable}
+			"daemon_epoch", client.Epoch(), "fteid_endpoints", graph.FTEIDEndpoints, "target", binding.Target}
 		if graph.Instances != nil {
 			ready = append(ready, "network_instances", strings.Join(graph.Instances.Names(), ","))
 		}
@@ -502,15 +424,15 @@ func run() error {
 	// has to move. With a restored one it is the stamp those sessions were
 	// created under, and nothing was lost for the SMF to hear about.
 	if checkpoint != nil {
-		stamp := time.Now()
-		if restored {
-			// Recovery was ok or Restore would not have run; the value is the
-			// one the journal's first record carries.
-			stamp, _ = checkpoint.Recovery()
-		}
-		if err := checkpoint.Start(stamp, restored); err != nil {
+		if err := checkpoint.Start(time.Now(), restored); err != nil {
 			return err
 		}
+		// Attach only after cleanup and the new stamp are recorded. Otherwise
+		// AssociationEnded could erase the journal while keeping the old stamp.
+		if compiler != nil {
+			compiler.Checkpoint(checkpoint)
+		}
+		stamp, _ := checkpoint.Recovery()
 		cfg.RecoveryTimeStamp = stamp
 		log.Info("session checkpoint", "path", *checkpointPath, "sessions_restored", restored,
 			"recovery_time_stamp", stamp.UTC().Format(time.RFC3339))
@@ -549,10 +471,7 @@ func run() error {
 	// never stops the traffic). It walks every session on each tick and sends
 	// what each URR owes over N4, one report at a time.
 	reports := &reportStats{}
-	if *urrInterval > 0 {
-		if compiler == nil {
-			return fmt.Errorf("-urr-interval %v needs -bess: without a session layer there is nothing to evaluate", *urrInterval)
-		}
+	if *urrInterval > 0 && compiler != nil {
 		go reportLoop(ctx, compiler, srv, *urrInterval, reports, log)
 	}
 
@@ -905,71 +824,30 @@ func sendReports(ctx context.Context, sender reportSender, due []heldReport) []r
 	return out
 }
 
-// graphArgs is the flag set graphConfig turns into a session.Config.
+// graphArgs is what graphConfig adds to the graph's binding from the flags:
+// what the graph cannot know.
 type graphArgs struct {
-	target         string
-	appliance      string
-	sessions       session.SessionLayout
-	fteidAddresses entryList
-	capacity       uint32
-	maxPDRs        uint32
-	maxRecords     uint32
-	n6NextHop      uint32
-	n3NextHop      uint32
-	accessNextHop  uint32
-	atsss          string
-	routeMode      session.RouteMode
-	instances      string
-	maxDomains     uint32
-	pdrTableUL     string
-	pdrTableDL     string
-	pdrFieldsUL    string
-	pdrFieldsDL    string
-	gtpuDecap      string
-	gtpuErrors     string
-	gtpuEndMarkers string
-	metersUL       string
-	metersDL       string
-	packetRatesUL  string
-	packetRatesDL  string
-	countersUL     string
-	bufferStore    string
-	bufferCounter  string
-	bufferGate     uint32
-	countersDL     string
-	tunnels        string
-	tunnelsUL      string
-	endMarker      string
+	fteidAddresses       entryList
+	maxPDRs, maxRecords  uint32
+	n6NextHop, n3NextHop uint32
+	accessNextHop        uint32
+	instances            string
 }
 
-// Legacy graph field order. The production graph uses the normalized
-// dual-stack key and declares its field order explicitly.
-const (
-	defaultPDRFieldsUL = "src,dst,proto,sport,dport,fteid,qfi"
-	defaultPDRFieldsDL = "src,dst,proto,sport,dport,domain,fteid,qfi"
-)
+// graphConfig is the deployed dataplane's shape: the applied graph's binding
+// (session.ConfigFromGraph), with the flags' additions (withFlags).
+func graphConfig(g bess.Graph, a graphArgs) (session.Config, session.Binding, error) {
+	cfg, b, err := session.ConfigFromGraph(g)
+	if err != nil {
+		return session.Config{}, session.Binding{}, err
+	}
+	cfg, err = withFlags(cfg, b, a)
+	return cfg, b, err
+}
 
-// graphConfig is the deployed dataplane's shape, from the flags: the module
-// graph's, or the appliance's in either layout (-target).
-func graphConfig(a graphArgs) (session.Config, error) {
-	if a.target != "graph" && a.target != "appliance" && a.target != "session-major" {
-		return session.Config{}, fmt.Errorf("-target %q is graph, appliance or session-major", a.target)
-	}
-	if a.target != "graph" && (a.pdrFieldsUL != defaultPDRFieldsUL || a.pdrFieldsDL != defaultPDRFieldsDL) {
-		return session.Config{}, fmt.Errorf("-pdr-fields-ul and -pdr-fields-dl apply only to -target graph; %s has a fixed PDR key", a.target)
-	}
-	if a.target == "session-major" {
-		l := a.sessions
-		if l.MaxSessions == 0 || l.MaxSessions > 1<<27-1 {
-			return session.Config{}, fmt.Errorf("-max-sessions %d is 1..%d", l.MaxSessions, 1<<27-1)
-		}
-		if l.Actions < 1 || l.Actions > 16 {
-			return session.Config{}, fmt.Errorf("-session-actions %d is 1..16", l.Actions)
-		}
-		if l.QERs < 0 || l.QERs > 16 {
-			return session.Config{}, fmt.Errorf("-session-qers %d is 0..16", l.QERs)
-		}
-	}
+// withFlags adds to a bound config what the graph cannot know: the F-TEID
+// endpoints, the network instances, the next hops and the per-session limits.
+func withFlags(cfg session.Config, b session.Binding, a graphArgs) (session.Config, error) {
 	fteidEndpoints, err := parseFTEIDAddresses(a.fteidAddresses, a.instances != "")
 	if err != nil {
 		return session.Config{}, fmt.Errorf("-fteid-address: %w", err)
@@ -980,26 +858,20 @@ func graphConfig(a graphArgs) (session.Config, error) {
 	hasN3 := false
 	for _, endpoint := range fteidEndpoints {
 		hasN3 = hasN3 || endpoint.ReferencePoint == "n3"
+		// Once the graph has routed End Marker ports, every endpoint's
+		// transport domain needs one: a marker or an Echo Request toward a
+		// peer of that endpoint leaves through it.
+		if cfg.EndMarker != "" && !slices.Contains(b.MarkerDomains, endpoint.TransportRouteDomain) {
+			return session.Config{}, fmt.Errorf(
+				"-fteid-address: endpoint %d is in transport route domain %d, and the graph's cp_marker* ports serve only %v",
+				endpoint.ID, endpoint.TransportRouteDomain, b.MarkerDomains)
+		}
 	}
 	if !hasN3 {
 		return session.Config{}, fmt.Errorf("-fteid-address: an N3 endpoint is required")
 	}
-	// Graph field order must match the manifest. Appliances use their fixed
-	// layout, selected by the compiler when no explicit fields are supplied.
-	var upFields, downFields []session.Field
-	if a.target == "graph" {
-		upFields, err = parsePDRFields(a.pdrFieldsUL)
-		if err != nil {
-			return session.Config{}, fmt.Errorf("-pdr-fields-ul: %w", err)
-		}
-		downFields, err = parsePDRFields(a.pdrFieldsDL)
-		if err != nil {
-			return session.Config{}, fmt.Errorf("-pdr-fields-dl: %w", err)
-		}
-	}
-	var domains *routing.Domains
 	if a.instances != "" {
-		if domains, err = parseInstances(a.instances, a.maxDomains, a.routeMode); err != nil {
+		if cfg.Instances, err = parseInstances(a.instances, b.MaxDomains, cfg.RouteMode); err != nil {
 			return session.Config{}, fmt.Errorf("-instances: %w", err)
 		}
 	}
@@ -1007,117 +879,24 @@ func graphConfig(a graphArgs) (session.Config, error) {
 		if endpoint.Instance == "" {
 			continue
 		}
-		if domains == nil {
+		if cfg.Instances == nil {
 			return session.Config{}, fmt.Errorf("-fteid-address: endpoint %d names instance %q without -instances",
 				endpoint.ID, endpoint.Instance)
 		}
-		if _, ok := domains.Lookup(endpoint.Instance); !ok {
+		if _, ok := cfg.Instances.Lookup(endpoint.Instance); !ok {
 			return session.Config{}, fmt.Errorf("-fteid-address: endpoint %d names unknown instance %q",
 				endpoint.ID, endpoint.Instance)
 		}
 	}
-	graph := session.Config{
-		RouteMode: a.routeMode,
-		GTPUDecap: a.gtpuDecap,
-		// The responder that counts the peer's Error Indications, when the
-		// graph's has tracking on (TS 29.244 5.10).
-		GTPUErrors: a.gtpuErrors,
-		// The responder whose End Marker log is drained, when the graph's
-		// tracks them (TS 29.244 8.2.19 REEMR).
-		GTPUEndMarkers: a.gtpuEndMarkers,
-		// The base path for routed End Markers, when the deployment has one.
-		EndMarker: a.endMarker,
-		// The graph's tables and these spaces are one number: the modules
-		// refuse an id beyond their capacity.
-		MaxActions: a.capacity,
-		MaxMeters:  a.capacity,
-		MaxTEIDs:   a.capacity,
-		// A session's PDRs are the peer's count, not the graph's capacity:
-		// the compiler refuses a request that would grow past it (UG-R10).
-		MaxPDRs: a.maxPDRs,
-		// So are its other records: each kind is capped the same way.
-		MaxRecords: a.maxRecords,
-		// Two chains, because a module has one output gate per path: the
-		// uplink's meter feeds the router toward N6, the downlink's feeds the
-		// tunnel toward N3. Each chain has its own rule table, so every rule's
-		// ActionId is in the resource its table declares.
-		Up: session.Direction{
-			PDRTable:    a.pdrTableUL,
-			PDRFields:   upFields,
-			Meters:      a.metersUL,
-			PacketRates: a.packetRatesUL,
-			Counters:    a.countersUL,
-			// An uplink forward can add an outer header of its own: indirect
-			// data forwarding (Destination Interface Access) and the uplink of
-			// an N9 tunnel (Destination Interface Core with an Outer Header
-			// Creation). Its record goes in the same encap module the downlink
-			// uses unless the graph has a second one -- the action ids are the
-			// session's, so one table holds both directions' records.
-			Tunnels: a.tunnelsUL,
-			NextHop: a.n6NextHop,
-		},
-		Down: session.Direction{
-			PDRTable:    a.pdrTableDL,
-			PDRFields:   downFields,
-			Meters:      a.metersDL,
-			PacketRates: a.packetRatesDL,
-			Counters:    a.countersDL,
-			NextHop:     a.n3NextHop,
-			Tunnels:     a.tunnels,
-		},
-		Instances:      domains,
-		FTEIDEndpoints: fteidEndpoints,
-		// Where a forward whose FAR names Destination Interface Access leaves
-		// by, whichever direction the PDR is on: a downlink forward's encap,
-		// and the indirect-forwarding tunnel an uplink forward leaves through
-		// (8.2.2 NOTE 2). 0 leaves it to the downlink direction's own hop.
-		AccessNextHop: a.accessNextHop,
-		Atsss:         a.atsss,
-	}
-	switch a.target {
-	case "appliance":
-		return applianceConfig(graph, a.appliance)
-	case "session-major":
-		cfg, err := applianceConfig(graph, a.appliance)
-		if err == nil {
-			cfg.Sessions = &a.sessions
-		}
-		return cfg, err
-	}
-	if a.bufferStore != "" {
-		// The buffering branch is all three names or none: a store collects the
-		// packets, the counter in front of it is what the Downlink Data Report
-		// is decided from, and the gate is how a BUFF rule reaches them. Half a
-		// branch would either hold packets nobody reports or report counters
-		// nothing writes.
-		if a.bufferCounter == "" {
-			return session.Config{}, fmt.Errorf(
-				"-buffer-store %q needs -buffer-counter: a store's flows are reported from the branch's counters",
-				a.bufferStore)
-		}
-		graph.Buffering = &session.Buffering{
-			Store:   a.bufferStore,
-			Counter: a.bufferCounter,
-			Gate:    a.bufferGate,
-		}
-	}
-	return graph, nil
-}
-
-// applianceConfig is cfg compiled for one appliance module (-target
-// appliance): every table is the module's (session.Config.Appliance), and
-// every one is in use -- the appliance has them all, so it is the owner each
-// module field names, and the flags that say which modules a graph has are not
-// read.
-func applianceConfig(cfg session.Config, module string) (session.Config, error) {
-	if module == "" {
-		return session.Config{}, fmt.Errorf("-appliance: -target appliance needs the module's name")
-	}
-	cfg.Appliance = module
-	cfg.GTPUDecap, cfg.GTPUErrors, cfg.GTPUEndMarkers, cfg.Atsss = module, module, module, module
-	for _, d := range []*session.Direction{&cfg.Up, &cfg.Down} {
-		d.PDRTable, d.Meters, d.Counters, d.Tunnels = module, module, module, module
-	}
-	cfg.Buffering = &session.Buffering{Store: module, Counter: module, Gate: session.ApplianceBufferGate}
+	cfg.FTEIDEndpoints = fteidEndpoints
+	// A session's records are the peer's count, not the graph's capacity: the
+	// compiler refuses a request that would grow past them (UG-R10).
+	cfg.MaxPDRs, cfg.MaxRecords = a.maxPDRs, a.maxRecords
+	cfg.Up.NextHop, cfg.Down.NextHop = a.n6NextHop, a.n3NextHop
+	// Where a forward whose FAR names Destination Interface Access leaves by,
+	// whichever direction the PDR is on: a downlink forward's encap, and the
+	// indirect-forwarding tunnel an uplink forward leaves through (8.2.2 NOTE
+	// 2). 0 leaves it to the downlink direction's own hop.
+	cfg.AccessNextHop = a.accessNextHop
 	return cfg, nil
 }

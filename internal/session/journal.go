@@ -76,6 +76,9 @@ type journalRecord struct {
 	Stamp time.Time `json:"stamp,omitempty"`
 	SEID  uint64    `json:"seid,omitempty"`
 	Msg   []byte    `json:"msg,omitempty"`
+	// Binding is, on the stamp record, the digest of the graph binding the
+	// sessions were compiled under (Binding.Digest).
+	Binding string `json:"binding,omitempty"`
 }
 
 // journalFile is what a journal writes through: the *os.File, or a test's.
@@ -104,7 +107,11 @@ type Journal struct {
 	// a journal that could not record what was applied does not describe the
 	// sessions any more, so a restart must not claim continuity from it.
 	hasStamp bool
-	broken   bool
+	// binding is the digest the file's stamp record carries, and want the
+	// one this run compiles under (Bind): sessions compiled under another
+	// binding are not replayed.
+	binding, want string
+	broken        bool
 	// size is the bytes in the file, and written the records ever written to
 	// it: the count the fsyncs are measured in.
 	size    int64
@@ -131,7 +138,7 @@ func OpenJournal(path string) (*Journal, error) {
 	j := &Journal{path: path}
 	err := eachRecord(path, -1, func(rec journalRecord, _ int64) error {
 		if rec.Kind == kindRTS {
-			j.stamp, j.hasStamp = rec.Stamp, true
+			j.stamp, j.hasStamp, j.binding = rec.Stamp, true, rec.Binding
 		}
 		return errEnough
 	})
@@ -160,25 +167,44 @@ func OpenJournal(path string) (*Journal, error) {
 func (j *Journal) Recovery() (time.Time, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.broken {
+	if j.broken || j.binding != j.want {
 		return time.Time{}, false
 	}
 	return j.stamp, j.hasStamp
 }
 
-// Start records the Recovery Time Stamp this run advertises. A run that
-// restored its sessions passes the stamp they were created under and the
-// journal's own record is left alone -- continuity is the point. A run that
-// restored nothing has no sessions to preserve, so the file is rewritten to
-// begin with the stamp this run advertises: a later restart must not read a
-// stamp no run ever advertised, and a stamp that moves *backwards* is worse
-// than one that moves forwards (7.4.1 reads the move as a restart, and nothing
-// defines a stamp older than its predecessor).
+// Bind sets the digest of the graph binding this run compiles sessions under
+// (Binding.Digest), before Recovery is asked. A journal written under another
+// digest -- or before journals carried one -- describes sessions this
+// dataplane may not serve the same way, so it is not a checkpoint: Recovery
+// reports none, the run advertises a new Recovery Time Stamp and the SMF
+// re-establishes.
+func (j *Journal) Bind(digest string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.want = digest
+}
+
+// BindingChanged is whether the journal carries a stamp written under another
+// binding than Bind set.
+func (j *Journal) BindingChanged() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.hasStamp && j.binding != j.want
+}
+
+// Start keeps the original Recovery Time Stamp after a successful replay.
+// Otherwise it replaces the checkpoint with a stamp newer than the previous
+// one at PFCP's whole-second precision, even if that record could not be used
+// for replay.
 func (j *Journal) Start(stamp time.Time, restored bool) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if restored && j.hasStamp && !j.broken {
+	if restored && j.hasStamp && !j.broken && j.binding == j.want {
 		return nil
+	}
+	if j.hasStamp && stamp.Unix() <= j.stamp.Unix() {
+		stamp = time.Unix(j.stamp.Unix()+1, 0).UTC()
 	}
 	// Truncate, not append: any records the file held describe sessions this
 	// run did not restore, and the stamp has to come first for a later restart
@@ -187,8 +213,8 @@ func (j *Journal) Start(stamp time.Time, restored bool) error {
 		j.broken = true
 		return err
 	}
-	j.stamp, j.hasStamp, j.broken = stamp, false, false
-	if err := j.appendLocked(journalRecord{Kind: kindRTS, Stamp: stamp}); err != nil {
+	j.stamp, j.hasStamp, j.broken, j.binding = stamp, false, false, j.want
+	if err := j.appendLocked(journalRecord{Kind: kindRTS, Stamp: stamp, Binding: j.binding}); err != nil {
 		j.broken = true
 		return err
 	}
@@ -210,7 +236,7 @@ func (j *Journal) Reset() error {
 	if !j.hasStamp || j.broken {
 		return nil
 	}
-	if err := j.appendLocked(journalRecord{Kind: kindRTS, Stamp: j.stamp}); err != nil {
+	if err := j.appendLocked(journalRecord{Kind: kindRTS, Stamp: j.stamp, Binding: j.binding}); err != nil {
 		j.broken = true
 		return err
 	}
@@ -466,7 +492,7 @@ func writeFold(out io.Writer, fold *journalFold) (int64, error) {
 		n += int64(m)
 		return err
 	}
-	if err := put(journalRecord{Kind: kindRTS, Stamp: fold.stamp, SEID: fold.next}); err != nil {
+	if err := put(journalRecord{Kind: kindRTS, Stamp: fold.stamp, SEID: fold.next, Binding: fold.binding}); err != nil {
 		return n, err
 	}
 	for _, s := range fold.inOrder() {
@@ -533,6 +559,7 @@ func eachRecord(path string, limit int64, fn func(rec journalRecord, end int64) 
 type journalFold struct {
 	stamp    time.Time
 	hasStamp bool
+	binding  string
 	// next is above every local SEID the journal named.
 	next uint64
 	// records is the session records read, and size the bytes of complete
@@ -570,7 +597,7 @@ func foldJournal(path string, limit int64) (*journalFold, error) {
 			if rec.Kind != kindRTS {
 				return errEnough
 			}
-			fold.stamp, fold.hasStamp, fold.next, fold.size = rec.Stamp, true, rec.SEID, end
+			fold.stamp, fold.hasStamp, fold.next, fold.size, fold.binding = rec.Stamp, true, rec.SEID, end, rec.Binding
 			return nil
 		}
 		fold.records++
@@ -867,12 +894,9 @@ func foldMAR(had []*ie.IE, in *ie.IE) []*ie.IE {
 // (foldJournal), so the replay is one establishment per live session: what the
 // sessions are, not every message that made them.
 //
-// A session the replay refuses is not a reason to stop: the model is the
-// journal's and the SMF's own retransmissions are what reconcile the two, which
-// is the same contract a refused modification has with a live session. The
-// error return is for a journal this layer cannot read -- an unparseable
-// message -- and the caller's answer to that is to treat the checkpoint as
-// unusable, not to keep half of it.
+// Replay is all or nothing for recovery: a refused session means the caller
+// must discard the partial restore and advertise a new Recovery Time Stamp.
+// The SMF has no reason to re-establish a lost session under the old stamp.
 func (c *Compiler) Restore(j *Journal) error {
 	fold, err := foldJournal(j.path, -1)
 	if err != nil {
@@ -908,8 +932,7 @@ func (c *Compiler) Restore(j *Journal) error {
 			c.mu.Unlock()
 		}
 		if got := answerCause(c.establish(req, false)); got != ie.CauseRequestAccepted {
-			c.log.Warn("session: a replayed session was refused", "seid", s.seid, "cause", got)
-			continue
+			return fmt.Errorf("checkpoint %s: replay of session %d was refused (cause %d)", j.path, s.seid, got)
 		}
 		applied++
 	}

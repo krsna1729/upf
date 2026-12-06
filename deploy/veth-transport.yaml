@@ -23,12 +23,12 @@ ports:
     # ci/veth-transport.sh substitutes its run-isolated veth name here.
     arg: {vdev: "net_af_packet0,iface=__VETH_IFACE__,qpairs=1"}
   # End Markers enter here, as deploy/upf.yaml's cp_marker_n3: upfd writes
-  # one frame per marker to <-end-marker>.<transport domain>. The script
+  # one frame per marker to the bound <base>.<transport domain> socket. The script
   # substitutes an abstract socket name, so the root-owned daemon and the
   # unprivileged controller meet without a file to share.
   - name: cp_marker_n3
     driver: UnixSocketPort
-    arg: {path: "__END_MARKER_PATH__"}
+    arg: {path: "__END_MARKER_PATH__", confirm_connect: true}
 
 modules:
   - name: port_in

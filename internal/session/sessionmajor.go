@@ -303,7 +303,7 @@ func (c *Compiler) sessionValue(s *Session, writes []bess.Change, mine map[strin
 		}
 	}
 	if layout := c.cfg.Sessions; len(actions) > layout.Actions || len(qers) > layout.QERs {
-		return SessionEntry{}, nil, fmt.Errorf("%w: the session needs %d actions and %d QER meters; the module holds %d and %d per session (-session-actions, -session-qers)",
+		return SessionEntry{}, nil, fmt.Errorf("%w: the session needs %d actions and %d QER meters; the appliance's session.max_actions and session.max_qers allow %d and %d",
 			errNotExpressible, len(actions), len(qers), layout.Actions, layout.QERs)
 	}
 	entries := make([]SessionFTEID, 0, len(fteids))

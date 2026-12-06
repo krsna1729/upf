@@ -97,7 +97,7 @@ start() {
   "$BESSCTL" -s "127.0.0.1:$BESS_PORT" status >/dev/null 2>&1 || { cat "$WORK/bessd.log" >&2; fail "bessd did not come up"; }
   "$BESSCTL" -s "127.0.0.1:$BESS_PORT" apply "$1" >/dev/null
   "$WORK/upfd" -n4 "$N4_ADDR:8805" -node-id "$N4_ADDR" -bess "127.0.0.1:$BESS_PORT" -gtpu-path-monitor off -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=$N3" \
-    "${TARGET_ARGS[@]}" -log-level info >"$WORK/upfd.log" 2>&1 &
+    -log-level info >"$WORK/upfd.log" 2>&1 &
   UPFD_PID=$!
   for _ in $(seq 1 40); do grep -q 'n4 listening' "$WORK/upfd.log" 2>/dev/null && break; sleep 0.25; done
   kill -0 "$UPFD_PID" 2>/dev/null || { cat "$WORK/upfd.log" >&2; fail "upfd exited"; }

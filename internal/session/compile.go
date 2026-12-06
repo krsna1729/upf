@@ -1855,7 +1855,7 @@ func (c *Compiler) resolveMAR(s *Session, m *mar) error {
 		if far.hasOuter {
 			if c.cfg.Down.Tunnels == "" {
 				return fmt.Errorf(
-					"%w: MAR %d's %s access adds an outer header, and this deployment's downlink tunnel module is unset (-tunnels)",
+					"%w: MAR %d's %s access adds an outer header, but the graph has no downlink tunnel module",
 					errNotExpressible, m.id, []string{"3GPP", "non-3GPP"}[which])
 			}
 			if m.tunnelIDs[which] == 0 {
@@ -1967,12 +1967,12 @@ func (c *Compiler) resolve(s *Session) error {
 		}
 		if pol.pktULSet && c.target.Resource(PacketRatesUplink) == "" {
 			return fmt.Errorf(
-				"%w: QER %d's uplink Packet Rate needs a deployment with -packet-rates-ul",
+				"%w: QER %d's uplink Packet Rate needs a PacketRate module for uplink",
 				errNotExpressible, q.id)
 		}
 		if pol.pktDLSet && c.target.Resource(PacketRatesDownlink) == "" {
 			return fmt.Errorf(
-				"%w: QER %d's downlink Packet Rate needs a deployment with -packet-rates-dl",
+				"%w: QER %d's downlink Packet Rate needs a PacketRate module for downlink",
 				errNotExpressible, q.id)
 		}
 	}
@@ -2057,7 +2057,7 @@ func (c *Compiler) resolve(s *Session) error {
 			}
 			if c.cfg.Atsss == "" {
 				return fmt.Errorf(
-					"%w: PDR %d names MAR %d, and this deployment has no AtsssSteer module (-atsss)",
+					"%w: PDR %d names MAR %d, but the graph has no AtsssSteer module",
 					errNotExpressible, p.id, p.marID)
 			}
 			m := s.rare().MARs[p.marID]
@@ -2252,14 +2252,10 @@ func (c *Compiler) resolve(s *Session) error {
 				// deployment names none: compiling the rule anyway would send
 				// the packets to an encap that has no session for them, which
 				// drops them (datapath/gtpu_encap.cc) -- a silent blackhole the
-				// SMF never hears about. Cause 73 names the flag instead.
-				flagName := "-tunnels-ul"
-				if p.downlink() {
-					flagName = "-tunnels"
-				}
+				// SMF never hears about.
 				return fmt.Errorf(
-					"%w: PDR %d's FAR adds an outer header, and this deployment's tunnel module for this direction is unset (%s)",
-					errNotExpressible, p.id, flagName)
+					"%w: PDR %d's FAR adds an outer header, but the graph has no tunnel module for this direction",
+					errNotExpressible, p.id)
 			}
 			endpoint, local, err := c.tunnelEndpoint(far, ifc)
 			if err != nil {
@@ -3773,9 +3769,7 @@ func (c *Compiler) compileModel(s *Session, before *modelSnapshot, wantCreated b
 }
 
 // marChanges writes the session's MAR policies and the tunnel records their
-// accesses name. It is a no-op for a deployment without steering, which is
-// every deployment before -atsss; a MAR PDR is refused in resolve when the
-// module is absent.
+// accesses name. A MAR PDR is refused in resolve when steering is absent.
 func (c *Compiler) marChanges(s *Session) ([]bess.Change, error) {
 	if c.cfg.Atsss == "" || (len(s.rare().MARs) == 0 && len(s.pending.removedPolicies()) == 0) {
 		return nil, nil

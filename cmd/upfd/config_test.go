@@ -18,7 +18,7 @@ func layeredFlags() *flag.FlagSet {
 	fs := flag.NewFlagSet("layered", flag.ContinueOnError)
 	fs.String(configFlag, "", "the config file")
 	fs.String("n4", "0.0.0.0:8805", "the N4 listen address")
-	fs.Uint("capacity", 1<<16, "the id spaces")
+	fs.Uint("max-pdrs", 64, "the PDRs one session may hold")
 	fs.Duration("urr-interval", 0, "the reporting interval")
 	fs.Bool("print-config", false, "print the effective settings")
 	fs.String("instances", "", "the network instances")
@@ -40,7 +40,7 @@ func writeConfig(t *testing.T, body string) string {
 // environment, which wins over the config file, which wins over the default --
 // and a source that names nothing leaves the flag as it was.
 func TestLayeringResolvesFromTheHighestSource(t *testing.T) {
-	path := writeConfig(t, `{"n4": "192.0.2.1:8805", "capacity": 4096, "urr-interval": "5s"}`)
+	path := writeConfig(t, `{"n4": "192.0.2.1:8805", "max-pdrs": 4096, "urr-interval": "5s"}`)
 	t.Setenv("UPFD_N4", "192.0.2.2:8805")
 	t.Setenv("UPFD_INSTANCES", "name=internet,domain=0,next-hop=1")
 	t.Setenv("UPFD_CONFIG", path)
@@ -61,8 +61,8 @@ func TestLayeringResolvesFromTheHighestSource(t *testing.T) {
 	if got := fs.Lookup("instances").Value.String(); got != "name=internet,domain=0,next-hop=1" {
 		t.Errorf("instances is %q, want the environment's value", got)
 	}
-	if got := fs.Lookup("capacity").Value.String(); got != "4096" {
-		t.Errorf("capacity is %q, want the config file's 4096", got)
+	if got := fs.Lookup("max-pdrs").Value.String(); got != "4096" {
+		t.Errorf("max-pdrs is %q, want the config file's 4096", got)
 	}
 	if got := fs.Lookup("urr-interval").Value.String(); got != "5s" {
 		t.Errorf("urr-interval is %q, want the config file's 5s", got)
@@ -70,7 +70,7 @@ func TestLayeringResolvesFromTheHighestSource(t *testing.T) {
 	if got := fs.Lookup("print-config").Value.String(); got != "false" {
 		t.Errorf("print-config is %q, want the flag's own default", got)
 	}
-	for _, name := range []string{"config", "n4", "instances", "capacity", "urr-interval"} {
+	for _, name := range []string{"config", "n4", "instances", "max-pdrs", "urr-interval"} {
 		if !named[name] {
 			t.Errorf("%s was resolved from a source and is not reported as named", name)
 		}
@@ -81,7 +81,7 @@ func TestLayeringResolvesFromTheHighestSource(t *testing.T) {
 
 	// The command line wins over everything.
 	fs = layeredFlags()
-	if err := fs.Parse([]string{"-n4", "198.51.100.1:8805", "-capacity", "16"}); err != nil {
+	if err := fs.Parse([]string{"-n4", "198.51.100.1:8805", "-max-pdrs", "16"}); err != nil {
 		t.Fatalf("parsing: %v", err)
 	}
 	if _, err := applyLayers(fs); err != nil {
@@ -90,8 +90,8 @@ func TestLayeringResolvesFromTheHighestSource(t *testing.T) {
 	if got := fs.Lookup("n4").Value.String(); got != "198.51.100.1:8805" {
 		t.Errorf("n4 is %q, want the command line's 198.51.100.1:8805", got)
 	}
-	if got := fs.Lookup("capacity").Value.String(); got != "16" {
-		t.Errorf("capacity is %q, want the command line's 16", got)
+	if got := fs.Lookup("max-pdrs").Value.String(); got != "16" {
+		t.Errorf("max-pdrs is %q, want the command line's 16", got)
 	}
 }
 
@@ -99,7 +99,7 @@ func TestLayeringResolvesFromTheHighestSource(t *testing.T) {
 // named (and none in the environment), nothing is read, and the environment is
 // still the second source.
 func TestNoConfigFileIsANormalRun(t *testing.T) {
-	t.Setenv("UPFD_CAPACITY", "8")
+	t.Setenv("UPFD_MAX_PDRS", "8")
 	t.Setenv("UPFD_CONFIG", "")
 	fs := layeredFlags()
 	if err := fs.Parse(nil); err != nil {
@@ -109,10 +109,10 @@ func TestNoConfigFileIsANormalRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("layering with no config file: %v", err)
 	}
-	if got := fs.Lookup("capacity").Value.String(); got != "8" {
-		t.Errorf("capacity is %q, want the environment's 8", got)
+	if got := fs.Lookup("max-pdrs").Value.String(); got != "8" {
+		t.Errorf("max-pdrs is %q, want the environment's 8", got)
 	}
-	if !named["capacity"] {
+	if !named["max-pdrs"] {
 		t.Error("a setting the environment named is not reported as named")
 	}
 	if named["config"] {
@@ -134,7 +134,7 @@ func TestTheConfigFileIsReadStrictly(t *testing.T) {
 		{"a value that is not a scalar", `{"n4": ["a"]}`, "must be a string, a number or a boolean"},
 		{"an object where a string belongs", `{"n4": {"host": "x"}}`, "must be a string, a number or a boolean"},
 		{"null", `{"n4": null}`, "must be a string, a number or a boolean"},
-		{"a value the flag cannot parse", `{"capacity": "many"}`, `capacity="many"`},
+		{"a value the flag cannot parse", `{"max-pdrs": "many"}`, `max-pdrs="many"`},
 		{"a duration with no unit", `{"urr-interval": 5}`, "urr-interval"},
 		{"not one object", `[{"n4": "1"}]`, "the config file"},
 		{"not JSON at all", `n4 = 1`, "the config file"},
@@ -176,16 +176,16 @@ func TestAConfigFileNamedAndMissingIsRefused(t *testing.T) {
 // TestABadEnvironmentValueNamesTheVariable: the operator has to be able to tell
 // which of the three sources a bad value came from.
 func TestABadEnvironmentValueNamesTheVariable(t *testing.T) {
-	t.Setenv("UPFD_CAPACITY", "lots")
+	t.Setenv("UPFD_MAX_PDRS", "lots")
 	fs := layeredFlags()
 	if err := fs.Parse(nil); err != nil {
 		t.Fatalf("parsing: %v", err)
 	}
 	_, err := applyLayers(fs)
 	if err == nil {
-		t.Fatal("a capacity that is not a number was accepted")
+		t.Fatal("a max-pdrs that is not a number was accepted")
 	}
-	if !strings.Contains(err.Error(), "UPFD_CAPACITY") || !strings.Contains(err.Error(), `"lots"`) {
+	if !strings.Contains(err.Error(), "UPFD_MAX_PDRS") || !strings.Contains(err.Error(), `"lots"`) {
 		t.Errorf("the refusal says %q, want it to name the variable and the value", err)
 	}
 }
@@ -196,7 +196,7 @@ func TestPrintConfigRoundTrips(t *testing.T) {
 	fs := layeredFlags()
 	if err := fs.Parse([]string{
 		"-instances", "name=internet,domain=0,next-hop=1",
-		"-capacity", "4096",
+		"-max-pdrs", "4096",
 		"-urr-interval", "30s",
 		"-print-config",
 	}); err != nil {
@@ -213,8 +213,8 @@ func TestPrintConfigRoundTrips(t *testing.T) {
 	if _, ok := printed["config"]; ok {
 		t.Error("the printed settings name the config flag, which a config file may not set")
 	}
-	if got, _ := printed["capacity"].(string); got != "4096" {
-		t.Errorf("the printed capacity is %q, want the command line's 4096", printed["capacity"])
+	if got, _ := printed["max-pdrs"].(string); got != "4096" {
+		t.Errorf("the printed max-pdrs is %q, want the command line's 4096", printed["max-pdrs"])
 	}
 	// Read it back, as a second run would, and the two agree.
 	path := writeConfig(t, string(out))
@@ -336,5 +336,60 @@ func TestFTEIDAddressFlagLayersAndRoundTrip(t *testing.T) {
 				t.Fatalf("print-config did not round-trip F-TEID mappings: %v, %v", restored, err)
 			}
 		})
+	}
+}
+
+// TestRemovedFlagsAreRefusedFromEverySource: a deployment still naming a flag
+// the graph now answers -- on the command line, in the environment or in a
+// config file -- is refused rather than run on a value nothing reads, and the
+// removed flags are in neither -help nor -print-config.
+func TestRemovedFlagsAreRefusedFromEverySource(t *testing.T) {
+	removedSet := func() *flag.FlagSet {
+		fs := layeredFlags()
+		fs.SetOutput(new(strings.Builder))
+		registerRemovedFlags(fs)
+		return fs
+	}
+	if err := removedSet().Parse([]string{"-gtpu-decap", "decap0"}); err == nil ||
+		!strings.Contains(err.Error(), "removed") {
+		t.Errorf("the command line's -gtpu-decap gave %v", err)
+	}
+
+	t.Setenv("UPFD_PDR_FIELDS_UL", "src,dst")
+	fs := removedSet()
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyLayers(fs); err == nil || !strings.Contains(err.Error(), "UPFD_PDR_FIELDS_UL") {
+		t.Errorf("the environment's UPFD_PDR_FIELDS_UL gave %v", err)
+	}
+	t.Setenv("UPFD_PDR_FIELDS_UL", "")
+
+	fs = removedSet()
+	if err := fs.Parse([]string{"-" + configFlag, writeConfig(t, `{"end-marker": "/tmp/em.sock"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyLayers(fs); err == nil || !strings.Contains(err.Error(), "end-marker") {
+		t.Errorf("the config file's end-marker gave %v", err)
+	}
+
+	out, err := effectiveConfig(removedSet())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var help strings.Builder
+	fs = removedSet()
+	fs.SetOutput(&help)
+	printDefaults(fs)
+	for _, name := range removedFlags {
+		if strings.Contains(string(out), `"`+name+`"`) {
+			t.Errorf("-print-config names the removed %s", name)
+		}
+		if strings.Contains(help.String(), "-"+name+" ") || strings.Contains(help.String(), "-"+name+"\n") {
+			t.Errorf("-help lists the removed %s", name)
+		}
+	}
+	if !strings.Contains(help.String(), "-instances") {
+		t.Errorf("-help lost the kept flags: %s", help.String())
 	}
 }

@@ -274,9 +274,14 @@ func planFor(cfg layout, eps []endpoint) plan {
 	return p
 }
 
-// compilerConfig is the deployment in the compiler's terms: the graph's module
-// names and table fields, the egress table, and the two endpoints.
-func compilerConfig(p plan) (session.Config, error) {
+// compilerConfig is the deployment in the compiler's terms: the applied
+// graph's binding (session.ConfigFromGraph), the egress table, and the two
+// endpoints -- what upfd would add from upfdFlags.
+func compilerConfig(p plan, g bess.Graph) (session.Config, error) {
+	cfg, _, err := session.ConfigFromGraph(g)
+	if err != nil {
+		return session.Config{}, err
+	}
 	prefix := netip.MustParsePrefix(pool)
 	instances, err := routing.New([]routing.Interface{
 		{
@@ -304,38 +309,22 @@ func compilerConfig(p plan) (session.Config, error) {
 	if err != nil {
 		return session.Config{}, err
 	}
-	return session.Config{
-		GTPUDecap: "decap0",
-		Up: session.Direction{
-			PDRTable:  "pdr_ul",
-			PDRFields: []session.Field{session.SrcIP, session.DstIP, session.Proto, session.SrcPort, session.DstPort, session.FTEIDContext, session.QFI},
-			Meters:    "mt_ul", Counters: "cnt_ul", NextHop: hopN6, Tunnels: "enc",
-		},
-		Down: session.Direction{
-			PDRTable:  "pdr_dl",
-			PDRFields: []session.Field{session.SrcIP, session.DstIP, session.Proto, session.SrcPort, session.DstPort, session.RouteDomain, session.FTEIDContext, session.QFI},
-			Meters:    "mt_dl", Counters: "cnt_dl", NextHop: hopAccess, Tunnels: "enc",
-		},
-		Instances:     instances,
-		AccessNextHop: hopAccess,
-		// The responder's End Marker log (REEMR); the relays are decap0's.
-		GTPUEndMarkers: "echo0",
-		FTEIDEndpoints: []session.FTEIDEndpoint{
-			{ID: 1, ReferencePoint: "n3", TransportRouteDomain: 1, SourceInterface: ie.SrcInterfaceAccess, IPv4: n3},
-			{ID: 2, ReferencePoint: "n9", TransportRouteDomain: 2, SourceInterface: ie.SrcInterfaceCore,
-				Instance: internet, IPv4: n9},
-		},
-	}, nil
+	cfg.Up.NextHop, cfg.Down.NextHop = hopN6, hopAccess
+	cfg.Instances = instances
+	cfg.AccessNextHop = hopAccess
+	cfg.FTEIDEndpoints = []session.FTEIDEndpoint{
+		{ID: 1, ReferencePoint: "n3", TransportRouteDomain: 1, SourceInterface: ie.SrcInterfaceAccess, IPv4: n3},
+		{ID: 2, ReferencePoint: "n9", TransportRouteDomain: 2, SourceInterface: ie.SrcInterfaceCore,
+			Instance: internet, IPv4: n9},
+	}
+	return cfg, nil
 }
 
-// upfdFlags is compilerConfig as `upfd -config` spells it (only the flags
-// whose defaults differ), so a run of the daemon against the same graph is
-// configured from the contract.
+// upfdFlags is what `upfd -config` adds to the graph for this layout (only
+// the flags whose defaults differ), so a run of the daemon against the same
+// graph is configured from the contract.
 func upfdFlags(p plan) [][2]string {
 	return [][2]string{
-		{"gtpu-decap", "decap0"},
-		{"gtpu-end-markers", "echo0"},
-		{"max-domains", fmt.Sprint(maxDomains)},
 		{"n6-next-hop", fmt.Sprint(hopN6)},
 		{"n3-next-hop", fmt.Sprint(hopAccess)},
 		{"access-next-hop", fmt.Sprint(hopAccess)},
@@ -878,10 +867,6 @@ func drive(name, target, handshake string) error {
 		return err
 	}
 	p := planFor(cfg, eps)
-	ccfg, err := compilerConfig(p)
-	if err != nil {
-		return err
-	}
 	ctx := context.Background()
 	client, err := bess.Dial(ctx, target)
 	if err != nil {
@@ -890,6 +875,14 @@ func drive(name, target, handshake string) error {
 	defer client.Close()
 	if err := client.Refresh(ctx); err != nil {
 		return fmt.Errorf("reading the daemon's schema: %w", err)
+	}
+	applied, err := client.AppliedGraph(ctx)
+	if err != nil {
+		return err
+	}
+	ccfg, err := compilerConfig(p, applied)
+	if err != nil {
+		return err
 	}
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	smf, stop, err := scenario.Serve(session.New(ccfg, client, log), log)

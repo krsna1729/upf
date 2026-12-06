@@ -394,9 +394,7 @@ def main():
         if args.instrumented:
             extra.update(CHURN_PROFILE_ADDR=f'127.0.0.1:{hp}', CHURN_PROFILE_OUT=str(out))
         upf_command = [args.upfd.resolve(), '-n4', f'127.0.0.1:{np}', '-node-id', '127.0.0.1',
-             '-bess', endpoint, '-log-level', 'warn', '-capacity', counters, '-session-workers', 8,
-             '-urr-interval', '1s', '-target', 'session-major', '-max-sessions', capacity,
-             '-session-actions', 2, '-session-qers', 2, '-gtpu-decap', 'decap0',
+             '-bess', endpoint, '-log-level', 'warn', '-session-workers', 8, '-urr-interval', '1s',
              '-fteid-address', 'endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1',
              '-metrics', f'127.0.0.1:{mp}', '-gtpu-path-monitor', 'off']
         if args.transaction_trace:

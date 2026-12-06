@@ -118,8 +118,9 @@ func endMarkerBase() string {
 }
 
 // endMarkerListener is the graph's unix_port as a test sees it: it accepts the
-// compiler's connection (BESS's port listens, SOCK_SEQPACKET) and hands every
-// message it receives to the caller.
+// compiler's connection (BESS's port listens, SOCK_SEQPACKET), confirms it as
+// a confirm_connect port does, and hands every message it receives to the
+// caller.
 func endMarkerListener(t *testing.T, path string) <-chan []byte {
 	t.Helper()
 	l, err := net.ListenUnix("unixpacket", &net.UnixAddr{Name: path, Net: "unixpacket"})
@@ -134,6 +135,9 @@ func endMarkerListener(t *testing.T, path string) <-chan []byte {
 			return
 		}
 		defer conn.Close()
+		if _, err := conn.Write([]byte("yes\x00")); err != nil {
+			return
+		}
 		buf := make([]byte, 2048)
 		for {
 			n, err := conn.Read(buf)

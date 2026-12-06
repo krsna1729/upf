@@ -110,6 +110,9 @@ else
     detach bessd sudo -n -E env "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" \
       "$BESSD" --mem_backing=normal -skip_root_check -p "$BESS_PORT" -i "$STATE/bessd-own.pid" -modules="$PLUG" -f
   else
+    sed "s|/tmp/upf-end-marker.sock|$STATE/end-marker.sock|g" "$GRAPH" >"$STATE/graph.yaml" ||
+      die "rendering the N4-only graph failed"
+    GRAPH=$STATE/graph.yaml
     detach bessd "$BESSD" --mem_backing=normal -skip_root_check -p "$BESS_PORT" -i "$STATE/bessd-own.pid" -modules="$PLUG" -f
   fi
   for _ in $(seq 1 60); do "$BESSCTL" -s "127.0.0.1:$BESS_PORT" status >/dev/null 2>&1 && break; sleep 0.5; done
@@ -140,31 +143,18 @@ else
   echo "${N4_UPFD##*:}" >"$STATE/n4_backend_port"
   UPFD_ARGS=(-n4 "$N4_UPFD" -node-id "$UPF_IP" -bess "127.0.0.1:$BESS_PORT"
     -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=$UPF_N3"
-    -target "$UPF_TARGET"
     -log-level "${UPFD_LOG_LEVEL:-debug}")
-  if [ "$UPF_TARGET" = appliance ]; then
-    UPFD_ARGS+=(-appliance upf)
-  else
-    UPFD_ARGS+=(-gtpu-decap decap0)
-    if [ -n "$DATAPLANE" ]; then
-      UPFD_ARGS+=(-pdr-fields-ul src-hi,src-lo,dst-hi,dst-lo,sport,dport,flow
-        -pdr-fields-dl src-hi,src-lo,dst-hi,dst-lo,sport,dport,flow,domain)
-    fi
-  fi
   # The evaluation loop: without it no URR is ever read, so a real SMF's URRs
   # (the stock config's period 10 s and volume threshold 1000 bytes) are never
   # reported on, and even the Session Deletion Response's termination reports
   # carry zero -- the first reading of a URR is its baseline, not its usage
   # (report.go). One second is well inside the SMF's own 10 s period.
   UPFD_ARGS+=(-urr-interval "${URR_INTERVAL:-1s}")
-  # The base path selects the old tunnel's domain-specific marker socket
-  # (SNDEM); echo0's End Marker log (deploy/upf.yaml) feeds REEMR. decap0
-  # relays received End Markers itself.
-  # The routed sockets also carry the GTP-U path monitor's Echo Requests
-  # (on by default); without the dataplane there is no path to probe.
-  if [ -n "$DATAPLANE" ]; then
-    UPFD_ARGS+=(-end-marker "$STATE/end-marker.sock" -gtpu-end-markers echo0)
-  else
+  # The tables, the PDR key, echo0's error, End Marker and Echo logs and the
+  # routed marker sockets are read from the applied graph. The sockets also
+  # carry the GTP-U path monitor's Echo Requests (on by default); without the
+  # dataplane there is no path to probe.
+  if [ -z "$DATAPLANE" ]; then
     UPFD_ARGS+=(-gtpu-path-monitor off)
   fi
   detach upfd "$BIN/upfd" "${UPFD_ARGS[@]}"

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"time"
 
 	"github.com/wmnsk/go-pfcp/ie"
 
@@ -146,14 +147,17 @@ func checksumWords(sum uint32, bytes []byte) uint32 {
 }
 
 // transportSocket shares the routed UnixSocketPort between End Markers and
-// Echoes: one write is one packet, and the port may only serve one client.
+// Echoes: one write is one packet, and the port may only serve one client. The
+// port is built with confirm_connect (ConfigFromGraph requires it): bessd
+// accepts and then closes a second client, so only its 4-byte "yes" says this
+// connection is the one it serves.
 func (c *Compiler) transportSocket(ctx context.Context, path string) (*net.UnixConn, error) {
 	if path == "" {
 		return nil, errors.New("no routed GTP-U injection socket is configured")
 	}
-	c.mu.Lock()
+	c.transportMu.Lock()
+	defer c.transportMu.Unlock()
 	conn := c.endMarkerConns[path]
-	c.mu.Unlock()
 	if conn != nil {
 		return conn, nil
 	}
@@ -161,11 +165,9 @@ func (c *Compiler) transportSocket(ctx context.Context, path string) (*net.UnixC
 	if err != nil {
 		return nil, fmt.Errorf("connecting to routed GTP-U socket %s: %w", path, err)
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if conn := c.endMarkerConns[path]; conn != nil {
+	if err := confirmed(ctx, opened.(*net.UnixConn)); err != nil {
 		opened.Close()
-		return conn, nil
+		return nil, fmt.Errorf("routed GTP-U socket %s did not confirm the connection (another client holds the port?): %w", path, err)
 	}
 	conn = opened.(*net.UnixConn)
 	if c.endMarkerConns == nil {
@@ -175,9 +177,29 @@ func (c *Compiler) transportSocket(ctx context.Context, path string) (*net.UnixC
 	return conn, nil
 }
 
+// confirmed reads bessd's acceptance of a UnixSocketPort connection.
+func confirmed(ctx context.Context, conn *net.UnixConn) error {
+	deadline := time.Now().Add(time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	if err := conn.SetReadDeadline(deadline); err != nil {
+		return err
+	}
+	var yes [4]byte
+	n, err := conn.Read(yes[:])
+	if err != nil {
+		return err
+	}
+	if string(yes[:n]) != "yes\x00" {
+		return fmt.Errorf("unexpected greeting %q", yes[:n])
+	}
+	return conn.SetReadDeadline(time.Time{})
+}
+
 func (c *Compiler) forgetTransportSocket(path string, conn *net.UnixConn) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.transportMu.Lock()
+	defer c.transportMu.Unlock()
 	if c.endMarkerConns[path] == conn {
 		delete(c.endMarkerConns, path)
 		conn.Close()

@@ -68,7 +68,7 @@ local address, on its gate 3. Through a `Queue` (`em_relay`) it reaches
 `rt_transport`, which routes it like the encap's tunnels. A PDR whose FAR
 ends the tunnel (N6, 5G VN Internal), drops, buffers or names a MAR relays
 nothing. Decap still sends the marker to the GTP-U responder, which records it
-for REEMR (`-gtpu-end-markers`). The relay leaves on the worker's next
+for REEMR when End Marker tracking and the report tick are enabled. The relay leaves on the worker's next
 scheduler round, never ahead of the G-PDUs that preceded it on its tunnel
 (`ci/veth-layouts.sh` sends a burst of G-PDUs then the marker and checks the
 order on the wire). `ci/iface-path.sh` (`m6_end_markers`) and

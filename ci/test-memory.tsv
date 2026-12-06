@@ -74,6 +74,7 @@ lane     route-path           664     # 458.6 / 525.6
 lane     iface-path           664     # 461.5 / 528.2
 lane     session-instances    664     # 458.8 / 526.1
 lane     session-live         664     # 460.9 / 525.3
+lane     graph-bindings       392     # 133.8 / 310.2 (2026-12-06)
 lane     n4-path              664     # 460.9 / 526.1
 lane     session-report       664     # 462.5 / 526.2
 # session-path.sh's IPv6 and Echo arms, measured 2026-12-04 on this tree

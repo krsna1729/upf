@@ -278,7 +278,15 @@ func run(target, handshake string) error {
 	// second one would hand out SEID 1, action 1 and meter 1 again. Every
 	// session message reaches it over N4, from a stand-in SMF.
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	c, stop, err := scenario.Serve(session.New(config(), client, log), log)
+	applied, err := client.AppliedGraph(ctx)
+	if err != nil {
+		return err
+	}
+	cfg, err := config(applied)
+	if err != nil {
+		return err
+	}
+	c, stop, err := scenario.Serve(session.New(cfg, client, log), log)
 	if err != nil {
 		return err
 	}
@@ -1438,11 +1446,15 @@ func waitFor(ctx context.Context, client *bess.Client, module, gate string, base
 	}
 }
 
-// config is the deployment's shape (deploy/iface-path.yaml), in the compiler's
-// own terms: the two instances and their egress tables (the same hops the
-// graph's rt/next_hops declares), the interface's ARP identity, and the module
-// names the graph gives.
-func config() session.Config {
+// config is the deployment's shape (deploy/iface-path.yaml): the applied
+// graph's binding (session.ConfigFromGraph), with the two instances and their
+// egress tables (the same hops the graph's rt/next_hops declares), the
+// interface's ARP identity and the endpoints added, as upfd's flags would.
+func config(g bess.Graph) (session.Config, error) {
+	cfg, _, err := session.ConfigFromGraph(g)
+	if err != nil {
+		return session.Config{}, err
+	}
 	instances, err := routing.New([]routing.Interface{
 		{
 			Instance: internet, Domain: 1, NextHop: hopN6,
@@ -1472,41 +1484,20 @@ func config() session.Config {
 	if err != nil {
 		panic(err) // the deployment above is this program's own constant
 	}
-	return session.Config{
-		GTPUDecap: "decap0",
-		Up: session.Direction{
-			PDRTable:  upModule,
-			PDRFields: []session.Field{session.SrcIP, session.DstIP, session.Proto, session.SrcPort, session.DstPort, session.FTEIDContext, session.QFI},
-			Meters:    "mt_ul",
-			Counters:  "cnt_ul",
-			NextHop:   hopN6,
-			// The uplink chain's forward can add a tunnel of its own (the
-			// indirect-forwarding case), so the encap's records are written for
-			// this direction too.
-			Tunnels: "enc",
-		},
-		Down: session.Direction{
-			PDRTable:  downModule,
-			PDRFields: []session.Field{session.SrcIP, session.DstIP, session.Proto, session.SrcPort, session.DstPort, session.RouteDomain, session.FTEIDContext, session.QFI},
-			Meters:    "mt_dl",
-			Counters:  "cnt_dl",
-			NextHop:   hopAccess,
-			Tunnels:   "enc",
-		},
-		Instances: instances,
-		// The access side's own hop, whichever direction the PDR is on (the
-		// lane's graph names it -access-next-hop 2).
-		AccessNextHop: hopAccess,
-		FTEIDEndpoints: []session.FTEIDEndpoint{{
-			ID: 1, ReferencePoint: "n3", TransportRouteDomain: 1,
-			SourceInterface: ie.SrcInterfaceAccess, IPv4: netip.MustParseAddr(n3Addr),
-		}, {
-			// The local end of a tunnel out of the instance (S2, S8's N9
-			// branch): a Core-side FAR with Outer Header Creation needs an n9
-			// endpoint of the forwarding instance to source it from.
-			ID: 2, ReferencePoint: "n9", TransportRouteDomain: 1,
-			SourceInterface: ie.SrcInterfaceCore, Instance: internet,
-			IPv4: netip.MustParseAddr(n9Addr),
-		}},
-	}
+	cfg.Up.NextHop, cfg.Down.NextHop = hopN6, hopAccess
+	cfg.Instances = instances
+	// The access side's own hop, whichever direction the PDR is on.
+	cfg.AccessNextHop = hopAccess
+	cfg.FTEIDEndpoints = []session.FTEIDEndpoint{{
+		ID: 1, ReferencePoint: "n3", TransportRouteDomain: 1,
+		SourceInterface: ie.SrcInterfaceAccess, IPv4: netip.MustParseAddr(n3Addr),
+	}, {
+		// The local end of a tunnel out of the instance (S2, S8's N9
+		// branch): a Core-side FAR with Outer Header Creation needs an n9
+		// endpoint of the forwarding instance to source it from.
+		ID: 2, ReferencePoint: "n9", TransportRouteDomain: 1,
+		SourceInterface: ie.SrcInterfaceCore, Instance: internet,
+		IPv4: netip.MustParseAddr(n9Addr),
+	}}
+	return cfg, nil
 }

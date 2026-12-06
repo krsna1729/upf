@@ -566,7 +566,9 @@ type Compiler struct {
 	store StoreCommands
 	log   *slog.Logger
 
-	// Marker connections are shared by transport socket path, guarded by mu.
+	// Serialize connects so bessd sees at most one client per injection port.
+	// A connect can wait for confirmation without holding the session lock.
+	transportMu    sync.Mutex
 	endMarkerConns map[string]*net.UnixConn
 
 	// journal is the checkpoint this run writes (journal.go), when there is

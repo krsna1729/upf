@@ -250,6 +250,111 @@ func TestTheCheckpointStampSurvivesARestart(t *testing.T) {
 	}
 }
 
+func TestCheckpointRefusedREEMRReplayAdvancesWireStamp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "checkpoint")
+	j, stamp := checkpointJournal(t, path)
+	cfg := testConfig()
+	cfg.GTPUEndMarkers = "echo_err"
+	c := New(cfg, &recorder{}, quietLogger())
+	c.Checkpoint(j)
+	req := pathUrrEstablishment(0x7301, "10.45.0.20", ie.NewCreateURR(
+		ie.NewURRID(7), ie.NewMeasurementMethod(0, 1, 0),
+		ie.NewReportingTriggers(0x00, 0x00, 0x01)))
+	if got := cause(t, c.Establish(req)); got != ie.CauseRequestAccepted {
+		t.Fatalf("establishment cause %d", got)
+	}
+
+	// Startup with -urr-interval=0 unbinds the End Marker drain.
+	cfg.GTPUEndMarkers = ""
+	restart := New(cfg, &recorder{}, quietLogger())
+	if err := restart.Restore(j); err == nil || !strings.Contains(err.Error(), "was refused") {
+		t.Fatalf("replaying an unsupported REEMR session: %v", err)
+	}
+	for _, binding := range []string{"", "new-graph"} {
+		j.Bind(binding)
+		if err := j.Start(stamp.Add(time.Millisecond), false); err != nil {
+			t.Fatal(err)
+		}
+		fresh, ok := j.Recovery()
+		oldWire, err := ie.NewRecoveryTimeStamp(stamp).RecoveryTimeStamp()
+		if err != nil {
+			t.Fatal(err)
+		}
+		newWire, err := ie.NewRecoveryTimeStamp(fresh).RecoveryTimeStamp()
+		if err != nil || !ok || !newWire.Equal(oldWire.Add(time.Second)) {
+			t.Fatalf("previous wire stamp %v, fresh %v, valid %v, error %v", oldWire, newWire, ok, err)
+		}
+		stamp = fresh
+	}
+}
+
+// TestACheckpointReplaysOnlyUnderItsBinding: sessions compiled for one graph
+// binding are not replayed under another -- a role, key or pool that changed
+// may refuse some of them, and a restored run keeps the old Recovery Time
+// Stamp, so the SMF would never re-establish what was lost. The digest rides
+// the stamp record, so it survives compaction; a journal from before the
+// digest is treated as another binding.
+func TestACheckpointReplaysOnlyUnderItsBinding(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "checkpoint")
+	j, err := OpenJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Bind("a")
+	if j.BindingChanged() {
+		t.Fatal("an empty journal reads as written under another binding")
+	}
+	stamp := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
+	if err := j.Start(stamp, false); err != nil {
+		t.Fatal(err)
+	}
+	c := New(testConfig(), &recorder{forget: true}, quietLogger())
+	c.Checkpoint(j)
+	seid := upFSEID(t, c.Establish(establishment(0x9951, "10.45.0.2")).(*message.SessionEstablishmentResponse))
+	for n := range 200 {
+		if got := cause(t, c.Modify(message.NewSessionModificationRequest(0, 0, seid, uint32(n+2), 0,
+			ie.NewUpdateFAR(ie.NewFARID(2), ie.NewApplyAction(applyForw),
+				ie.NewUpdateForwardingParameters(ie.NewOuterHeaderCreation(0x0100, uint32(n+1), "10.20.30.2", "", 0, 0, 0)))))); got != ie.CauseRequestAccepted {
+			t.Fatalf("modification %d answered cause %d", n, got)
+		}
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopen := func(binding string) *Journal {
+		r, err := OpenJournal(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { r.Close() })
+		r.Bind(binding)
+		return r
+	}
+	if r := reopen("a"); r.BindingChanged() {
+		t.Error("the compacted journal lost its binding")
+	} else if got, ok := r.Recovery(); !ok || !got.Equal(stamp) {
+		t.Errorf("the same binding reads stamp %v (ok=%v)", got, ok)
+	}
+	if r := reopen("b"); !r.BindingChanged() {
+		t.Error("another binding reads as the same")
+	} else if _, ok := r.Recovery(); ok {
+		t.Error("another binding's journal offers its stamp for a restore")
+	}
+	old := filepath.Join(t.TempDir(), "old")
+	if err := os.WriteFile(old, []byte(`{"kind":"rts","stamp":"2026-10-17T12:00:00Z"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenJournal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	r.Bind("a")
+	if _, ok := r.Recovery(); ok || !r.BindingChanged() {
+		t.Error("a journal written before the digest offers its stamp for a restore")
+	}
+}
+
 // TestTheAssociationEndingClearsTheCheckpoint: the CP function restarted, so
 // its sessions are void (TS 29.244 7.4.1) and the journal must not hand them
 // back to a later restart of ours -- the SMF would then re-establish them and

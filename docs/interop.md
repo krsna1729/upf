@@ -503,8 +503,8 @@ bessd, upfd on the host                bessd's N6 port upfi-n6  <--veth-->  eth0
 | the graph | `ci/interop/graph.py`, rendered from `deploy/upf.yaml` | runtime port names, endpoint addresses, route domains and resolver interfaces; there is no custom PDR graph |
 | the gNB's fixed address and MAC, and a permanent neighbor for the N3 address | `ci/interop/ue.sh` | the gNB needs a static entry because no host kernel owns the UPF's N3 address; `rt_transport` learns the gNB's next-hop MAC by ARP and writes the outer Ethernet pair |
 | the UE's route to the data network, then the echo | `ci/interop/ue.sh traffic` | UERANSIM installs the session's prefix on the tunnel and nothing else, so without it the echo leaves by the container's default route |
-| `-urr-interval 1s` | `ci/interop/up.sh` | without it no URR is ever read: no periodic or threshold report reaches the SMF, and even the termination reports are zero (the first reading of a URR is its baseline) |
-| `-gtpu-end-markers echo0` | `ci/interop/up.sh` (with the dataplane) | the tick drains echo0's End Marker log for REEMR usage reports; decap0 itself relays each received End Marker through the tunnel its F-TEID forwards into, as in the deployment |
+| usage reporting tick | `upfd` (`-urr-interval`, default 1s) | reads URRs for periodic and threshold reports |
+| `echo0` with `track_end_markers` and `track_errors` | the graph applied by `ci/interop/up.sh` | `upfd` discovers both roles, drains the End Marker log for REEMR usage reports and reports peer Error Indications for known tunnels; `decap0` itself relays received End Markers through the tunnels their F-TEIDs forward into |
 
 Measured (`runs/dp4`, `runs/dp5`, generic; `runs/dp-custom`, custom):
 
