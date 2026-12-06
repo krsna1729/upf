@@ -673,7 +673,9 @@ run_layout() {
   sleep 0.5
   assert_promisc
 
-  "$WORK/vethlayout" -sink-udp 2152 >"$WORK/sink.log" 2>&1 &
+  # AF_PACKET capture needs CAP_NET_RAW; if the sink exits, the host can
+  # send ICMP replies instead of absorbing the graph's GTP-U egress.
+  sudo -n "$WORK/vethlayout" -sink-udp 2152 >"$WORK/sink.log" 2>&1 &
   SINK_PID=$!
   HS=$WORK/handshake-$LAYOUT
   mkdir -p "$HS"
