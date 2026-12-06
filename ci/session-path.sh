@@ -59,7 +59,10 @@ PIDFILE=$(mktemp "$TMPDIR/upf-path-XXXXXX.pid")
 
 bessd_start "$LOG" "$PIDFILE" || exit 1
 cleanup() {
-  rm -f "${RENDERED:-}" "${MARKER_SOCK:-}" "${RELAY_SOCK:-}"  # rendered per run, not left behind
+  # Rendered per run, not left behind; bessd binds the marker port at
+  # "<base>.<domain>", so the sockets are the base's suffixed names.
+  rm -f "${RENDERED:-}" "${RELAY_SOCK:-}"
+  [ -z "${MARKER_SOCK:-}" ] || rm -f "$MARKER_SOCK" "$MARKER_SOCK".*
   bessd_stop
 }
 trap cleanup EXIT

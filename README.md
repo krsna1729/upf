@@ -73,7 +73,8 @@ ci/smoke-gtpu.sh
   -pdr-fields-dl src-hi,src-lo,dst-hi,dst-lo,sport,dport,flow,domain \
   -fteid-address 'endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1' \
   -fteid-address 'endpoint=2,reference=n9,transport-domain=2,source=core,ipv4=192.0.2.3' \
-  -gtpu-decap decap0
+  -gtpu-decap decap0 -gtpu-errors echo0 -gtpu-end-markers echo0 \
+  -urr-interval 1s -end-marker /tmp/upf-end-marker.sock
 ```
 
 The sample maps endpoint 1 to N3 and endpoint 2 to N9. Each endpoint binds an

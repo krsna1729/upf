@@ -4,10 +4,15 @@ package session
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
+	"strings"
 	"testing"
+	"time"
+	"unsafe"
 
 	"github.com/krsna1729/upf/internal/scaletest"
 	"github.com/wmnsk/go-pfcp/ie"
@@ -57,7 +62,9 @@ func TestASessionHoldsAtMostItsBytes(t *testing.T) {
 	// (store.go); 1,395 B with rule identities as store blobs; 1,369 B
 	// with F-TEID owners in a flat index; 1,319 B with the session sets as
 	// bitsets over slots; 1,195 B with the records in segmented slabs
-	// (slab.go).
+	// (slab.go); 1,225 B with packet rates (#109, #124); 1,242 B once the
+	// write lock pushed the Session into the next size class (#133), 1,226 B
+	// with it packed back (TestASessionFitsItsSizeClass).
 	if live > 1255 {
 		t.Errorf("a session retains %.0f B of live objects, want at most 1255", live)
 	}
@@ -66,11 +73,22 @@ func TestASessionHoldsAtMostItsBytes(t *testing.T) {
 	// the session-memory series: 2,022-2,109 B. Pointer-free records:
 	// 1,739 B. Rule identities as store blobs: 1,660 B. F-TEID owners in a
 	// flat index: 1,631 B. Session sets as bitsets: 1,567 B. Records in
-	// slabs: 1,276 B.
+	// slabs: 1,276 B. Packet rates: 1,302-1,316 B. The write lock's size
+	// class: 1,327-1,351 B, over this bound on most runs.
 	if per > 1340 {
 		t.Errorf("a session holds %.0f B of heap, want at most 1340", per)
 	}
 	runtime.KeepAlive(c)
+}
+
+// TestASessionFitsItsSizeClass: a Session is one allocation per session, so
+// a byte that pushes it past a malloc size class costs every session the
+// whole step to the next class -- 152 B rounds to 160 -- and the heap bound
+// above sees that only through run-to-run noise.
+func TestASessionFitsItsSizeClass(t *testing.T) {
+	if got := unsafe.Sizeof(Session{}); got > 144 {
+		t.Errorf("a Session is %d B, want at most 144 (the size class; reorder its fields by alignment)", got)
+	}
 }
 
 // footprint is what build leaves live, per item, after a GC: heap bytes in
@@ -119,7 +137,38 @@ func establishCounted(t *testing.T, c *Compiler, n int) []uint64 {
 // noscan slabs (slab.go), leaving the Session and its noscan record index;
 // 94.1 B once the Session's pointers came first and byCP stopped holding a
 // second pointer to it.
+//
+// The collector's scan accounting depends on the CPU. Where the AVX-512 set
+// Go's span scanner wants is present (internal/runtime/gc/scan:
+// HasFastScanSpanPacked), a dense span counts every marked object whole
+// (mgcmark_greenteagc.go scanSpan), so the same heap reads 168-184 B per
+// session on such runners (Intel Xeon 8370C, 8573C and 6975P-C, AMD EPYC
+// 9V45) and 94 B on ones without it (AMD EPYC 7763, 9V74). The bound is on
+// the pointer prefix the per-object scanner reads, so the measurement runs
+// in a child process with that scanner forced (GODEBUG cpu.avx512vl=off is
+// read at process start, so it cannot be set here). A GOAMD64=v4 build has
+// no such option: AVX-512 is its baseline, and this test would read the
+// dense figure there.
 func TestASessionIsFewObjectsTheCollectorBarelyScans(t *testing.T) {
+	if os.Getenv(perObjectScanEnv) == "" {
+		godebug := "cpu.avx512vl=off"
+		if v := os.Getenv("GODEBUG"); v != "" {
+			godebug = v + "," + godebug
+		}
+		args := []string{"-test.run=^" + t.Name() + "$", "-test.v", "-test.count=1"}
+		if d, ok := t.Deadline(); ok {
+			// The child times itself out with the parent rather than outlive it.
+			args = append(args, "-test.timeout="+time.Until(d).String())
+		}
+		cmd := exec.Command(os.Args[0], args...)
+		cmd.Env = append(os.Environ(), perObjectScanEnv+"=1", "GODEBUG="+godebug)
+		out, err := cmd.CombinedOutput()
+		t.Logf("child (GODEBUG=%s):\n%s", godebug, out)
+		if err != nil || !strings.Contains(string(out), "--- PASS: "+t.Name()) {
+			t.Fatalf("the child measurement failed: %v", err)
+		}
+		return
+	}
 	const n = 20000
 	var c *Compiler
 	f := measureFootprint(n, func() {
@@ -135,6 +184,10 @@ func TestASessionIsFewObjectsTheCollectorBarelyScans(t *testing.T) {
 	}
 	runtime.KeepAlive(c)
 }
+
+// perObjectScanEnv marks the child process TestASessionIsFewObjectsTheCollectorBarelyScans
+// measures in.
+const perObjectScanEnv = "UPF_TEST_PER_OBJECT_SCAN"
 
 // TestDeletedSessionsGiveTheStoreBack: deleting every session returns every
 // table entry and blob it held, and establishing them again costs what it

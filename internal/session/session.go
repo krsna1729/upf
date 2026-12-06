@@ -826,20 +826,27 @@ type Session struct {
 	// PDRs, FARs, QERs and URRs, under the compiler's lock.
 	ix recIndex
 
+	// The fields below are packed by alignment -- 8-byte, then 4-byte with
+	// the bools filling the gap before slot, copies last -- so the struct is
+	// 144 B, a malloc size class: 152 B, which the order the fields were
+	// added in gave it, rounds up to 160 and cost every session 16 B
+	// (TestASessionHoldsAtMostItsBytes).
 	LocalSEID uint64
 	CPSEID    uint64 // the CP function's F-SEID, for events and reports
 
+	// Each compile invalidates snapshots taken before it, including a usage
+	// enforcement interleaved between a modification's snapshot and merge.
+	// Never rolled back: a refused later request cannot unwrite that history.
+	writes uint64
+
 	// refs is the blob listing the store handles this session holds, one
-	// reference each, sorted (store.go: refsOf); copies counts the snapshots
-	// of its model a modification holds, during which trim gives nothing back.
-	// Its tail lists the rule keys and ARP entries the session claims in the
-	// compiler's index of owners (store.claimsOf), kept here so a release
-	// touches only them: a deletion at the million-session target would
-	// otherwise walk every claim under the lock. compile adds the keys it is
-	// the first to claim, settle removes the ones a transaction gave up, and
-	// releaseSession frees what is left.
-	refs   uint32
-	copies uint16
+	// reference each, sorted (store.go: refsOf). Its tail lists the rule keys
+	// and ARP entries the session claims in the compiler's index of owners
+	// (store.claimsOf), kept here so a release touches only them: a deletion
+	// at the million-session target would otherwise walk every claim under
+	// the lock. compile adds the keys it is the first to claim, settle removes
+	// the ones a transaction gave up, and releaseSession frees what is left.
+	refs uint32
 
 	// sessionID is the session's "<module>/sessions" key under
 	// -target session-major (sessionmajor.go), 0 before its first write;
@@ -848,10 +855,6 @@ type Session struct {
 	sessionID   uint32
 	sessionLive bool
 
-	// slot is the session's place in the compiler's session sets (slotOf),
-	// 0 before it joins one.
-	slot uint32
-
 	// A failed or overlapping write can leave the dataplane at another model.
 	// The next isolated write must restate all records before deltas are safe.
 	rewrite bool
@@ -859,17 +862,21 @@ type Session struct {
 	// released says releaseSession freed the session's records and ids: a
 	// modification's snapshot is then freed rather than restored.
 	released bool
+
+	// slot is the session's place in the compiler's session sets (slotOf),
+	// 0 before it joins one.
+	slot uint32
+
 	// Successful compiles awaiting apply's result, including zero-change ones.
 	inflight uint32
-
-	// Each compile invalidates snapshots taken before it, including a usage
-	// enforcement interleaved between a modification's snapshot and merge.
-	// Never rolled back: a refused later request cannot unwrite that history.
-	writes uint64
 
 	// writeMu owns this session from a model change through its dataplane
 	// outcome and settlement. Acquire it without Compiler.mu.
 	writeMu sync.Mutex
+
+	// copies counts the snapshots of the session's model a modification
+	// holds, during which trim gives nothing back.
+	copies uint16
 }
 
 // sessionExt is what a session holds only once the SMF uses buffering, ATSSS
