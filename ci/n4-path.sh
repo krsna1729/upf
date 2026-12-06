@@ -274,7 +274,8 @@ if [ "$FAIL" = 0 ]; then
   echo "n4-path: ok (PFCP -> session -> packets, both ways, and across a restart)"
   # The work directory is the run's, not a result: a failed run keeps it (the
   # message above says where), a green one leaves nothing behind.
-  rm -rf "$WORK"
+  # bessd binds the marker port at "<base>.<domain>".
+  rm -rf "$WORK" "$MARKER_SOCK".*
 else
   echo "n4-path: failed; logs are $WORK" >&2
 fi

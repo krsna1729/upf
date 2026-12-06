@@ -52,7 +52,7 @@ UPFD_PID=""
 cleanup() {
   [ -n "$UPFD_PID" ] && kill "$UPFD_PID" 2>/dev/null || true
   bessd_stop
-  echo "session-report: logs in $WORK (bessd.log, upfd.log)"
+  [ ! -d "$WORK" ] || echo "session-report: logs in $WORK (bessd.log, upfd.log)"
 }
 trap cleanup EXIT
 
@@ -109,5 +109,9 @@ check "the session's report named the URR" "urr=7"
 check_clean_shutdown "$BESSD_PID" || FAIL=1
 if [ "$FAIL" = 0 ]; then
   echo "session-report: ok (the usage report left the node and the SMF acknowledged it)"
+  # The run's own files: a failed run keeps them (the trap says where), a
+  # green one leaves nothing behind. bessd binds the marker port at
+  # "<base>.<domain>".
+  rm -rf "$WORK" "$MARKER_SOCK".*
 fi
 exit "$FAIL"
