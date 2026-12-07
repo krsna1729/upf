@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
+#include <google/protobuf/wrappers.pb.h>
+
 #include "upf_appliance.h"
 
 #include <bit>
@@ -28,7 +30,7 @@ struct FreeRing {
 
 struct UpfAppliance::Buffer {
   enum class Kind : uint32_t { kRelease, kDrop, kClear };
-  struct Request { Kind kind; uint32_t id; };
+  struct Request { Kind kind; uint32_t id; uint64_t clear_sequence = 0; };
   struct Sidecar {
     bess::PacketHandle handle = nullptr;
     State state;
@@ -138,9 +140,14 @@ struct UpfAppliance::Buffer {
     if (pending_count == 0) return;
 
     size_t after_clear = 0;
+    uint64_t clear_sequence = 0;
     bool releases = false;
     for (size_t i = 0; i < pending_count; ++i) {
-      if (pending[i].kind == Kind::kClear) after_clear = i + 1;
+      if (pending[i].kind == Kind::kClear) {
+        after_clear = i + 1;
+        if (pending[i].clear_sequence != 0)
+          clear_sequence = pending[i].clear_sequence;
+      }
       if (pending[i].kind == Kind::kRelease) releases = true;
     }
     if (after_clear != 0) {
@@ -174,6 +181,9 @@ struct UpfAppliance::Buffer {
       }
     }
     pending_count = 0;
+    // A later untracked clear may subsume a tracked clear in this snapshot.
+    if (clear_sequence != 0)
+      completed_clear_sequence.store(clear_sequence, std::memory_order_release);
   }
 
   UpfAppliance &owner;
@@ -191,6 +201,8 @@ struct UpfAppliance::Buffer {
   size_t sidecar_mask = 0, pending_count = 0;
   size_t released_head = 0, released_count = 0;
   uint32_t max_packets = 0;
+  uint64_t next_clear_sequence = 0;  // only the serialized control producer
+  std::atomic<uint64_t> completed_clear_sequence{0};
 };
 
 CommandResponse UpfAppliance::InitBuffer(const upf::pb::UpfApplianceArg &arg) {
@@ -336,4 +348,23 @@ CommandResponse UpfAppliance::CommandClear(
   if (!buffer_->Deliver({Buffer::Kind::kClear, 0}))
     return CommandFailure(ENOSPC, "buffer request ring is full");
   return CommandSuccess();
+}
+
+CommandResponse UpfAppliance::CommandClearTracked(
+    const bess::pb::PacketStoreCommandClearArg &) {
+  if (!buffer_) return CommandFailure(ENODEV, "buffer is not initialized");
+  const uint64_t sequence = ++buffer_->next_clear_sequence;
+  if (!buffer_->Deliver({Buffer::Kind::kClear, 0, sequence}))
+    return CommandFailure(ENOSPC, "buffer request ring is full");
+  google::protobuf::UInt64Value ticket;
+  ticket.set_value(sequence);
+  return CommandSuccess(ticket);
+}
+
+CommandResponse UpfAppliance::CommandClearStatus(
+    const bess::pb::PacketStoreCommandClearArg &) {
+  if (!buffer_) return CommandFailure(ENODEV, "buffer is not initialized");
+  google::protobuf::UInt64Value completed;
+  completed.set_value(buffer_->completed_clear_sequence.load(std::memory_order_acquire));
+  return CommandSuccess(completed);
 }
