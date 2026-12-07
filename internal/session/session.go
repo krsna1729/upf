@@ -22,6 +22,7 @@
 package session
 
 import (
+	"container/list"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -75,9 +76,14 @@ type pendingEstablishment struct {
 	session  *Session
 	request  []byte
 	err      error // the outstanding establishment or erase
+	queue    *list.Element
 	sequence uint32
-	ended    bool
-	applied  bool // the establishment landed; teardown must erase it
+	rejected [4]uint32 // additional rejected exchanges eligible for retransmission
+	nRejects int
+	retiring bool // only cleanup can settle this candidate now
+	applied  bool // the establishment landed; cleanup must erase it
+	erased   bool // resource erase is confirmed; buffered drops may still be pending
+	settled  bool // a caller may still hold a pointer after removal from the index
 }
 
 // CounterReader is the half of a dataplane a URR's measurement needs: the
@@ -617,6 +623,8 @@ type Compiler struct {
 	byCP             map[uint64]uint64                // local SEIDs by CP F-SEID: an establishment's retransmission, found without a walk (noscan)
 	reservedSessions uint32                           // preparing or unanswered establishments; protected by mu
 	establishing     map[uint64]*pendingEstablishment // unresolved establishments, by CP F-SEID
+
+	establishmentQueue list.List // pending only, rotated under mu to avoid starving later receipts
 	// measured tracks URR membership for activity polling and rare End Marker
 	// events, not an ordinary per-tick walk. buffering is the BUFF+NOCP set
 	// EvaluateDownlinks walks and prunes. Both are bitsets over the sessions'
@@ -1811,6 +1819,59 @@ type urrConfig struct {
 	timeQuota     time.Duration
 }
 
+const establishmentReapBatch = 16
+
+// RunEstablishmentRecovery reconciles rejected establishments independently
+// of PFCP retries, association teardown and report polling. The caller owns
+// its lifetime and cancels ctx before closing the dataplane client.
+func (c *Compiler) RunEstablishmentRecovery(ctx context.Context) {
+	if _, ok := c.ap.(recoverableApplier); !ok {
+		return
+	}
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			c.reapEstablishments(ctx)
+		}
+	}
+}
+
+func (c *Compiler) reapEstablishments(ctx context.Context) {
+	c.mu.Lock()
+	n := min(c.establishmentQueue.Len(), establishmentReapBatch)
+	c.mu.Unlock()
+	if n == 0 || ctx.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	// scale: up to establishmentReapBatch pending sessions and one shared RPC
+	// deadline; a slow lookup cannot keep the queue's head on the next tick.
+	for range n {
+		if ctx.Err() != nil {
+			return
+		}
+		c.mu.Lock()
+		entry := c.establishmentQueue.Front()
+		if entry == nil {
+			c.mu.Unlock()
+			return
+		}
+		c.establishmentQueue.MoveToBack(entry)
+		p := entry.Value.(*pendingEstablishment)
+		c.mu.Unlock()
+		if !p.session.writeMu.TryLock() {
+			continue
+		}
+		c.reapEstablishment(ctx, p, "unanswered establishment was rejected")
+		p.session.writeMu.Unlock()
+	}
+}
+
 // AssociationEnded implements n4.SessionHandler: no session of the association
 // is valid any more, so the dataplane's session state goes with it.
 func (c *Compiler) AssociationEnded(reason string) {
@@ -1884,7 +1945,7 @@ func (c *Compiler) AssociationEnded(reason string) {
 		// scale: pending is bounded by MaxSessions; no global lock across I/O.
 		for _, p := range pending {
 			p.session.writeMu.Lock()
-			p.ended, p.request = true, nil
+			p.retiring, p.request = true, nil
 			if recoveryCtx.Err() == nil {
 				c.reapEstablishment(recoveryCtx, p, reason)
 			}
@@ -1902,12 +1963,19 @@ func (c *Compiler) AssociationEnded(reason string) {
 	}
 }
 
-// reapEstablishment releases an ended association's reservation only after
-// proof of no apply or proof of erase. A failed or unanswered erase remains
-// reachable for a later teardown or a request reusing this CP F-SEID.
+// reapEstablishment releases a rejected establishment's reservation only
+// after proof of no apply or proof of erase. A failed or unanswered erase
+// stays queued and cannot be published by a new request.
 // The caller holds the session's write lock.
 func (c *Compiler) reapEstablishment(ctx context.Context, pending *pendingEstablishment, reason string) {
+	if pending.settled {
+		return
+	}
 	s := pending.session
+	if pending.erased {
+		c.finishEstablishmentErase(ctx, pending, reason)
+		return
+	}
 	if pending.err != nil {
 		known, refusal := c.recoverApply(ctx, pending.err)
 		if !known {
@@ -1921,10 +1989,12 @@ func (c *Compiler) reapEstablishment(ctx context.Context, pending *pendingEstabl
 		}
 		if !pending.applied && refusal != nil {
 			c.discardEstablishment(pending)
-			c.endedWith(s, reason, nil)
+			c.log.Info("session: pending establishment refused",
+				"seid", s.LocalSEID, "reason", reason)
 			return
 		}
 		pending.applied = true
+		pending.retiring, pending.request = true, nil
 	}
 	changes, err := c.removal(s)
 	if err == nil && len(changes) != 0 {
@@ -1934,20 +2004,24 @@ func (c *Compiler) reapEstablishment(ctx context.Context, pending *pendingEstabl
 		}
 	}
 	if err != nil {
-		c.endedWith(s, reason, err)
+		c.log.Warn("session: could not erase rejected establishment",
+			"seid", s.LocalSEID, "reason", reason, "error", err)
 		return
 	}
 	c.finishEstablishmentErase(ctx, pending, reason)
 }
 
 func (c *Compiler) finishEstablishmentErase(ctx context.Context, pending *pendingEstablishment, reason string) {
+	pending.erased = true
 	s := pending.session
 	c.mu.Lock()
 	held := heldFlows(s)
 	c.mu.Unlock()
-	c.dropFlows(ctx, s.LocalSEID, held)
+	if !c.dropFlows(ctx, s.LocalSEID, held) {
+		return
+	}
 	c.discardEstablishment(pending)
-	c.endedWith(s, reason, nil)
+	c.log.Info("session: rejected establishment erased", "seid", s.LocalSEID, "reason", reason)
 }
 
 func (c *Compiler) discardEstablishment(pending *pendingEstablishment) {
@@ -1959,10 +2033,14 @@ func (c *Compiler) discardEstablishment(pending *pendingEstablishment) {
 }
 
 // unreserveEstablishment releases the pending index entry and admission
-// slot after a refusal, confirmed erase, or promotion. The caller holds mu.
+// slot after a refusal, confirmed erase, or promotion. The caller holds mu
+// and the session's write lock.
 func (c *Compiler) unreserveEstablishment(cpSEID uint64) {
 	c.reservedSessions--
-	if c.establishing != nil {
+	if p := c.establishing[cpSEID]; p != nil {
+		p.settled = true
+		c.establishmentQueue.Remove(p.queue)
+		p.queue = nil
 		delete(c.establishing, cpSEID)
 		if len(c.establishing) == 0 {
 			c.establishing = nil

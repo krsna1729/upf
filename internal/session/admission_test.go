@@ -5,6 +5,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -245,7 +246,7 @@ func TestAnUnansweredEstablishmentRecoversItsOriginalSession(t *testing.T) {
 				retry.SetSequenceNumber(seq)
 				requireEstablishmentAnswer(t, c.Establish(retry), cpSEID, seq, ie.CauseRequestRejected)
 			}
-			if ap.sends != 1 || len(ap.lookups) != 2 || ap.lookups[0] != lost || ap.lookups[1] != lost {
+			if ap.sends != 1 || len(ap.lookups) != 1 || ap.lookups[0] != lost {
 				t.Fatalf("misses did not query only the original Apply: %d sends, %v lookups", ap.sends, ap.lookups)
 			}
 			fold, err := foldJournal(path, -1)
@@ -254,6 +255,12 @@ func TestAnUnansweredEstablishmentRecoversItsOriginalSession(t *testing.T) {
 			}
 
 			ap.receipts[lost] = nil
+			// A duplicate can already be in flight when the SMF consumes a
+			// rejection. Neither sequence we rejected can now get a success.
+			for _, seq := range []uint32{17, 18} {
+				retry.SetSequenceNumber(seq)
+				requireEstablishmentAnswer(t, c.Establish(retry), cpSEID, seq, ie.CauseRequestRejected)
+			}
 			changed := establishment(cpSEID, "10.45.0.3")
 			requireEstablishmentAnswer(t, c.Establish(changed), cpSEID, changed.Sequence(), ie.CauseRequestRejected)
 			retry.SetSequenceNumber(19)
@@ -262,7 +269,8 @@ func TestAnUnansweredEstablishmentRecoversItsOriginalSession(t *testing.T) {
 				t.Fatalf("recovery returned SEID/TEID %d/%d, want original %d/%d", gotSEID, gotTEID, seid, teid)
 			}
 			requireEstablishmentAnswer(t, c.Establish(retry), cpSEID, 19, ie.CauseRequestAccepted)
-			if s := c.Stats(); s.Sessions != 1 || s.ReservedSessions != 0 || s.Established != 1 || ap.sends != 1 || len(ap.lookups) != 3 {
+			c.reapEstablishments(context.Background()) // a published session is no longer cleanup work
+			if s := c.Stats(); s.Sessions != 1 || s.ReservedSessions != 0 || s.Established != 1 || ap.sends != 1 || len(ap.lookups) != 2 {
 				t.Fatalf("confirmation did not publish exactly the original write: stats %+v, sends %d, lookups %v", s, ap.sends, ap.lookups)
 			}
 			fold, err = foldJournal(path, -1)
@@ -357,5 +365,125 @@ func TestAssociationEndReconcilesUnansweredEstablishments(t *testing.T) {
 			now = now.Add(time.Minute) // respect the deleted slot's reuse grace
 			requireEstablishmentAnswer(t, c.Establish(req), cpSEID, req.Sequence(), ie.CauseRequestAccepted)
 		})
+	}
+}
+
+func TestRejectedEstablishmentIsReapedWithoutRetransmission(t *testing.T) {
+	const cpSEID = 0xa601
+	for _, name := range []string{"late-refusal", "late-apply"} {
+		t.Run(name, func(t *testing.T) {
+			cfg := sessionMajorConfig(SessionLayout{MaxSessions: 1, Actions: 4, QERs: 4})
+			lost, eraseLost := errors.New("lost establishment answer"), errors.New("lost erase answer")
+			ap := &establishmentReceipts{
+				nextError: lost,
+				landed:    name == "late-apply",
+				receipts:  map[error]error{},
+			}
+			c := New(cfg, ap, quietLogger())
+			now := time.Unix(1700000000, 0)
+			c.sessionIDs.now = func() time.Time { return now }
+			j, _ := checkpointJournal(t, filepath.Join(t.TempDir(), "checkpoint"))
+			c.Checkpoint(j)
+			req := establishmentWithFTEID(cpSEID, "10.45.0.2", 1234)
+			requireEstablishmentAnswer(t, c.Establish(req), cpSEID, req.Sequence(), ie.CauseRequestRejected)
+
+			// The SMF consumed the rejection. There is no retransmission or
+			// association end; only independent maintenance ticks follow.
+			ctx := context.Background()
+			c.reapEstablishments(ctx)
+			if s := c.Stats(); s.Sessions != 0 || s.ReservedSessions != 1 || ap.sends != 1 {
+				t.Fatalf("a missing receipt was treated as proof: %+v, %d sends", s, ap.sends)
+			}
+			if name == "late-refusal" {
+				ap.receipts[lost] = &bess.RejectedError{}
+				c.reapEstablishments(ctx)
+				if ap.sends != 1 {
+					t.Fatalf("a refused establishment was erased: %d sends", ap.sends)
+				}
+			} else {
+				ap.receipts[lost], ap.nextError = nil, eraseLost
+				c.reapEstablishments(ctx)
+				if s := c.Stats(); s.Sessions != 0 || s.ReservedSessions != 1 || len(ap.txns) != 2 {
+					t.Fatalf("a late apply was not erased with its reservation intact: %+v, %d commits", s, len(ap.txns))
+				}
+				write, erase := sessionEntry(t, ap.txns[0]), sessionEntry(t, ap.txns[1])
+				if erase.Value != nil || payload[SessionKey](erase.Key) != payload[SessionKey](write.Key) {
+					t.Fatal("maintenance did not erase the original session-major entry")
+				}
+				ap.receipts[eraseLost] = nil
+				c.reapEstablishments(ctx)
+				if ap.sends != 2 {
+					t.Fatalf("a late erase receipt led to another write: %d sends", ap.sends)
+				}
+			}
+			if s := c.Stats(); s.Sessions != 0 || s.ReservedSessions != 0 || s.Established != 0 || j.records != 0 {
+				t.Fatalf("maintenance published or leaked the rejected establishment: %+v, %d checkpoint records", s, j.records)
+			}
+			now = now.Add(time.Minute) // let the retired entry ID age
+			next := establishmentWithFTEID(cpSEID+1, "10.45.0.2", 1234)
+			requireEstablishmentAnswer(t, c.Establish(next), cpSEID+1, next.Sequence(), ie.CauseRequestAccepted)
+		})
+	}
+}
+
+func TestEstablishmentRecoveryBoundsLookupsAndRotatesMisses(t *testing.T) {
+	for _, n := range []int{establishmentReapBatch, 2 * establishmentReapBatch} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			ap := &establishmentReceipts{receipts: map[error]error{}}
+			c := New(testConfig(), ap, quietLogger())
+			for i := range n {
+				cp := uint64(i + 1)
+				live := establishment(cp, fmt.Sprintf("10.45.1.%d", cp))
+				requireEstablishmentAnswer(t, c.Establish(live), cp, live.Sequence(), ie.CauseRequestAccepted)
+			}
+			lost := make([]error, n)
+			for i := range n {
+				cp := uint64(i + n + 1)
+				lost[i] = fmt.Errorf("lost answer for %d", cp)
+				ap.nextError = lost[i]
+				req := establishment(cp, fmt.Sprintf("10.45.2.%d", i+1))
+				requireEstablishmentAnswer(t, c.Establish(req), cp, req.Sequence(), ie.CauseRequestRejected)
+			}
+			// The earlier misses must not starve the final, now-known receipt.
+			ap.receipts[lost[n-1]] = &bess.RejectedError{}
+			for i := 0; i < n; i += establishmentReapBatch {
+				c.reapEstablishments(context.Background())
+				if got, want := len(ap.lookups), i+establishmentReapBatch; got != want {
+					t.Fatalf("tick made %d cumulative lookups, want %d", got, want)
+				}
+			}
+			for i, receipt := range ap.lookups {
+				if receipt != lost[i] {
+					t.Fatalf("lookup %d did not reach the next candidate: %v", i, receipt)
+				}
+			}
+			if s := c.Stats(); s.Sessions != n || s.ReservedSessions != uint32(n-1) || ap.sends != 2*n {
+				t.Fatalf("poll touched live sessions or left the confirmed refusal reserved: %+v, %d sends", s, ap.sends)
+			}
+		})
+	}
+}
+
+func TestRejectedBufferedEstablishmentWaitsForDropAdmission(t *testing.T) {
+	cfg := bufferingConfig()
+	cfg.MaxSessions = 1
+	const cpSEID = 0xa701
+	lost := errors.New("lost establishment answer")
+	ap := &establishmentReceipts{nextError: lost, landed: true, receipts: map[error]error{lost: nil}}
+	c := New(cfg, ap, quietLogger())
+	req := buffEstablishment(cpSEID, "10.45.0.2")
+	requireEstablishmentAnswer(t, c.Establish(req), cpSEID, req.Sequence(), ie.CauseRequestRejected)
+	flow := ruleCarrying(t, ap.last(), fieldDstIP, []byte{10, 45, 0, 2}).actionID()
+
+	ap.storeFail = errors.New("drop request ring full")
+	c.reapEstablishments(context.Background())
+	if st := c.Stats(); st.ReservedSessions != 1 || ap.sends != 2 || len(ap.dropped) != 0 {
+		t.Fatalf("refused drop did not keep the flow reserved after erase: %+v, %d writes, drops %v", st, ap.sends, ap.dropped)
+	}
+	ap.storeFail = nil
+	c.reapEstablishments(context.Background())
+	if st := c.Stats(); st.ReservedSessions != 0 || ap.sends != 2 ||
+		len(ap.dropped) != 1 || ap.dropped[0] != fmt.Sprintf("buf/%d", flow) {
+		t.Fatalf("drop retry did not settle the erased flow: %+v, %d writes, drops %v", st, ap.sends, ap.dropped)
 	}
 }

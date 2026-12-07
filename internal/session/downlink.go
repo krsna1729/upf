@@ -417,17 +417,23 @@ func (c *Compiler) releaseFlows(ctx context.Context, seid uint64, ids []uint32) 
 // the same way -- buffersDropped counts accepted drop commands, and the store
 // frees the packets on a later task run -- and a flow the store holds nothing
 // for is the same no-op as it is for a release.
-func (c *Compiler) dropFlows(ctx context.Context, seid uint64, ids []uint32) {
-	if !c.BufferingConfigured() || c.store == nil || len(ids) == 0 {
-		return
+func (c *Compiler) dropFlows(ctx context.Context, seid uint64, ids []uint32) bool {
+	if !c.BufferingConfigured() || len(ids) == 0 {
+		return true
 	}
+	if c.store == nil {
+		return false
+	}
+	allQueued := true
 	for _, id := range ids {
 		err := c.store.DropFlow(ctx, c.target.Store(), id)
 		if err != nil {
+			allQueued = false
 			c.stats.bufferFailures.Add(1)
 			c.log.Warn("session: a buffering flow was not dropped", "seid", seid, "flow", id, "error", err)
 			continue
 		}
 		c.stats.buffersDropped.Add(1)
 	}
+	return allQueued
 }

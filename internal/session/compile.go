@@ -675,9 +675,11 @@ func (c *Compiler) establish(req *message.SessionEstablishmentRequest, admit boo
 			if c.establishing == nil {
 				c.establishing = make(map[uint64]*pendingEstablishment)
 			}
-			c.establishing[cpSEID] = &pendingEstablishment{
+			pending := &pendingEstablishment{
 				session: s, request: raw, sequence: req.Sequence(), err: err,
 			}
+			pending.queue = c.establishmentQueue.PushBack(pending)
+			c.establishing[cpSEID] = pending
 			c.mu.Unlock()
 			releaseReservation = false
 		}
@@ -701,9 +703,18 @@ func (c *Compiler) recoverEstablishment(req *message.SessionEstablishmentRequest
 		return c.establishResponse(req, s.CPSEID, 0, cause, nil)
 	}
 	ctx := context.Background()
-	if pending.ended {
-		// A new association must not adopt its predecessor's session.
+	if pending.settled {
+		return reject(ie.CauseRequestRejected)
+	}
+	if pending.retiring {
+		// Cleanup has already claimed this session, or its association ended.
 		c.reapEstablishment(ctx, pending, "a later establishment")
+		return reject(ie.CauseRequestRejected)
+	}
+	// TS 29.244 §6.4: a corresponding response ends retransmission, and
+	// only an outstanding request can take a response. A duplicate may
+	// already be in flight when the SMF receives our terminal rejection.
+	if seq := req.Sequence(); seq == pending.sequence || slices.Contains(pending.rejected[:pending.nRejects], seq) {
 		return reject(ie.CauseRequestRejected)
 	}
 	// Keep the checkpoint's original sequence, but answer this exchange's
@@ -717,6 +728,15 @@ func (c *Compiler) recoverEstablishment(req *message.SessionEstablishmentRequest
 	}
 	known, refusal := c.recoverApply(ctx, pending.err)
 	if !known {
+		// Remember refused exchanges only while the candidate is retained.
+		// If the peer keeps choosing new sequences for this CP F-SEID, stop
+		// allowing promotion rather than growing replay history.
+		if pending.nRejects < len(pending.rejected) {
+			pending.rejected[pending.nRejects] = req.Sequence()
+			pending.nRejects++
+		} else {
+			pending.retiring, pending.request = true, nil
+		}
 		return reject(ie.CauseRequestRejected)
 	}
 	if refusal != nil {

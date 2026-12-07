@@ -465,6 +465,18 @@ func run() error {
 			<-finished
 		}()
 	}
+	if compiler != nil {
+		recoveryCtx, cancel := context.WithCancel(ctx)
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			compiler.RunEstablishmentRecovery(recoveryCtx)
+		}()
+		defer func() {
+			cancel()
+			<-finished
+		}()
+	}
 
 	// The usage reporting loop: nothing else calls Evaluate, so without this
 	// run a URR measures and reports nothing at all (TS 29.244 5.2.2.2.1 --
