@@ -11,6 +11,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -595,6 +596,10 @@ func (c *Compiler) establish(req *message.SessionEstablishmentRequest, admit boo
 		c.log.Info("session: establishment repeated", "cp_seid", cpSEID, "seid", s.LocalSEID)
 		return c.establishResponse(req, s.CPSEID, s.LocalSEID, ie.CauseRequestAccepted, created)
 	}
+	if pending := c.establishing[cpSEID]; pending != nil {
+		c.mu.Unlock()
+		return c.recoverEstablishment(req, pending)
+	}
 	// A new session: refused before an id is taken when the node has no room
 	// for it. Admit runs under c.mu, so it reads nothing of the compiler.
 	if uint64(len(c.sessions))+uint64(c.reservedSessions) >= uint64(c.cfg.MaxSessions) {
@@ -651,23 +656,31 @@ func (c *Compiler) establish(req *message.SessionEstablishmentRequest, admit boo
 		c.mu.Unlock()
 		return c.establishResponse(req, cpSEID, local, compileCause(err), nil)
 	}
+	changes.recoverable = true
 	if err := c.apply(context.Background(), s, changes); err != nil {
-		c.log.Warn("session: the dataplane refused the session",
-			"cp_seid", cpSEID, "seid", local, "error", err)
-		// A definite refusal means nothing of this session is in the dataplane,
-		// so its ids are free again. An *unanswered* request is different: the
-		// transaction may have committed, and handing those ids to the next
-		// session would let it overwrite records this request's rules still
-		// select -- so they stay allocated, and the leak is the safe failure.
-		// Store references, slab records and rule claims are retained too:
-		// the same unanswered establishment may still own those keys.
 		if definiteRefusal(err) {
+			c.log.Warn("session: the dataplane refused the session",
+				"cp_seid", cpSEID, "seid", local, "error", err)
 			c.mu.Lock()
 			c.releaseSession(s)
 			c.mu.Unlock()
 		} else {
-			// It may exist in the dataplane. Keep its capacity reservation,
-			// just as we keep its resource ids, until restart/reconciliation.
+			c.log.Warn("session: establishment outcome unknown; keeping its reservation",
+				"cp_seid", cpSEID, "seid", local, "error", err)
+			raw, marshalErr := req.Marshal()
+			if marshalErr != nil {
+				c.log.Error("session: cannot retain the establishment request", "seid", local, "error", marshalErr)
+			}
+			c.mu.Lock()
+			if c.establishing == nil {
+				c.establishing = make(map[uint64]*pendingEstablishment)
+			}
+			pending := &pendingEstablishment{
+				session: s, request: raw, sequence: req.Sequence(), err: err,
+			}
+			pending.queue = c.establishmentQueue.PushBack(pending)
+			c.establishing[cpSEID] = pending
+			c.mu.Unlock()
 			releaseReservation = false
 		}
 		return c.establishResponse(req, cpSEID, local, causeOf(err), nil)
@@ -675,25 +688,85 @@ func (c *Compiler) establish(req *message.SessionEstablishmentRequest, admit boo
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	c.mu.Lock()
-	c.sessions[local] = s
-	c.reservedSessions--
 	releaseReservation = false
-	// resolve listed it for the ticks before it was a session, and a tick in
-	// between may have dropped it again.
+	c.publishEstablishment(s, req)
+	return c.establishResponse(req, cpSEID, local, ie.CauseRequestAccepted, created)
+}
+
+// recoverEstablishment resolves the original write, not another attempt at
+// allocating or applying the session. N4 serializes requests by CP F-SEID.
+func (c *Compiler) recoverEstablishment(req *message.SessionEstablishmentRequest, pending *pendingEstablishment) message.Message {
+	s := pending.session
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	reject := func(cause uint8) message.Message {
+		return c.establishResponse(req, s.CPSEID, 0, cause, nil)
+	}
+	ctx := context.Background()
+	if pending.settled {
+		return reject(ie.CauseRequestRejected)
+	}
+	if pending.retiring {
+		// Cleanup has already claimed this session, or its association ended.
+		c.reapEstablishment(ctx, pending, "a later establishment")
+		return reject(ie.CauseRequestRejected)
+	}
+	// TS 29.244 §6.4: a corresponding response ends retransmission, and
+	// only an outstanding request can take a response. A duplicate may
+	// already be in flight when the SMF receives our terminal rejection.
+	if seq := req.Sequence(); seq == pending.sequence || slices.Contains(pending.rejected[:pending.nRejects], seq) {
+		return reject(ie.CauseRequestRejected)
+	}
+	// Keep the checkpoint's original sequence, but answer this exchange's
+	// sequence. MarshalTo replaces the header's payload, so copy the header.
+	original, header := *req, *req.Header
+	original.Header = &header
+	original.SetSequenceNumber(pending.sequence)
+	raw, err := original.Marshal()
+	if err != nil || !bytes.Equal(raw, pending.request) {
+		return reject(ie.CauseRequestRejected)
+	}
+	known, refusal := c.recoverApply(ctx, pending.err)
+	if !known {
+		// Remember refused exchanges only while the candidate is retained.
+		// If the peer keeps choosing new sequences for this CP F-SEID, stop
+		// allowing promotion rather than growing replay history.
+		if pending.nRejects < len(pending.rejected) {
+			pending.rejected[pending.nRejects] = req.Sequence()
+			pending.nRejects++
+		} else {
+			pending.retiring, pending.request = true, nil
+		}
+		return reject(ie.CauseRequestRejected)
+	}
+	if refusal != nil {
+		c.discardEstablishment(pending)
+		return reject(causeOf(refusal))
+	}
+	c.publishEstablishment(s, &original)
+	c.mu.Lock()
+	created := s.createdPDRs(c.cfg)
+	c.mu.Unlock()
+	return c.establishResponse(req, s.CPSEID, s.LocalSEID, ie.CauseRequestAccepted, created)
+}
+
+// publishEstablishment converts the existing reservation to a live session.
+// The caller holds the session's write lock through checkpointing.
+func (c *Compiler) publishEstablishment(s *Session, req *message.SessionEstablishmentRequest) {
+	c.mu.Lock()
+	c.sessions[s.LocalSEID] = s
+	s.rewrite = false // the original complete write is now confirmed
+	c.unreserveEstablishment(s.CPSEID)
 	c.track(s)
 	c.updateTransportPaths(s)
-	c.byCP[cpSEID] = local
-	// What the merge named and then replaced goes back to the store.
+	c.byCP[s.CPSEID] = s.LocalSEID
 	c.st.trim(s)
-	pdrCount := s.PDRs().len()
+	ue, pdrCount := s.UEIP, s.PDRs().len()
 	c.mu.Unlock()
 	c.stats.established.Add(1)
-	c.checkpoint(kindEstablish, local, req)
-
-	c.log.Info("session: established", "cp_seid", cpSEID, "seid", local,
-		"ue_ip", s.UEIP.String(), "pdrs", pdrCount, "changes", len(changes.resources))
-	return c.establishResponse(req, cpSEID, local, ie.CauseRequestAccepted, created)
+	c.checkpoint(kindEstablish, s.LocalSEID, req)
+	c.log.Info("session: established", "cp_seid", s.CPSEID, "seid", s.LocalSEID,
+		"ue_ip", ue.String(), "pdrs", pdrCount)
 }
 
 // Modify implements n4.SessionHandler. The merged model is resolved and
@@ -1948,7 +2021,9 @@ func (s *Session) retireTunnel(id uint32) {
 // must follow the model as it is now rather than as the last message left it.
 // The caller holds the lock.
 func (c *Compiler) resolve(s *Session) error {
-	defer c.track(s)
+	if c.sessions[s.LocalSEID] == s {
+		defer c.track(s)
+	}
 	// The one QER each PDR's rates come from, chosen for the session (finding
 	// 6: one rule's action carries one meter id, so a PDR naming several
 	// rate-bearing QERs is policed by one of them -- sharedRateQER says which
@@ -3083,8 +3158,9 @@ func recordGrowthRefused[R any, K comparable](limit, current int, adds []R, remo
 // modelWrite keeps the native entry decision with the compiled resources.
 // An empty delta must never be folded into an empty replacement session.
 type modelWrite struct {
-	resources []bess.Change
-	entry     sessionEntryWrite
+	resources   []bess.Change
+	entry       sessionEntryWrite
+	recoverable bool // only a new session can be published by a later receipt
 }
 
 // compile turns a session's model into the resource changes that program it,
@@ -6293,10 +6369,9 @@ func compileCause(err error) uint8 {
 	return ie.CauseRuleCreationModificationFailure
 }
 
-// causeOf maps a failed transaction to the cause the SMF sees. The SDK's
-// errors say *what* failed, and a refusal must not look like a success: the
-// dataplane is all-or-nothing, so nothing of the session is in place when one
-// of these returns.
+// causeOf maps a refusal or an unanswered dataplane transaction to the
+// existing PFCP causes. Rejection does not itself establish that no write
+// took place; the caller must resolve an unanswered transaction separately.
 func causeOf(err error) uint8 {
 	var invalid *bess.InvalidRequestError
 	var busy *bess.BusyError
@@ -6312,10 +6387,8 @@ func causeOf(err error) uint8 {
 	case definiteRefusal(err):
 		return ie.CauseRuleCreationModificationFailure
 	default:
-		// A conflict, a restarted daemon or an unanswered
-		// request: the SMF retries, and the retry finds the state this attempt
-		// did or did not leave (a repeated establishment is answered with what
-		// is in place).
+		// A conflict, a daemon restart or an unanswered request cannot be
+		// acknowledged as an applied session change.
 		return ie.CauseRequestRejected
 	}
 }

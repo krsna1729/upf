@@ -1091,11 +1091,41 @@ holds 2N+16 entries, and UrrCount holds 64K because the sessions carry no URR.
 - **Hard session capacity.** Graph and appliance use the bound action pool;
   session-major uses the module's `session.capacity`. The compiler reserves a slot before model
   construction or dataplane work, counting established, in-flight and uncertain
-  establishments. Full capacity returns cause 75. Known refusals (including
-  native busy with no earlier unanswered attempt) release slots and resource
-  IDs; uncertain outcomes retain them rather than risking reuse of applied
-  state. Deletion returns established capacity; retransmission of an existing
-  session remains accepted. Checkpoint replay is subject to this hard bound.
+  establishments. Full capacity returns cause 75. An unanswered establishment
+  keeps its slot, rule owners, UP SEID and F-TEIDs without becoming a live
+  session. TS 29.244 V16.9.1 §6.4 holds a request “until a corresponding
+  Response is received or until the PFCP entity ceases retransmission of that
+  message.” A rejection can therefore be the last message the SMF sends for
+  this exchange. Independent of usage reporting, a worker checks at most 16
+  pending receipts per tick with a shared one-second budget. It releases a
+  confirmed refusal and erases a confirmed apply without publishing it.
+  For buffered sessions it also waits for the store to accept the drop
+  requests before freeing the IDs, without resending a confirmed erase.
+  A fresh exchange with matching content can still claim an applied receipt
+  before cleanup claims it, even at capacity or while admission is closed.
+  An already-rejected sequence cannot promote the retained candidate; this
+  is not a general PFCP response cache after cleanup.
+  The response uses the current request's sequence and the original UP
+  F-SEID and Created PDRs only when accepted. This is covered by
+  `TestAnUnansweredEstablishmentRecoversItsOriginalSession` and
+  `TestAConfirmedEstablishmentRefusalReleasesItsReservation`.
+  Association end uses the same cleanup without allowing the next peer to
+  adopt its predecessor's session (`TestAssociationEndReconcilesUnansweredEstablishments`).
+  Teardown shares one five-second lookup budget across the unresolved set.
+  N4 drains both queued and inline session work before teardown
+  (`TestInlineSessionWorkDrainsBeforeAssociationTeardown`).
+  Recovery does not resend after an unanswered BESS apply: a journal miss
+  can mean the send has not arrived or the receipt has aged out, and a new
+  refusal cannot settle the old attempt. If the receipt is permanently
+  unavailable, or the daemon epoch changes, capacity stays reserved until
+  controller restart and the startup sweep. Unacknowledged establishments are
+  not persisted. Appliers that cannot look up receipts likewise cannot settle
+  these reservations without a restart.
+  Checkpoint replay is subject to the hard session bound. If failed replay
+  leaves an unresolved establishment after cleanup, the controller refuses
+  startup instead of opening PFCP with a partial restore.
+  This live recovery does not change how the checkpoint reconstructs
+  new CHOOSE allocations after a controller restart.
   `upf_session_capacity` and `upf_sessions_reserved` expose the bound and the
   in-flight/uncertain part.
 - **GOMEMLIMIT.** `upfd` sets it from the smallest cgroup v2 `memory.max` on

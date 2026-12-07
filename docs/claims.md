@@ -5,7 +5,7 @@ requirement, the evidence it cites and the last run's verdict are one record.
 Edit the JSON and re-run; never this file. Named tests and the narrative sit in
 the JSON, not here.
 
-**58 claims · 58 ok · 0 gap · 0 skip · 0 fail**
+**59 claims · 59 ok · 0 gap · 0 skip · 0 fail**
 
 `ok` proved by the evidence named · `gap` a documented missing capability ·
 `skip` needs an environment this run lacks · `FAIL` a regression.
@@ -21,10 +21,11 @@ The reference texts are in `docs/spec/`, with their official source URLs.
 - **status-28** · TS 29.244 V16.9.1 §5.10 — a peer Error Indication becomes an ERIR report to the SMF · test · live test · lane ×2
 - **status-22** · TS 29.281 V16.2.0 §7.3.1 — a G-PDU on an unknown TEID is discarded and an Error Indication returned · lane
 
-### Session Establishment · TS 29.244 V16.9.1 §7.5.2 · 11 claims (11 ok)
+### Session Establishment · TS 29.244 V16.9.1 §7.5.2 · 12 claims (12 ok)
 
 - **status-25** · TS 29.244 V16.9.1 §5.2.1 — the uplink lookup names the tunnel the packet arrived on · lane ×2 · graph
 - **status-37** · TS 29.244 V16.9.1 §5.2.1 — downlink PDR keys include route domain for overlapping network instances · test
+- **status-48** · TS 29.244 V16.9.1 §6.4 — a rejected establishment does not depend on PFCP retransmission to release its dataplane state · test ×3
 - **status-16** · TS 29.244 V16.9.1 §7.5.2.2 — several SDF Filter IEs are a list; a packet matches any · test
 - **status-17** · TS 29.244 V16.9.1 §7.5.2.2 — several QFI IEs are a list; a packet matches any · test
 - **status-20** · TS 29.244 V16.9.1 §7.5.2.2 — several QERs on one PDR: a closed gate in any of them stops the rule · test ×6 · live test · lane

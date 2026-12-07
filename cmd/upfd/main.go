@@ -384,8 +384,9 @@ func run() error {
 				log.Warn("the checkpoint could not be replayed; starting clean",
 					"path", *checkpointPath, "error", err)
 				compiler.AssociationEnded("the checkpoint could not be replayed")
-				if compiler.Stats().Sessions != 0 {
-					return errors.New("could not discard all partially restored sessions")
+				st := compiler.Stats()
+				if st.Sessions != 0 || st.ReservedSessions != 0 {
+					return errors.New("could not discard all partially restored or unresolved sessions")
 				}
 				if err := compiler.Sweep(ctx); err != nil {
 					return fmt.Errorf("sweeping after checkpoint replay failed: %w", err)
@@ -458,6 +459,18 @@ func run() error {
 		go func() {
 			defer close(finished)
 			paths.run(pathCtx, compiler, pathClient, pathModule, srv)
+		}()
+		defer func() {
+			cancel()
+			<-finished
+		}()
+	}
+	if compiler != nil {
+		recoveryCtx, cancel := context.WithCancel(ctx)
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			compiler.RunEstablishmentRecovery(recoveryCtx)
 		}()
 		defer func() {
 			cancel()

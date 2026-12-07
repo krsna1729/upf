@@ -2976,6 +2976,47 @@
     },
     "state": "ok"
    }
+  },
+  {
+   "id": "status-48",
+   "scope": "status",
+   "evidence": [
+    "TestRejectedEstablishmentIsReapedWithoutRetransmission",
+    "TestEstablishmentRecoveryBoundsLookupsAndRotatesMisses",
+    "TestRejectedBufferedEstablishmentWaitsForDropAdmission"
+   ],
+   "part": "messages",
+   "title": "a rejected establishment does not depend on PFCP retransmission to release its dataplane state",
+   "statement": "until a corresponding Response is received or until the PFCP entity ceases retransmission of that message",
+   "detail": "The controller checks the original BESS receipt even if the SMF consumes the rejection and never retransmits. A confirmed refusal frees the reservation; a confirmed apply requires a confirmed erase, and any buffered drops must be queued before the IDs can be reused. A missing receipt remains quarantined.",
+   "group": "datapath and deployment",
+   "messages": [
+    "Session Establishment"
+   ],
+   "message": "Session Establishment",
+   "kind": "conformance",
+   "clause": "6.4",
+   "spec": "TS 29.244",
+   "spec_version": "16.9.1",
+   "release": "16",
+   "file": "docs/spec/29.244-v16.9.1.txt",
+   "message_spec": "TS 29.244",
+   "message_spec_version": "16.9.1",
+   "message_clause": "7.5.2",
+   "result": {
+    "evidence": {
+     "TestRejectedEstablishmentIsReapedWithoutRetransmission": {
+      "state": "ok"
+     },
+     "TestEstablishmentRecoveryBoundsLookupsAndRotatesMisses": {
+      "state": "ok"
+     },
+     "TestRejectedBufferedEstablishmentWaitsForDropAdmission": {
+      "state": "ok"
+     }
+    },
+    "state": "ok"
+   }
   }
  ],
  "aliases": {

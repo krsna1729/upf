@@ -88,6 +88,60 @@ func (h *shutdownHandler) AssociationEnded(reason string) { h.ended <- reason }
 
 func (*shutdownHandler) ResponseSEID(localSEID uint64) uint64 { return localSEID }
 
+type inlineSessionHandler struct {
+	shutdownHandler
+	entered chan struct{}
+	resume  chan struct{}
+}
+
+func (h *inlineSessionHandler) Establish(*message.SessionEstablishmentRequest) message.Message {
+	close(h.entered)
+	<-h.resume
+	return nil
+}
+
+func TestInlineSessionWorkDrainsBeforeAssociationTeardown(t *testing.T) {
+	h := &inlineSessionHandler{
+		shutdownHandler: shutdownHandler{ended: make(chan string, 1)},
+		entered:         make(chan struct{}),
+		resume:          make(chan struct{}),
+	}
+	s, err := New(Config{NodeID: "127.0.0.1", Listen: "127.0.0.1:0", Sessions: h})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8805}
+	s.peer = &peer{addr: addr, ended: make(chan struct{})}
+	req := message.NewSessionEstablishmentRequest(0, 0, 0, 1, 0)
+	answered := make(chan struct{})
+	go func() {
+		s.onSession(req, addr)
+		close(answered)
+	}()
+	<-h.entered
+	go func() {
+		s.mu.Lock()
+		s.endPeerLocked()
+		s.mu.Unlock()
+		s.ended("heartbeat timeout")
+	}()
+	select {
+	case <-h.ended:
+		t.Error("teardown reached the session handler before inline work drained")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(h.resume)
+	<-answered
+	if !t.Failed() {
+		select {
+		case <-h.ended:
+		case <-time.After(time.Second):
+			t.Fatal("association teardown did not resume after inline work finished")
+		}
+	}
+}
+
 func TestCloseUnblocksAssociationDrain(t *testing.T) {
 	h := &shutdownHandler{ended: make(chan string, 1)}
 	srv, err := New(Config{

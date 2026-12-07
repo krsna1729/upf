@@ -735,7 +735,46 @@ func (c *Client) ClearStore(ctx context.Context, module string) error {
 // dataplane or an unknown outcome. What the operations returned is dropped; use
 // ApplyObserved when it is needed.
 func (c *Client) Apply(ctx context.Context, changes ...Change) error {
-	return c.apply(ctx, nil, changes...)
+	return c.apply(ctx, nil, false, changes...)
+}
+
+// ApplyRecoverable retains the identity of an unanswered transaction. It
+// never resends after an unanswered attempt: a journal miss would not prove
+// that a new attempt's rejection is the original outcome.
+func (c *Client) ApplyRecoverable(ctx context.Context, changes ...Change) error {
+	return c.apply(ctx, nil, true, changes...)
+}
+
+type unansweredApply struct {
+	*TransportError
+	epoch uint64
+}
+
+func (e *unansweredApply) Unwrap() error { return e.TransportError }
+
+// RecoverApply looks up an original ApplyRecoverable outcome, without writing
+// anything. known distinguishes a receipt (nil for applied, error for refused)
+// from a miss, a failed lookup or a daemon whose epoch we are not bound to.
+func (c *Client) RecoverApply(ctx context.Context, applyErr error) (known bool, err error) {
+	var pending *unansweredApply
+	if !errors.As(applyErr, &pending) {
+		return false, nil
+	}
+	found, record, epoch, err := c.sdk.GetTransaction(ctx, pending.RequestID)
+	if err != nil {
+		return false, err
+	}
+	if !found || epoch != pending.epoch || record.GetRequestId() != pending.RequestID {
+		return false, nil
+	}
+	switch record.GetOutcome() {
+	case pb.TransactionRecord_OUTCOME_APPLIED:
+		return true, nil
+	case pb.TransactionRecord_OUTCOME_REJECTED:
+		return true, &RejectedError{Record: record}
+	default:
+		return false, nil
+	}
 }
 
 // ApplyObserved is Apply that also returns what each applied change's
@@ -743,13 +782,28 @@ func (c *Client) Apply(ctx context.Context, changes ...Change) error {
 // bytes. An empty transaction is refused, as Apply refuses it.
 func (c *Client) ApplyObserved(ctx context.Context, changes ...Change) ([]Observed, error) {
 	var out []Observed
-	err := c.apply(ctx, &out, changes...)
+	err := c.apply(ctx, &out, false, changes...)
 	return out, err
 }
 
 // apply is Apply, appending each change's observed bytes to out when out is
 // not nil.
-func (c *Client) apply(ctx context.Context, out *[]Observed, changes ...Change) error {
+func (c *Client) apply(ctx context.Context, out *[]Observed, recoverable bool, changes ...Change) (result error) {
+	var committing bool
+	if recoverable {
+		defer func() {
+			if result == nil {
+				return
+			}
+			var stale *StaleResourceError
+			if !committing || errors.As(result, &stale) ||
+				errors.Is(result, context.Canceled) || errors.Is(result, context.DeadlineExceeded) {
+				// Once sent, the SDK wraps a lost answer as TransportError.
+				// Plain context and encoding errors did not change the daemon.
+				result = &InvalidRequestError{Message: result.Error()}
+			}
+		}()
+	}
 	if len(changes) == 0 {
 		return errors.New("bess: empty transaction")
 	}
@@ -767,7 +821,12 @@ func (c *Client) apply(ctx context.Context, out *[]Observed, changes ...Change) 
 	}
 	defer func() { <-c.inFlight }()
 
-	tx := c.sdk.Transaction()
+	var opts []sdk.TxOption
+	if recoverable {
+		opts = []sdk.TxOption{sdk.WithoutResendAfterUnknown()}
+	}
+	tx := c.sdk.Transaction(opts...)
+	var epoch uint64
 	txtrace.Mark(ctx, "bess.encode_enter", tx.RequestID)
 	// Payload bytes belong to this transaction. Struct payloads retain only
 	// their actual fields; every field is read without an interface box.
@@ -776,6 +835,9 @@ func (c *Client) apply(ctx context.Context, out *[]Observed, changes ...Change) 
 		r, err := c.Resource(ch.Resource)
 		if err != nil {
 			return fmt.Errorf("change %d: %w", i, err)
+		}
+		if i == 0 {
+			epoch = r.DaemonEpoch
 		}
 		if r.Kind == pb.TransactionResource_KIND_SINGLETON {
 			if ch.Value == nil {
@@ -831,8 +893,13 @@ func (c *Client) apply(ctx context.Context, out *[]Observed, changes ...Change) 
 		}
 	}
 	txtrace.Mark(ctx, "bess.encode_leave", tx.RequestID)
+	committing = true
 	applied, err := tx.Commit(ctx)
 	if err != nil {
+		var unanswered *TransportError
+		if recoverable && errors.As(err, &unanswered) && unanswered.RequestID == tx.RequestID {
+			return &unansweredApply{TransportError: unanswered, epoch: epoch}
+		}
 		return err
 	}
 	if out != nil {
