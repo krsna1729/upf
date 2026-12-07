@@ -151,11 +151,8 @@ type EndMarkerReader interface {
 type StoreCommands interface {
 	ReleaseFlow(ctx context.Context, module string, id uint32) error
 	DropFlow(ctx context.Context, module string, id uint32) error
-	// ClearStore frees everything the store holds. The restart wall wants it:
-	// the packets a previous run's flows held live in the daemon, and a
-	// controller that comes up knows neither the flows nor the episode they
-	// belonged to -- leaving them to age out would hand a later session the
-	// previous one's packets.
+	// ClearStore waits for the owner to discard held and queued-for-release
+	// packets. The restart sweep must finish this before IDs can be reused.
 	ClearStore(ctx context.Context, module string) error
 }
 

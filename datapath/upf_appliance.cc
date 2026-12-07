@@ -66,6 +66,8 @@ const Commands UpfAppliance::cmds = {
     {"release", "bess.pb.PacketStoreCommandReleaseArg", MODULE_CMD_FUNC(&UpfAppliance::CommandRelease), Command::THREAD_SAFE},
     {"drop", "bess.pb.PacketStoreCommandDropArg", MODULE_CMD_FUNC(&UpfAppliance::CommandDrop), Command::THREAD_SAFE},
     {"clear", "bess.pb.PacketStoreCommandClearArg", MODULE_CMD_FUNC(&UpfAppliance::CommandClear), Command::THREAD_SAFE},
+    {"clear_tracked", "bess.pb.PacketStoreCommandClearArg", MODULE_CMD_FUNC(&UpfAppliance::CommandClearTracked), Command::THREAD_SAFE, "google.protobuf.UInt64Value"},
+    {"clear_status", "bess.pb.PacketStoreCommandClearArg", MODULE_CMD_FUNC(&UpfAppliance::CommandClearStatus), Command::THREAD_SAFE, "google.protobuf.UInt64Value"},
     {"get_drops", "bess.pb.EmptyArg", MODULE_CMD_FUNC(&UpfAppliance::CommandGetDrops), Command::THREAD_SAFE, "upf.pb.UpfApplianceCommandGetDropsResponse"},
     {"self_test", "bess.pb.EmptyArg", MODULE_CMD_FUNC(&UpfAppliance::CommandSelfTest), Command::THREAD_UNSAFE},
 };

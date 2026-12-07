@@ -131,6 +131,8 @@ class UpfAppliance : public Module {
   CommandResponse CommandRelease(const bess::pb::PacketStoreCommandReleaseArg &);
   CommandResponse CommandDrop(const bess::pb::PacketStoreCommandDropArg &);
   CommandResponse CommandClear(const bess::pb::PacketStoreCommandClearArg &);
+  CommandResponse CommandClearTracked(const bess::pb::PacketStoreCommandClearArg &);
+  CommandResponse CommandClearStatus(const bess::pb::PacketStoreCommandClearArg &);
   CommandResponse CommandSelfTest(const bess::pb::EmptyArg &);
   CommandResponse CommandGetDrops(const bess::pb::EmptyArg &);
 

@@ -20,8 +20,9 @@ type ContentReader interface {
 	// selective sweep).
 	ResourcePages(ctx context.Context, name string, visit func(bess.Entry) error) error
 	// ResetResources empties map resources in the daemon without sending their
-	// keys to the client, returning the entries it removed.
-	ResetResources(ctx context.Context, names ...string) (uint64, error)
+	// keys to the client, returning the entries it removed. waitForReaders
+	// requires the daemon to acknowledge a post-reset dataplane grace period.
+	ResetResources(ctx context.Context, waitForReaders bool, names ...string) (uint64, error)
 }
 
 // sweepBatch bounds one selective erase transaction (the ARP entries the pool
@@ -136,18 +137,20 @@ func (c *Compiler) Sweep(ctx context.Context) error {
 	arps := c.arpSweeps()
 	// Everything else is a map the compiler owns: empty it in the daemon. An
 	// empty list is not a request the daemon accepts.
+	waitForReaders := c.BufferingConfigured()
 	removed := uint64(0)
 	if len(names) > 0 {
-		n, err := c.contents.ResetResources(ctx, names...)
+		n, err := c.contents.ResetResources(ctx, waitForReaders, names...)
 		if err != nil {
 			return fmt.Errorf("emptying the session tables: %w", err)
 		}
 		removed = n
 	}
-	// Stop the old rules from feeding the store before queuing its clear.
-	// The owner handles clears before later release requests. Do not serve
-	// sessions if the clear could not be queued.
-	if c.BufferingConfigured() {
+	// Any task that matched an old rule has now reached the store or finished.
+	// The clear follows old packets into the store. Wait for the owner to
+	// apply it, not just enqueue it: a pending old release could otherwise
+	// run after a reused ID had been installed.
+	if waitForReaders {
 		store := c.target.Store()
 		if c.store == nil {
 			return fmt.Errorf("clearing packet store %q: the dataplane has no store commands", store)

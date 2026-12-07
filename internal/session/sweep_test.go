@@ -35,6 +35,7 @@ type sweepFake struct {
 	failBatch int
 	err       error
 	clearErr  error
+	fenceErr  error
 }
 
 func (f *sweepFake) Apply(_ context.Context, changes ...bess.Change) error {
@@ -66,7 +67,7 @@ func (f *sweepFake) ReleaseFlow(_ context.Context, module string, id uint32) err
 
 func (f *sweepFake) DropFlow(_ context.Context, module string, id uint32) error { return nil }
 
-func (f *sweepFake) ResetResources(_ context.Context, names ...string) (uint64, error) {
+func (f *sweepFake) ResetResources(_ context.Context, waitForReaders bool, names ...string) (uint64, error) {
 	f.resets = append(f.resets, append([]string(nil), names...))
 	if f.err != nil {
 		return 0, f.err
@@ -78,6 +79,9 @@ func (f *sweepFake) ResetResources(_ context.Context, names ...string) (uint64, 
 	for _, name := range names {
 		removed += uint64(len(f.contents[name]))
 		f.contents[name] = nil
+	}
+	if waitForReaders && f.fenceErr != nil {
+		return 0, f.fenceErr
 	}
 	return removed, nil
 }
@@ -257,6 +261,23 @@ func TestSweepRefusesStartupWhenStoreClearFails(t *testing.T) {
 	err := New(cfg, fake, quietLogger()).Sweep(context.Background())
 	if !errors.Is(err, refused) || !strings.Contains(err.Error(), `"buf"`) {
 		t.Fatalf("sweep after a refused clear returned %v", err)
+	}
+}
+
+func TestSweepDoesNotClearStoreAfterFailedReaderFence(t *testing.T) {
+	cfg := testConfig()
+	cfg.Buffering = &Buffering{Store: "buf", Counter: "cnt_buf", Gate: 1}
+	failed := errors.New("bessd did not acknowledge the reader fence")
+	fake := &sweepFake{fenceErr: failed}
+	if err := New(cfg, fake, quietLogger()).Sweep(context.Background()); !errors.Is(err, failed) {
+		t.Fatalf("sweep after failed reader fence returned %v", err)
+	}
+	if len(fake.cleared) != 0 {
+		t.Fatalf("queued clear despite a failed reader fence: %v", fake.cleared)
+	}
+	cfg.Buffering = nil
+	if err := New(cfg, fake, quietLogger()).Sweep(context.Background()); err != nil {
+		t.Fatalf("sweep without a store should not require a reader fence: %v", err)
 	}
 }
 

@@ -35,6 +35,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	sdk "github.com/krsna1729/bess/sdk/go/bess"
 	pb "github.com/krsna1729/bess/sdk/go/controlv2"
@@ -712,20 +713,49 @@ func (c *Client) DropFlow(ctx context.Context, module string, id uint32) error {
 	return nil
 }
 
-// ClearStore frees every packet a store holds (the module's own clear, whose
-// argument carries no fields at all). This is the restart wall's call: a
-// previous run's held packets must not outlive the controller that knew which
-// episode they belonged to. Like the other two it is accepted, not completed:
-// the store's own task frees what it holds on a later run.
+// ClearStore waits until the owner has cleared both held packets and packets
+// queued for release. Posting the command alone does not fence ID reuse.
 func (c *Client) ClearStore(ctx context.Context, module string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	arg, _, err := c.wire(nil, "bess.pb.PacketStoreCommandClearArg", map[string]any{})
 	if err != nil {
 		return err
 	}
-	if _, err := c.sdk.InvokeAction(ctx, module, "clear", arg); err != nil {
-		return fmt.Errorf("bess: %s clear: %w", module, err)
+	sequence := func(action string) (uint64, error) {
+		result, err := c.sdk.InvokeAction(ctx, module, action, arg)
+		if err != nil {
+			return 0, fmt.Errorf("bess: %s %s: %w", module, action, err)
+		}
+		var value wrapperspb.UInt64Value
+		if result == nil || result.UnmarshalTo(&value) != nil {
+			return 0, fmt.Errorf("bess: %s %s did not return a clear sequence", module, action)
+		}
+		return value.GetValue(), nil
 	}
-	return nil
+	ticket, err := sequence("clear_tracked")
+	if err != nil {
+		return err
+	}
+	if ticket == 0 {
+		return fmt.Errorf("bess: %s clear_tracked returned a zero ticket", module)
+	}
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		completed, err := sequence("clear_status")
+		if err != nil {
+			return err
+		}
+		if completed >= ticket {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("bess: waiting for %s clear %d: %w", module, ticket, ctx.Err())
+		case <-poll.C:
+		}
+	}
 }
 
 // Apply writes every change in one transaction. The daemon validates all of
@@ -989,7 +1019,9 @@ func (c *Client) ResourcePages(ctx context.Context, name string, visit func(Entr
 // removed. The request names the daemon epoch this client last saw, so a
 // restart between the read and the reset is refused instead of erasing the
 // new daemon's tables.
-func (c *Client) ResetResources(ctx context.Context, names ...string) (uint64, error) {
+// When waitForReaders is true, it requires positive evidence that the daemon
+// waited for old packet tasks; an older daemon might ignore the request flag.
+func (c *Client) ResetResources(ctx context.Context, waitForReaders bool, names ...string) (uint64, error) {
 	if len(names) == 0 {
 		return 0, nil
 	}
@@ -997,12 +1029,21 @@ func (c *Client) ResetResources(ctx context.Context, names ...string) (uint64, e
 	if control == nil {
 		return 0, errors.New("bess: this client has no control transport for a reset")
 	}
+	epoch := c.Epoch()
 	resp, err := control.ResetResources(ctx, &pb.ResetResourcesRequest{
-		Resources:   names,
-		DaemonEpoch: c.Epoch(),
+		Resources:      names,
+		DaemonEpoch:    epoch,
+		WaitForReaders: waitForReaders,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("bess: resetting %v: %w", names, err)
+	}
+	if waitForReaders && !resp.GetReadersDrained() {
+		return 0, errors.New("bess: reset did not acknowledge the packet reader fence; upgrade bessd")
+	}
+	if waitForReaders && (epoch == 0 || resp.GetDaemonEpoch() != epoch) {
+		return 0, fmt.Errorf("bess: reset reader fence acknowledged for daemon epoch %d, expected %d",
+			resp.GetDaemonEpoch(), epoch)
 	}
 	return resp.GetRemoved(), nil
 }

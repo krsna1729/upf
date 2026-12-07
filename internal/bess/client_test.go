@@ -5,6 +5,7 @@ package bess
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,8 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
+	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	sdk "github.com/krsna1729/bess/sdk/go/bess"
 	pb "github.com/krsna1729/bess/sdk/go/controlv2"
@@ -116,6 +119,81 @@ func TestRecoverApplyRequiresOriginalReceiptAndEpoch(t *testing.T) {
 				t.Fatalf("lookup %q: known=%v error=%v", conn.asked, known, err)
 			}
 		})
+	}
+}
+
+type unfencedResetPeer struct{ grpc.ClientConnInterface }
+
+func (unfencedResetPeer) Invoke(_ context.Context, _ string, _, reply any, _ ...grpc.CallOption) error {
+	// An older peer applies the reset but does not know the fence fields.
+	resp := reply.(*pb.ResetResourcesResponse)
+	resp.Removed = 1
+	resp.DaemonEpoch = 7
+	return nil
+}
+
+func TestResetResourcesRejectsUnfencedPeerOnlyWhenRequested(t *testing.T) {
+	c := &Client{sdk: sdk.NewClient(unfencedResetPeer{}, sdk.DefaultRetryPolicy()), epoch: 7}
+	ctx := context.Background()
+	if _, err := c.ResetResources(ctx, true, "pdr/rules"); err == nil {
+		t.Fatal("accepted an older daemon's unacknowledged reset as a reader fence")
+	}
+	if got, err := c.ResetResources(ctx, false, "pdr/rules"); err != nil || got != 1 {
+		t.Fatalf("unfenced reset with an older daemon: removed %d, err %v", got, err)
+	}
+}
+
+type clearStorePeer struct {
+	grpc.ClientConnInterface
+	statusCalls int
+}
+
+func (p *clearStorePeer) Invoke(_ context.Context, method string, args, reply any, _ ...grpc.CallOption) error {
+	switch resp := reply.(type) {
+	case *pb.ListTransactionResourcesResponse:
+		resp.DaemonEpoch = 7
+	case *pb.InvokeActionResponse:
+		var sequence uint64
+		switch args.(*pb.InvokeActionRequest).GetAction() {
+		case "clear_tracked":
+			sequence = 2
+		case "clear_status":
+			p.statusCalls++
+			// Ticket 1 is a completed clear from a previous run.
+			sequence = uint64(p.statusCalls)
+		default:
+			return errors.New("unexpected store action")
+		}
+		result, err := anypb.New(wrapperspb.UInt64(sequence))
+		resp.Result, resp.DaemonEpoch = result, 7
+		return err
+	default:
+		return fmt.Errorf("unexpected RPC %s", method)
+	}
+	return nil
+}
+
+func TestClearStoreWaitsForItsOwnCompletion(t *testing.T) {
+	files, err := protodesc.NewFiles(&descriptorpb.FileDescriptorSet{File: []*descriptorpb.FileDescriptorProto{{
+		Name:    proto.String("module_msg.proto"),
+		Package: proto.String("bess.pb"),
+		Syntax:  proto.String("proto3"),
+		MessageType: []*descriptorpb.DescriptorProto{{
+			Name: proto.String("PacketStoreCommandClearArg"),
+		}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := &clearStorePeer{}
+	c := &Client{sdk: sdk.NewClient(peer, sdk.DefaultRetryPolicy()), files: files}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := c.ClearStore(ctx, "buf"); err != nil {
+		t.Fatal(err)
+	}
+	if peer.statusCalls != 2 {
+		t.Fatalf("clear returned before its own completion: %d status calls", peer.statusCalls)
 	}
 }
 

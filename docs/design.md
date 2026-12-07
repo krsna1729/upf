@@ -502,8 +502,23 @@ Moving the pin is a decision, not a `go get`: read the diff of `message/` and
   subscribers. The sweep reads it in pages and erases only addresses inside
   the declared IPv4 subscriber pools for that table. A pool-less interface
   logs a warning and does not prevent sweeping the other declared pools.
-  After resetting the session tables, `upfd` queues a clear on a configured
-  packet store. If the clear is refused, `upfd` does not open its PFCP socket.
+  With buffering configured, `upfd` requires `ResetResources` to acknowledge a
+  dataplane grace period started after the last erase, even if the tables were
+  already empty. A worker that could still hold an old match must finish its
+  task before `upfd` queues the store clear. In the shipped graph the
+  PDR → count → store ingress path does not cross a task boundary; the store
+  drains ingress covered by the clear before executing it. The appliance
+  stores directly in the packet task. Both owners acknowledge a tracked clear
+  only after processing preceding requests and freeing held and queued-for-release
+  packets. `upfd` waits for that acknowledgement before replay or PFCP startup,
+  so an old release cannot find a newly installed rule under a reused flow ID.
+  This does not flush queues inserted before the store or between the store
+  and the action lookup in custom graphs, retract packets already forwarded,
+  or fence another controller publishing session rules concurrently. An older
+  daemon or plugin lacking either acknowledgement, a timeout, or a refused
+  clear prevents startup. The daemon bounds the reader wait to five seconds
+  after the reset, independent of how long the reset takes; `upfd` gives the
+  tracked clear its own five-second deadline. Unbuffered deployments skip both.
   Selective erases go out in transactions of at most 1000 changes each (`sweepBatch`), in
   sequence, and the sweep stops at the first transaction the daemon refuses: a
   partial sweep leaves the tables half-empty, so `upfd` treats any sweep error
