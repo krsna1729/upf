@@ -34,6 +34,7 @@ type sweepFake struct {
 	// recorded, and none after it is sent.
 	failBatch int
 	err       error
+	clearErr  error
 }
 
 func (f *sweepFake) Apply(_ context.Context, changes ...bess.Change) error {
@@ -51,6 +52,9 @@ func (f *sweepFake) Apply(_ context.Context, changes ...bess.Change) error {
 // ClearStore, ReleaseFlow and DropFlow are StoreCommands: the sweep clears the
 // store (a previous run's held packets), and the fake records that it asked.
 func (f *sweepFake) ClearStore(_ context.Context, module string) error {
+	if f.clearErr != nil {
+		return f.clearErr
+	}
 	if f.err != nil {
 		return f.err
 	}
@@ -242,6 +246,44 @@ func TestSweepClearsTheStoreAndNamesItsCounter(t *testing.T) {
 	}
 	if len(fake.cleared) != 1 || fake.cleared[0] != "buf" {
 		t.Errorf("the store was cleared %v, want one clear of buf", fake.cleared)
+	}
+}
+
+func TestSweepRefusesStartupWhenStoreClearFails(t *testing.T) {
+	cfg := testConfig()
+	cfg.Buffering = &Buffering{Store: "buf", Counter: "cnt_buf", Gate: 1}
+	refused := errors.New("request ring is full")
+	fake := &sweepFake{clearErr: refused}
+	err := New(cfg, fake, quietLogger()).Sweep(context.Background())
+	if !errors.Is(err, refused) || !strings.Contains(err.Error(), `"buf"`) {
+		t.Fatalf("sweep after a refused clear returned %v", err)
+	}
+}
+
+func TestSweepErasesStalePoliciesButPreservesHealth(t *testing.T) {
+	for _, target := range []string{"graph", "appliance", "session-major"} {
+		t.Run(target, func(t *testing.T) {
+			cfg := testConfig()
+			module := "atsss"
+			if target != "graph" {
+				module, cfg.Appliance = "upf", "upf"
+			}
+			if target == "session-major" {
+				cfg.Sessions = &SessionLayout{MaxSessions: 64, Actions: 4, QERs: 4}
+			}
+			cfg.Atsss = module
+			policy, health := module+"/policies", module+"/health"
+			fake := &sweepFake{contents: map[string][]bess.Entry{
+				policy: {{Key: map[string]any{"policy_id": 1}}},
+				health: {{Key: map[string]any{"health_id": 1}}},
+			}}
+			if err := New(cfg, fake, quietLogger()).Sweep(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if len(fake.contents[policy]) != 0 || len(fake.contents[health]) != 1 {
+				t.Fatalf("after sweep: policy %v, health %v", fake.contents[policy], fake.contents[health])
+			}
+		})
 	}
 }
 

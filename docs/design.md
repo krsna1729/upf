@@ -498,13 +498,13 @@ Moving the pin is a decision, not a `go get`: read the diff of `message/` and
   `Control.ResetResources`: one request names them, the daemon converges each
   to no entries and applies the erases in batches, so no session key is read
   over the wire and the 64 MiB message limit no longer bounds a table. One
-  resource is not a whole-table clear.
-  An ARP responder table holds the interface's own entry beside the subscribers'
-  -- the one table with two writers -- so the sweep reads it with
-  `ReadResource`'s pages and erases only the addresses inside the interface's
-  declared pools, which is exactly what the compiler writes; an interface that
-  declares no pool gets a warning and the table is left as it was. The selective
-  erases go out in transactions of at most 1000 changes each (`sweepBatch`), in
+  exception is the ARP responder table: it holds deployment entries beside
+  subscribers. The sweep reads it in pages and erases only addresses inside
+  the declared IPv4 subscriber pools for that table. A pool-less interface
+  logs a warning and does not prevent sweeping the other declared pools.
+  After resetting the session tables, `upfd` queues a clear on a configured
+  packet store. If the clear is refused, `upfd` does not open its PFCP socket.
+  Selective erases go out in transactions of at most 1000 changes each (`sweepBatch`), in
   sequence, and the sweep stops at the first transaction the daemon refuses: a
   partial sweep leaves the tables half-empty, so `upfd` treats any sweep error
   as fatal rather than serving PFCP beside one (a few hundred entries are still

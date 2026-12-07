@@ -349,8 +349,7 @@ func (a applianceTarget) BufferGate() uint32 { return ApplianceBufferGate }
 func (g graphTarget) SweepResources() []string     { return sweepResources(g, g.cfg) }
 func (a applianceTarget) SweepResources() []string { return sweepResources(a, a.cfg) }
 
-// Keep the graph's reset list and ordering. Policies are not in the historical
-// whole-table sweep; health and routing tables belong to the deployment.
+// Reset session-owned tables only; health and routing are deployment-owned.
 func sweepResources(target Target, cfg Config) []string {
 	var names []string
 	add := func(t Table, used bool) {
@@ -375,6 +374,7 @@ func sweepResources(target Target, cfg Config) []string {
 		add(rateTable(d.down), d.PacketRates != "")
 		add(counterTable(d.down), d.Counters != "")
 	}
+	add(Policies, cfg.Atsss != "")
 	add(TunnelsUplink, cfg.Up.Tunnels != "")
 	add(TunnelsDownlink, cfg.Down.Tunnels != "")
 	buffering := cfg.Buffering != nil && cfg.Buffering.Store != "" && cfg.Buffering.Counter != ""

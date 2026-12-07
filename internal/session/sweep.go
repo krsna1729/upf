@@ -51,27 +51,17 @@ func inPools(addr netip.Addr, pools []netip.Prefix) bool {
 	return false
 }
 
-// arpSweep is the ARP responder table of one deployment interface, and the
-// pools whose addresses are this process's to erase from it.
-//
-// The table is not only the session layer's: the deployment's own entry (the
-// interface's address, and the MAC that answers for it) is written by the
-// graph and shares the resource, so a whole-table erase would stop the
-// interface answering for itself until the graph is applied again. A session's
-// entries are its subscribers' addresses, and the compiler refuses one outside
-// the interface's pools (resolve) -- so the pools are exactly the line between
-// the two writers. An interface that declares no pool serves every address, so
-// its entries cannot be told apart from the deployment's and the sweep leaves
-// them: the caller logs it, and the operator's remedy is the pool that names
-// which addresses are the subscribers' (the flag says so).
+// arpSweep is the set of IPv4 subscriber pools owned by this controller in
+// one ARP table. The graph also writes to that table, so only addresses in
+// the declared pools are safe to erase.
 type arpSweep struct {
 	resource string
 	pools    []netip.Prefix
 }
 
-// arpSweeps names ARP tables and subscriber pools. Graph mode preserves the
-// historical first-interface-per-responder behavior. Appliance mode combines
-// every enabled interface's pools because all entries share one table.
+// arpSweeps combines the declared pools of every interface sharing a table.
+// A pool-less interface contributes no identifiable addresses, not an
+// unrestricted range that overrides the other interfaces' pools.
 func (c *Compiler) arpSweeps() []arpSweep {
 	if c.cfg.Instances == nil {
 		return nil
@@ -82,6 +72,11 @@ func (c *Compiler) arpSweeps() []arpSweep {
 		if ifc.ARP == "" {
 			continue
 		}
+		if len(ifc.Pool) == 0 {
+			c.log.Warn("session: subscriber ARP entries outside declared pools are left in place",
+				"instance", ifc.Instance, "resource", c.target.Entries(ifc.ARP))
+			continue
+		}
 		// The entries resource is IPv4-only. IPv6 pools neither claim
 		// addresses in it nor make it safe to erase any of its rows.
 		var pools []netip.Prefix
@@ -90,23 +85,15 @@ func (c *Compiler) arpSweeps() []arpSweep {
 				pools = append(pools, p)
 			}
 		}
-		if len(ifc.Pool) != 0 && len(pools) == 0 {
+		if len(pools) == 0 {
 			continue
 		}
 		resource := c.target.Entries(ifc.ARP)
-		i, seen := index[resource]
-		switch {
-		case !seen:
+		if i, seen := index[resource]; seen {
+			out[i].pools = append(out[i].pools, pools...)
+		} else {
 			index[resource] = len(out)
 			out = append(out, arpSweep{resource: resource, pools: pools})
-		case c.cfg.Appliance == "":
-			// Graph mode keeps the first interface's pool.
-		case len(out[i].pools) == 0:
-			// Already every address.
-		case len(ifc.Pool) == 0:
-			out[i].pools = nil
-		default:
-			out[i].pools = append(out[i].pools, pools...)
 		}
 	}
 	return out
@@ -140,19 +127,6 @@ func (c *Compiler) arpSweeps() []arpSweep {
 // empty. And nothing is erased when there is nothing to erase, because an
 // empty transaction is not one the daemon accepts.
 func (c *Compiler) Sweep(ctx context.Context) error {
-	// First, and before the readback check: what the store holds is a previous
-	// run's packets, and this process knows neither the flows nor the episodes
-	// they were held for. It is not a table of the session layer's, so it is
-	// emptied whether or not this dataplane can be read back -- a store left
-	// holding packets would hand a later session the previous one's.
-	if c.store != nil && c.BufferingConfigured() {
-		if err := c.store.ClearStore(ctx, c.target.Store()); err != nil {
-			// A store that will not clear is a warning: the packets age out by
-			// its own timeout, which is the same bound every other held packet
-			// has, and refusing to serve PFCP over it would take the node down.
-			c.log.Warn("session: the packet store was not cleared", "module", c.target.Store(), "error", err)
-		}
-	}
 	if c.contents == nil {
 		return errors.New("session: this dataplane cannot be read back, so an earlier run's sessions cannot be swept")
 	}
@@ -170,18 +144,22 @@ func (c *Compiler) Sweep(ctx context.Context) error {
 		}
 		removed = n
 	}
+	// Stop the old rules from feeding the store before queuing its clear.
+	// The owner handles clears before later release requests. Do not serve
+	// sessions if the clear could not be queued.
+	if c.BufferingConfigured() {
+		store := c.target.Store()
+		if c.store == nil {
+			return fmt.Errorf("clearing packet store %q: the dataplane has no store commands", store)
+		}
+		if err := c.store.ClearStore(ctx, store); err != nil {
+			return fmt.Errorf("clearing packet store %q: %w", store, err)
+		}
+	}
 	changes := make([]bess.Change, 0, len(arps))
 	// The ARP tables are filtered by the interface's pool: a subscriber
 	// address is in it by construction, the deployment's own need not be.
 	for _, a := range arps {
-		if len(a.pools) == 0 {
-			// Every address is served (the pool's omission means that), so
-			// nothing tells a session's entry from the deployment's own:
-			// the sweep leaves the table and says so.
-			c.log.Warn("session: the ARP table of an interface that declares no pool is left as it was: an earlier run's subscriber entries may answer until the graph is applied again",
-				"resource", a.resource)
-			continue
-		}
 		err := c.contents.ResourcePages(ctx, a.resource, func(e bess.Entry) error {
 			ip, _ := e.Key["ip"].(string)
 			if addr, err := netip.ParseAddr(ip); err == nil && inPools(addr, a.pools) {
