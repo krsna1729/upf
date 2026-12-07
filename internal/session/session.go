@@ -47,6 +47,40 @@ type Applier interface {
 	Apply(ctx context.Context, changes ...bess.Change) error
 }
 
+
+// recoverableApplier can distinguish the original receipt from a fresh write.
+// Test or alternate appliers without receipts still retain unresolved claims.
+type recoverableApplier interface {
+	ApplyRecoverable(context.Context, ...bess.Change) error
+	RecoverApply(context.Context, error) (bool, error)
+}
+
+func (c *Compiler) applyRecoverable(ctx context.Context, changes []bess.Change) error {
+	if ap, ok := c.ap.(recoverableApplier); ok {
+		return ap.ApplyRecoverable(ctx, changes...)
+	}
+	return c.ap.Apply(ctx, changes...)
+}
+
+func (c *Compiler) recoverApply(ctx context.Context, applyErr error) (bool, error) {
+	if ap, ok := c.ap.(recoverableApplier); ok {
+		return ap.RecoverApply(ctx, applyErr)
+	}
+	return false, nil
+}
+
+// pendingEstablishment owns the entire model but is not a PFCP session yet.
+// The compiler mutex protects the index; the session write lock protects
+// recovery and the switch from awaiting establishment to awaiting erasure.
+type pendingEstablishment struct {
+	session  *Session
+	request  []byte
+	err      error // the outstanding establishment or erase
+	sequence uint32
+	ended    bool
+	applied  bool // the establishment landed; teardown must erase it
+}
+
 // CounterReader is the half of a dataplane a URR's measurement needs: the
 // counting module's own reading of the rules named, by ActionId (report.go).
 // It is a capability of its own rather than another method of Applier because a
@@ -581,8 +615,9 @@ type Compiler struct {
 
 	mu               sync.Mutex
 	sessions         map[uint64]*Session
-	byCP             map[uint64]uint64 // local SEIDs by CP F-SEID: an establishment's retransmission, found without a walk (noscan)
-	reservedSessions uint32            // preparing or unanswered establishments; protected by mu
+	byCP             map[uint64]uint64                // local SEIDs by CP F-SEID: an establishment's retransmission, found without a walk (noscan)
+	reservedSessions uint32                           // preparing or unanswered establishments; protected by mu
+	establishing     map[uint64]*pendingEstablishment // unresolved establishments, by CP F-SEID
 	// measured tracks URR membership for activity polling and rare End Marker
 	// events, not an ordinary per-tick walk. buffering is the BUFF+NOCP set
 	// EvaluateDownlinks walks and prunes. Both are bitsets over the sessions'
@@ -1785,6 +1820,12 @@ func (c *Compiler) AssociationEnded(reason string) {
 	for _, s := range c.sessions {
 		sessions = append(sessions, s)
 	}
+	// scale: at most MaxSessions reservations; only unresolved establishments
+	// enter this index, never the live session set.
+	pending := make([]*pendingEstablishment, 0, len(c.establishing))
+	for _, p := range c.establishing {
+		pending = append(pending, p)
+	}
 	c.mu.Unlock()
 
 	// The sessions leave in transactions of up to sweepBatch changes rather
@@ -1837,12 +1878,95 @@ func (c *Compiler) AssociationEnded(reason string) {
 			c.endedWith(s, reason, nil)
 		}
 	}
+	// Give pending recovery one lookup-timeout budget for the whole teardown,
+	// not one network timeout per reservation when BESS is unreachable.
+	if len(pending) != 0 {
+		recoveryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		// scale: pending is bounded by MaxSessions; no global lock across I/O.
+		for _, p := range pending {
+			p.session.writeMu.Lock()
+			p.ended, p.request = true, nil
+			if recoveryCtx.Err() == nil {
+				c.reapEstablishment(recoveryCtx, p, reason)
+			}
+			p.session.writeMu.Unlock()
+		}
+		cancel()
+	}
 	if c.journal != nil {
 		// The sessions the journal describes went with the association: a later
 		// restart must not replay them for a CP function that considers them
 		// void.
 		if err := c.journal.Reset(); err != nil {
 			c.log.Warn("session: could not clear the checkpoint", "reason", reason, "error", err)
+		}
+	}
+}
+
+// reapEstablishment releases an ended association's reservation only after
+// proof of no apply or proof of erase. A failed or unanswered erase remains
+// reachable for a later teardown or a request reusing this CP F-SEID.
+// The caller holds the session's write lock.
+func (c *Compiler) reapEstablishment(ctx context.Context, pending *pendingEstablishment, reason string) {
+	s := pending.session
+	if pending.err != nil {
+		known, refusal := c.recoverApply(ctx, pending.err)
+		if !known {
+			return
+		}
+		pending.err = nil
+		if pending.applied && refusal == nil {
+			// This was the receipt of an erase, not an establishment.
+			c.finishEstablishmentErase(ctx, pending, reason)
+			return
+		}
+		if !pending.applied && refusal != nil {
+			c.discardEstablishment(pending)
+			c.endedWith(s, reason, nil)
+			return
+		}
+		pending.applied = true
+	}
+	changes, err := c.removal(s)
+	if err == nil && len(changes) != 0 {
+		err = c.applyRecoverable(ctx, changes)
+		if err != nil && !definiteRefusal(err) {
+			pending.err = err
+		}
+	}
+	if err != nil {
+		c.endedWith(s, reason, err)
+		return
+	}
+	c.finishEstablishmentErase(ctx, pending, reason)
+}
+
+func (c *Compiler) finishEstablishmentErase(ctx context.Context, pending *pendingEstablishment, reason string) {
+	s := pending.session
+	c.mu.Lock()
+	held := heldFlows(s)
+	c.mu.Unlock()
+	c.dropFlows(ctx, s.LocalSEID, held)
+	c.discardEstablishment(pending)
+	c.endedWith(s, reason, nil)
+}
+
+func (c *Compiler) discardEstablishment(pending *pendingEstablishment) {
+	s := pending.session
+	c.mu.Lock()
+	c.unreserveEstablishment(s.CPSEID)
+	c.releaseSession(s)
+	c.mu.Unlock()
+}
+
+// unreserveEstablishment releases the pending index entry and admission
+// slot after a refusal, confirmed erase, or promotion. The caller holds mu.
+func (c *Compiler) unreserveEstablishment(cpSEID uint64) {
+	c.reservedSessions--
+	if c.establishing != nil {
+		delete(c.establishing, cpSEID)
+		if len(c.establishing) == 0 {
+			c.establishing = nil
 		}
 	}
 }

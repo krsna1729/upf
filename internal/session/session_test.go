@@ -3437,7 +3437,7 @@ func TestAMergeRefusalReleasesWhatItAllocated(t *testing.T) {
 
 // An Apply whose outcome is unknown may have committed, so the ids stay
 // allocated: that keeps the pool from handing a live record's id to the next
-// session. The leak is deliberate, and this test is where it is written down.
+// session. With no receipt to settle it, the reservation stays.
 func TestAnUnknownOutcomeKeepsTheIDs(t *testing.T) {
 	cfg := testConfig()
 	cfg.MaxTEIDs = 2 // one usable id

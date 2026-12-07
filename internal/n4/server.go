@@ -423,11 +423,7 @@ func (s *Server) sessionWorker(q <-chan sessionWork) {
 		select {
 		case w := <-q:
 			s.answerSession(w.msg, w.from)
-			s.queuedMu.Lock()
-			if s.queued--; s.queued == 0 {
-				s.drained.Broadcast()
-			}
-			s.queuedMu.Unlock()
+			s.sessionAnswered()
 		case <-s.done:
 			return
 		}
@@ -721,6 +717,13 @@ func (s *Server) onAssociationRelease(req *message.AssociationReleaseRequest, fr
 func (s *Server) onSession(msg message.Message, from net.Addr) {
 	s.mu.Lock()
 	associated := s.peer != nil && sameAddr(s.peer.addr, from)
+	if associated && s.cfg.Sessions != nil {
+		// Admit under the association lock so liveness cannot end the
+		// association between accepting the message and counting it.
+		s.queuedMu.Lock()
+		s.queued++
+		s.queuedMu.Unlock()
+	}
 	s.mu.Unlock()
 
 	switch {
@@ -729,9 +732,6 @@ func (s *Server) onSession(msg message.Message, from net.Addr) {
 	case s.cfg.Sessions == nil:
 		s.rejectSession(msg, from, msg.SEID(), ie.CauseRequestRejected, "no session layer")
 	case s.work != nil:
-		s.queuedMu.Lock()
-		s.queued++
-		s.queuedMu.Unlock()
 		select {
 		case s.work[sessionKey(msg)%uint64(len(s.work))] <- sessionWork{msg: msg, from: from}:
 			return
@@ -743,14 +743,19 @@ func (s *Server) onSession(msg message.Message, from net.Addr) {
 			}
 			s.rejectSession(msg, from, headerSEID, ie.CauseNoResourcesAvailable, "session worker queue full")
 		}
-		s.queuedMu.Lock()
-		if s.queued--; s.queued == 0 {
-			s.drained.Broadcast()
-		}
-		s.queuedMu.Unlock()
+		s.sessionAnswered()
 	default:
 		s.answerSession(msg, from)
+		s.sessionAnswered()
 	}
+}
+
+func (s *Server) sessionAnswered() {
+	s.queuedMu.Lock()
+	if s.queued--; s.queued == 0 {
+		s.drained.Broadcast()
+	}
+	s.queuedMu.Unlock()
 }
 
 // answerSession hands a session message to the session layer and sends its

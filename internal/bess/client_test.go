@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -17,6 +18,8 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
 
+	sdk "github.com/krsna1729/bess/sdk/go/bess"
+	pb "github.com/krsna1729/bess/sdk/go/controlv2"
 	"github.com/krsna1729/upf/internal/scaletest"
 )
 
@@ -60,6 +63,59 @@ func TestApplyCancellationWhileWaitingForSlot(t *testing.T) {
 	}
 	if len(c.inFlight) != 1 {
 		t.Fatal("cancelled Apply released another transaction's slot")
+	}
+}
+
+type receiptConnection struct {
+	grpc.ClientConnInterface
+	found bool
+	epoch uint64
+	rec   *pb.TransactionRecord
+	asked string
+}
+
+func (c *receiptConnection) Invoke(_ context.Context, method string, in, out any, _ ...grpc.CallOption) error {
+	if method != pb.Control_GetTransaction_FullMethodName {
+		return errors.New("unexpected write during receipt lookup")
+	}
+	c.asked = in.(*pb.GetTransactionRequest).GetRequestId()
+	reply := out.(*pb.GetTransactionResponse)
+	reply.Known, reply.DaemonEpoch, reply.Record = c.found, c.epoch, c.rec
+	return nil
+}
+
+func TestRecoverApplyRequiresOriginalReceiptAndEpoch(t *testing.T) {
+	const id, epoch = "original", 1
+	for _, tc := range []struct {
+		name    string
+		found   bool
+		epoch   uint64
+		id      string
+		outcome pb.TransactionRecord_Outcome
+		known   bool
+		refused bool
+	}{
+		{"missing", false, epoch, "", pb.TransactionRecord_OUTCOME_UNSPECIFIED, false, false},
+		{"applied", true, epoch, id, pb.TransactionRecord_OUTCOME_APPLIED, true, false},
+		{"refused", true, epoch, id, pb.TransactionRecord_OUTCOME_REJECTED, true, true},
+		{"different receipt", true, epoch, "other", pb.TransactionRecord_OUTCOME_REJECTED, false, false},
+		{"different epoch", true, epoch + 1, id, pb.TransactionRecord_OUTCOME_REJECTED, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := &receiptConnection{found: tc.found, epoch: tc.epoch,
+				rec: &pb.TransactionRecord{RequestId: tc.id, Outcome: tc.outcome}}
+			client := &Client{sdk: sdk.NewClient(conn, sdk.DefaultRetryPolicy())}
+			applyErr := &TransportError{RequestID: id}
+			known, err := client.RecoverApply(context.Background(), applyErr)
+			if known || err != nil || conn.asked != "" {
+				t.Fatal("an ordinary Apply error does not prove that it never resent after a journal miss")
+			}
+			known, err = client.RecoverApply(context.Background(), &unansweredApply{TransportError: applyErr, epoch: epoch})
+			var refused *RejectedError
+			if conn.asked != id || known != tc.known || errors.As(err, &refused) != tc.refused {
+				t.Fatalf("lookup %q: known=%v error=%v", conn.asked, known, err)
+			}
+		})
 	}
 }
 

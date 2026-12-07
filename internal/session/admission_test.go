@@ -3,6 +3,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"sync"
@@ -162,6 +163,199 @@ func TestSessionCapacityReleasesKnownRefusalsButKeepsUnknownOutcomes(t *testing.
 					t.Fatalf("known refusal leaked capacity or ids: cause %d", got)
 				}
 			}
+		})
+	}
+}
+
+type establishmentReceipts struct {
+	recorder
+	nextError error
+	landed    bool
+	receipts  map[error]error // absent means unknown; a present nil means applied
+	sends     int
+	lookups   []error
+}
+
+func (a *establishmentReceipts) ApplyRecoverable(ctx context.Context, changes ...bess.Change) error {
+	a.sends++
+	err := a.nextError
+	a.nextError = nil
+	if err == nil || a.landed {
+		if refusal := a.recorder.Apply(ctx, changes...); refusal != nil {
+			return refusal
+		}
+	}
+	return err
+}
+
+func (a *establishmentReceipts) RecoverApply(_ context.Context, err error) (bool, error) {
+	a.lookups = append(a.lookups, err)
+	outcome, known := a.receipts[err]
+	return known, outcome
+}
+
+func requireEstablishmentAnswer(t *testing.T, resp message.Message, cpSEID uint64, seq uint32, want uint8) *message.SessionEstablishmentResponse {
+	t.Helper()
+	r := resp.(*message.SessionEstablishmentResponse)
+	if got := cause(t, r); got != want || r.SEID() != cpSEID || r.Sequence() != seq {
+		t.Fatalf("answer cause/SEID/sequence = %d/%#x/%d, want %d/%#x/%d", got, r.SEID(), r.Sequence(), want, cpSEID, seq)
+	}
+	if want != ie.CauseRequestAccepted && (r.UPFSEID != nil || len(r.CreatedPDR) != 0) {
+		t.Fatal("refusal exposed the pending session's UP F-SEID or F-TEID")
+	}
+	return r
+}
+
+func TestAnUnansweredEstablishmentRecoversItsOriginalSession(t *testing.T) {
+	for _, name := range []string{"graph", "appliance", "session-major"} {
+		t.Run(name, func(t *testing.T) {
+			const cpSEID = 0xa301
+			cfg := testConfig()
+			switch name {
+			case "appliance":
+				cfg.Appliance = "upf"
+			case "session-major":
+				cfg = sessionMajorConfig(SessionLayout{MaxSessions: 1, Actions: 4, QERs: 4})
+			}
+			room := true
+			cfg.MaxSessions, cfg.Admit = 1, func() bool { return room }
+			lost := errors.New("establishment answer lost")
+			ap := &establishmentReceipts{nextError: lost, landed: true, receipts: map[error]error{}}
+			c := New(cfg, ap, quietLogger())
+			path := filepath.Join(t.TempDir(), "checkpoint")
+			j, _ := checkpointJournal(t, path)
+			c.Checkpoint(j)
+
+			original := establishment(cpSEID, "10.45.0.2")
+			original.SetSequenceNumber(17)
+			requireEstablishmentAnswer(t, c.Establish(original), cpSEID, 17, ie.CauseRequestRejected)
+			if s := c.Stats(); s.Sessions != 0 || s.ReservedSessions != 1 || s.Established != 0 {
+				t.Fatalf("unanswered establishment should only own a reservation: %+v", s)
+			}
+			c.mu.Lock()
+			pending := c.establishing[cpSEID].session
+			seid, teid := pending.LocalSEID, pending.PDRs().at(1).teid
+			c.mu.Unlock()
+			if teid == 0 {
+				t.Fatal("original write did not allocate a local F-TEID")
+			}
+			room = false
+			retry := establishment(cpSEID, "10.45.0.2")
+			for _, seq := range []uint32{17, 18} {
+				retry.SetSequenceNumber(seq)
+				requireEstablishmentAnswer(t, c.Establish(retry), cpSEID, seq, ie.CauseRequestRejected)
+			}
+			if ap.sends != 1 || len(ap.lookups) != 2 || ap.lookups[0] != lost || ap.lookups[1] != lost {
+				t.Fatalf("misses did not query only the original Apply: %d sends, %v lookups", ap.sends, ap.lookups)
+			}
+			fold, err := foldJournal(path, -1)
+			if err != nil || fold.records != 0 {
+				t.Fatalf("an unresolved session was checkpointed: %v, %v", fold, err)
+			}
+
+			ap.receipts[lost] = nil
+			changed := establishment(cpSEID, "10.45.0.3")
+			requireEstablishmentAnswer(t, c.Establish(changed), cpSEID, changed.Sequence(), ie.CauseRequestRejected)
+			retry.SetSequenceNumber(19)
+			resp := requireEstablishmentAnswer(t, c.Establish(retry), cpSEID, 19, ie.CauseRequestAccepted)
+			if gotSEID, gotTEID := upFSEID(t, resp), createdTEID(t, resp.CreatedPDR, 1); gotSEID != seid || gotTEID != teid {
+				t.Fatalf("recovery returned SEID/TEID %d/%d, want original %d/%d", gotSEID, gotTEID, seid, teid)
+			}
+			requireEstablishmentAnswer(t, c.Establish(retry), cpSEID, 19, ie.CauseRequestAccepted)
+			if s := c.Stats(); s.Sessions != 1 || s.ReservedSessions != 0 || s.Established != 1 || ap.sends != 1 || len(ap.lookups) != 3 {
+				t.Fatalf("confirmation did not publish exactly the original write: stats %+v, sends %d, lookups %v", s, ap.sends, ap.lookups)
+			}
+			fold, err = foldJournal(path, -1)
+			if err != nil || fold.records != 1 || fold.sessions[seid] == nil {
+				t.Fatalf("checkpoint did not record the confirmed establishment once: %v, %v", fold, err)
+			}
+			checked, err := message.ParseSessionEstablishmentRequest(fold.sessions[seid].msg)
+			if err != nil || checked.Sequence() != 17 {
+				t.Fatalf("checkpoint did not keep the original establishment: %v, %v", checked, err)
+			}
+		})
+	}
+}
+
+func TestAConfirmedEstablishmentRefusalReleasesItsReservation(t *testing.T) {
+	const cpSEID = 0xa401
+	cfg := testConfig()
+	cfg.MaxSessions = 1
+	lost := errors.New("refusal answer lost")
+	ap := &establishmentReceipts{nextError: lost, receipts: map[error]error{lost: &bess.RejectedError{}}}
+	c := New(cfg, ap, quietLogger())
+	j, _ := checkpointJournal(t, filepath.Join(t.TempDir(), "checkpoint"))
+	c.Checkpoint(j)
+	req := establishmentWithFTEID(cpSEID, "10.45.0.2", 1234)
+	requireEstablishmentAnswer(t, c.Establish(req), cpSEID, req.Sequence(), ie.CauseRequestRejected)
+	req.SetSequenceNumber(12)
+	requireEstablishmentAnswer(t, c.Establish(req), cpSEID, 12, ie.CauseRuleCreationModificationFailure)
+	if s := c.Stats(); s.Sessions != 0 || s.ReservedSessions != 0 || j.records != 0 || ap.sends != 1 {
+		t.Fatalf("original refusal retained or published the session: %+v, checkpoint records %d, sends %d", s, j.records, ap.sends)
+	}
+	next := establishmentWithFTEID(cpSEID+1, "10.45.0.2", 1234)
+	requireEstablishmentAnswer(t, c.Establish(next), cpSEID+1, next.Sequence(), ie.CauseRequestAccepted)
+}
+
+func TestAssociationEndReconcilesUnansweredEstablishments(t *testing.T) {
+	const cpSEID = 0xa501
+	for _, name := range []string{"refused", "applied", "unanswered-erase"} {
+		t.Run(name, func(t *testing.T) {
+			cfg := sessionMajorConfig(SessionLayout{MaxSessions: 1, Actions: 4, QERs: 4})
+			lost, eraseLost := errors.New("establishment answer lost"), errors.New("erase answer lost")
+			ap := &establishmentReceipts{
+				nextError: lost,
+				landed:    name != "refused",
+				receipts:  map[error]error{},
+			}
+			c := New(cfg, ap, quietLogger())
+			now := time.Unix(1700000000, 0)
+			c.sessionIDs.now = func() time.Time { return now }
+			j, _ := checkpointJournal(t, filepath.Join(t.TempDir(), "checkpoint"))
+			c.Checkpoint(j)
+			req := establishmentWithFTEID(cpSEID, "10.45.0.2", 1234)
+			requireEstablishmentAnswer(t, c.Establish(req), cpSEID, req.Sequence(), ie.CauseRequestRejected)
+			switch name {
+			case "refused":
+				ap.receipts[lost] = &bess.RejectedError{}
+			case "applied":
+				ap.receipts[lost] = nil
+			case "unanswered-erase":
+				c.AssociationEnded("original association released")
+				if s := c.Stats(); s.Sessions != 0 || s.ReservedSessions != 1 || ap.sends != 1 {
+					t.Fatalf("teardown treated a miss as proof: %+v, sends %d", s, ap.sends)
+				}
+				ap.receipts[lost], ap.nextError = nil, eraseLost
+			}
+			c.AssociationEnded("association released")
+			if name == "unanswered-erase" {
+				if s := c.Stats(); s.Sessions != 0 || s.ReservedSessions != 1 || ap.sends != 2 {
+					t.Fatalf("teardown forgot an unanswered erase: %+v, sends %d", s, ap.sends)
+				}
+				requireEstablishmentAnswer(t, c.Establish(req), cpSEID, req.Sequence(), ie.CauseRequestRejected)
+				ap.receipts[eraseLost] = nil
+				requireEstablishmentAnswer(t, c.Establish(req), cpSEID, req.Sequence(), ie.CauseRequestRejected)
+			}
+			if s := c.Stats(); s.Sessions != 0 || s.ReservedSessions != 0 || s.Established != 0 || j.records != 0 {
+				t.Fatalf("teardown published or leaked the old session: %+v, checkpoint records %d", s, j.records)
+			}
+			if name == "refused" {
+				if ap.sends != 1 {
+					t.Fatalf("erased a refused establishment: %d sends", ap.sends)
+				}
+			} else {
+				if ap.sends != 2 || len(ap.txns) != 2 {
+					t.Fatalf("wanted exactly one original write and one erase: %d sends, %d commits", ap.sends, len(ap.txns))
+				}
+				write, erase := sessionEntry(t, ap.txns[0]), sessionEntry(t, ap.txns[1])
+				if erase.Value != nil || payload[SessionKey](erase.Key) != payload[SessionKey](write.Key) {
+					t.Fatal("teardown did not erase the original session-major entry")
+				}
+			}
+			// The same CP SEID and pinned F-TEID can be reused by the new
+			// association only after the old transaction is resolved.
+			now = now.Add(time.Minute) // respect the deleted slot's reuse grace
+			requireEstablishmentAnswer(t, c.Establish(req), cpSEID, req.Sequence(), ie.CauseRequestAccepted)
 		})
 	}
 }
