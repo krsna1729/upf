@@ -1105,6 +1105,8 @@ holds 2N+16 entries, and UrrCount holds 64K because the sessions carry no URR.
   on the next teardown or a request reusing that CP F-SEID
   (`TestAssociationEndReconcilesUnansweredEstablishments`). Teardown shares
   one five-second lookup budget across the unresolved set.
+  N4 drains both queued and inline session work before teardown
+  (`TestInlineSessionWorkDrainsBeforeAssociationTeardown`).
   Recovery does not resend after an unanswered BESS apply: a journal miss
   can mean the send has not arrived or the receipt has aged out, and a new
   refusal cannot settle the old attempt. If the receipt is permanently
@@ -1112,7 +1114,9 @@ holds 2N+16 entries, and UrrCount holds 64K because the sessions carry no URR.
   controller restart and the startup sweep. There is no periodic resolver
   or persistence for unacknowledged establishments. This also applies to
   changes sent by appliers that cannot look up receipts.
-  Checkpoint replay is subject to the hard session bound.
+  Checkpoint replay is subject to the hard session bound. If failed replay
+  leaves an unresolved establishment after cleanup, the controller refuses
+  startup instead of opening PFCP with a partial restore.
   This live recovery does not change how the checkpoint reconstructs
   new CHOOSE allocations after a controller restart.
   `upf_session_capacity` and `upf_sessions_reserved` expose the bound and the

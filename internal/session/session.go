@@ -47,7 +47,6 @@ type Applier interface {
 	Apply(ctx context.Context, changes ...bess.Change) error
 }
 
-
 // recoverableApplier can distinguish the original receipt from a fresh write.
 // Test or alternate appliers without receipts still retain unresolved claims.
 type recoverableApplier interface {
