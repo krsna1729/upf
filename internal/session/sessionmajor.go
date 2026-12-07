@@ -42,6 +42,9 @@ var sessionTables = []Table{FTEIDs, PDRUplink, PDRDownlink, MetersUplink, Counte
 
 func (t sessionTarget) SweepResources() []string {
 	names := []string{t.module + "/sessions"}
+	if t.cfg.Atsss != "" {
+		names = append(names, t.Resource(Policies))
+	}
 	if b := t.cfg.Buffering; b != nil && b.Store != "" && b.Counter != "" {
 		names = append(names, t.Resource(BufferCounters), t.Resource(Flows))
 	}

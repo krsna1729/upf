@@ -198,10 +198,22 @@ func TestLiveStartupSweepErasesStaleSessions(t *testing.T) {
 		t.Fatalf("reading the daemon's schema: %v", err)
 	}
 	c := client
+	cfg := liveConfig()
+	cfg.Atsss = "atsss"
+	health1 := bess.JSON(`{"health_id":1}`)
+	health2 := bess.JSON(`{"health_id":2}`)
+	if err := c.Apply(ctx,
+		bess.Change{Resource: "atsss/health", Key: health1, Value: bess.JSON(`{"available":true}`)},
+		bess.Change{Resource: "atsss/health", Key: health2, Value: bess.JSON(`{"available":true}`)},
+		bess.Change{Resource: "atsss/policies", Key: bess.JSON(`{"policy_id":1}`),
+			Value: bess.JSON(`{"access":[{"next_hop_id":1,"health_id":1},{"next_hop_id":2,"health_id":2}]}`)},
+	); err != nil {
+		t.Fatalf("seeding a stale ATSSS policy: %v", err)
+	}
 
 	// What an earlier controller left behind: a session programmed into the
 	// daemon before the process died.
-	stale := New(liveConfig(), c, quietLogger())
+	stale := New(cfg, c, quietLogger())
 	resp := stale.Establish(establishment(0x6201, "10.45.0.2")).(*message.SessionEstablishmentResponse)
 	if got := cause(t, resp); got != ie.CauseRequestAccepted {
 		t.Fatalf("the stale establishment answered cause %d", got)
@@ -222,7 +234,7 @@ func TestLiveStartupSweepErasesStaleSessions(t *testing.T) {
 	}
 
 	// The restart: a fresh process sweeps before its PFCP socket opens.
-	fresh := New(liveConfig(), c, quietLogger())
+	fresh := New(cfg, c, quietLogger())
 	if err := fresh.Sweep(ctx); err != nil {
 		t.Fatalf("the startup sweep: %v", err)
 	}
@@ -234,6 +246,19 @@ func TestLiveStartupSweepErasesStaleSessions(t *testing.T) {
 		if n := len(after[name]); n != 0 {
 			t.Errorf("%s holds %d entries after the sweep, want none", name, n)
 		}
+	}
+	state, err := c.Contents(ctx, "atsss/policies", "atsss/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state["atsss/policies"]) != 0 || len(state["atsss/health"]) != 2 {
+		t.Fatalf("after sweep: policies %v, deployment health %v", state["atsss/policies"], state["atsss/health"])
+	}
+	if err := c.Apply(ctx,
+		bess.Change{Resource: "atsss/health", Key: health1},
+		bess.Change{Resource: "atsss/health", Key: health2},
+	); err != nil {
+		t.Fatalf("removing fixture health entries: %v", err)
 	}
 
 	// The sweep takes out sessions, not the deployment: the graph's own next

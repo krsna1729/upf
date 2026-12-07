@@ -134,6 +134,36 @@ func TestApplianceSweepClearsEverySubscriberPool(t *testing.T) {
 	}
 }
 
+func TestSweepKeepsDeclaredARPPoolsBesidePoollessInterfaces(t *testing.T) {
+	cfg := applianceARPConfig(t)
+	interfaces := cfg.Instances.Interfaces()
+	interfaces[1].Pool = nil
+	for _, first := range []string{"pooled", "pool-less"} {
+		t.Run(first, func(t *testing.T) {
+			var err error
+			cfg.Instances, err = routing.New(interfaces, 4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fake := &sweepFake{contents: map[string][]bess.Entry{
+				"upf/entries": {
+					{Key: map[string]any{"ip": "10.45.0.2"}},
+					{Key: map[string]any{"ip": "10.46.0.2"}},
+					{Key: map[string]any{"ip": "192.0.2.2"}},
+				},
+			}}
+			if err := New(cfg, fake, quietLogger()).Sweep(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if len(fake.changes) != 1 || len(fake.changes[0]) != 1 ||
+				sweptARPKey(t, fake.changes[0][0].Key).IP != "10.45.0.2" {
+				t.Fatalf("sweep changes %v: want only the pooled subscriber", fake.changes)
+			}
+		})
+		slices.Reverse(interfaces)
+	}
+}
+
 // The appliance's ARP table has an address-only key. One session cannot
 // silently overwrite a different interface's MAC for that address.
 func TestApplianceRefusesConflictingARPIdentities(t *testing.T) {

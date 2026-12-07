@@ -132,9 +132,9 @@ Routing and health remain deployment-owned and are never swept. The inner
 Router owns `upf/next_hops`, `upf/neighbors`, `upf/routes`,
 `upf/next_hop_state` and `upf/groups`; the separate transport Router owns the
 corresponding flat `upf/transport_*` resources, with its own gateway-id space.
-The historical graph reset order/list is retained (including its omission of
-ATSSS policies); only target resource names and safe shared-table deduplication
-differ in appliance mode.
+The sweep resets session-owned ATSSS steering policies, but not access health.
+It resets policies before the appliance tunnel table because policies can
+reference tunnels.
 
 ## `UpfAppliance` — the user plane in one module
 
