@@ -86,6 +86,7 @@ CommandResponse GtpuResponder::Init(const upf::pb::GtpuResponderArg &arg) {
       return CommandFailure(-reply_gate_attr_, "add_metadata_attr() failed");
     }
   }
+  if (errors_ || end_markers_) report_wakeup_.Init(init_context().events(), name(), false);
   return CommandSuccess();
 }
 
@@ -95,6 +96,7 @@ CommandResponse GtpuResponder::CommandDrainErrors(
   if (!errors_) {
     return CommandSuccess(response);
   }
+  report_wakeup_.RearmControl();
   for (const auto &event : errors_->Drain()) {
     response.add_teids(event.teid);
   }
@@ -108,6 +110,7 @@ CommandResponse GtpuResponder::CommandDrainEndMarkers(
   if (!end_markers_) {
     return CommandSuccess(response);
   }
+  report_wakeup_.RearmControl();
   for (const auto &event : end_markers_->Drain()) {
     auto *entry = response.add_end_markers();
     entry->set_endpoint_id(event.endpoint_id);
@@ -139,6 +142,7 @@ void GtpuResponder::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
       .echo_worker = ctx->wid.value(),
   };
 
+  bool report_ready = false;
   for (size_t i = 0; i < cnt; i++) {
     bess::PacketRef pkt = batch->packet(i);
     ogates[i] = DROP_GATE;
@@ -153,11 +157,15 @@ void GtpuResponder::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
                  ? get_attr_with_offset<be32_t>(endpoint_offset, pkt).value()
                  : 0;
     });
+    using Verdict = upf::datapath::GtpuControlVerdict;
+    report_ready |= (errors_ && verdict == Verdict::kPeerErrorIndication) ||
+                    (end_markers_ && verdict == Verdict::kEndMarker);
     if (upf::datapath::IsGtpuReply(verdict)) {
       ogates[i] = static_cast<gate_idx_t>(reply_gate);
     }
   }
 
+  if (report_ready) report_wakeup_.PostControl(ctx->wid);
   EmitBatch(ctx, batch, ogates);
 }
 

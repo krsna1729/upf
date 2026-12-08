@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	pb "github.com/krsna1729/bess/sdk/go/controlv2"
 	"github.com/wmnsk/go-pfcp/ie"
 	"github.com/wmnsk/go-pfcp/message"
 
@@ -213,6 +214,74 @@ func periodicEstablishment(seq uint32, cpSEID uint64, period time.Duration) *mes
 	return est
 }
 
+type reportedErrorDataplane struct {
+	fakeDataplane
+	teids []uint32
+}
+
+func (d *reportedErrorDataplane) DrainErrors(_ context.Context, _ string) ([]uint32, uint64, error) {
+	teids := d.teids
+	d.teids = nil
+	return teids, 0, nil
+}
+
+type receivedReports chan []*ie.IE
+
+func (s receivedReports) Report(ctx context.Context, _ uint64, ies ...*ie.IE) (n4.ReportAnswer, error) {
+	select {
+	case s <- ies:
+		return n4.ReportAnswer{Cause: ie.CauseRequestAccepted}, nil
+	case <-ctx.Done():
+		return n4.ReportAnswer{}, ctx.Err()
+	}
+}
+
+func TestReportWakeupAndLossRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		event *pb.Event
+	}{
+		{"wakeup", &pb.Event{Type: gtpuReadyEvent, Source: "echo0"}},
+		{"gap", &pb.Event{Type: "bess.gap", Source: "bessd", GapFrom: 1, GapTo: 3}},
+		{"worker loss notification", &pb.Event{Type: "bess.events_lost"}},
+		{"silent worker loss", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			log := slog.New(slog.NewTextHandler(io.Discard, nil))
+			cfg := reportConfig()
+			cfg.GTPUErrors = "echo0"
+			dp := &reportedErrorDataplane{teids: []uint32{0x55667788}}
+			compiler := session.New(cfg, dp, log)
+			resp := compiler.Establish(reportLoopEstablishment(1, 0x9001)).(*message.SessionEstablishmentResponse)
+			if cause, err := resp.Cause.Cause(); err != nil || cause != ie.CauseRequestAccepted {
+				t.Fatalf("establish: cause %d, error %v", cause, err)
+			}
+			sender := make(receivedReports, 1)
+			events := make(chan *pb.Event, 1)
+			// Explicit signals must report before any timer fires. Silent
+			// loss must be recovered even with an open, idle stream.
+			interval := time.Hour
+			if tc.event != nil {
+				events <- tc.event
+			} else {
+				interval = 100 * time.Millisecond
+			}
+			go reportLoop(ctx, compiler, sender, interval, &reportStats{}, log,
+				reportWatch{sources: reportEventSources{errors: "echo0"}, events: events})
+			select {
+			case ies := <-sender:
+				if len(ies) != 2 || !ies[0].HasERIR() || ies[1].Type != ie.ErrorIndicationReport {
+					t.Fatalf("expected the drained indication as ERIR, got %v", ies)
+				}
+			case <-ctx.Done():
+				t.Fatal("the loop did not recover the pending indication")
+			}
+		})
+	}
+}
+
 // sentReport is one report the loop asked to send, as the SMF would read it.
 type sentReport struct {
 	urrID uint32
@@ -345,7 +414,7 @@ func TestAnUnansweredReportIsSentAgainBeforeTheNextOne(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go reportLoop(ctx, compiler, sender, 20*time.Millisecond, &reportStats{},
-		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})), reportWatch{})
 
 	waitFor(t, 5*time.Second, func() bool { return len(sender.snapshot()) >= 2 },
 		"the loop sent its first two reports", logs.log)
@@ -376,7 +445,7 @@ func TestARefusedReportIsNotRetried(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go reportLoop(ctx, compiler, sender, 20*time.Millisecond, &reportStats{},
-		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})), reportWatch{})
 
 	waitFor(t, 5*time.Second, func() bool { return logs.contains("usage report refused") },
 		"the loop logged the refusal", logs.log)
@@ -413,7 +482,7 @@ func TestAReportForASessionTheSMFDeletedIsNotSent(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go reportLoop(ctx, compiler, sender, 20*time.Millisecond, stats,
-		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})), reportWatch{})
 
 	waitFor(t, 5*time.Second, func() bool { return len(sender.snapshot()) >= 1 },
 		"the loop sent its first report", logs.log)
@@ -450,7 +519,7 @@ func TestAHeldReportIsRetriedWithBackoff(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go reportLoop(ctx, compiler, sender, 5*time.Millisecond, &reportStats{},
-		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})), reportWatch{})
 
 	// The first report is due a period in (1s), so this window holds ~1s of
 	// retries: without a backoff that is ~200 sends at a 5ms tick to a peer that
@@ -490,7 +559,7 @@ func TestATickStopsDrainingAfterATransportFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go reportLoop(ctx, compiler, sender, 20*time.Millisecond, &reportStats{},
-		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})), reportWatch{})
 
 	// The reports are due a period in (1s), so this holds about a second of a
 	// silent peer with two sessions stuck behind it.
@@ -609,7 +678,7 @@ func TestATickSendsEveryDueReportPipelined(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go reportLoop(ctx, compiler, sender, 20*time.Millisecond, stats,
-		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn})), reportWatch{})
 
 	// Every session's first window ends on the same tick: each is answered,
 	// or dropped by a queue with no room for it.
@@ -741,7 +810,7 @@ func TestReportLoopSendsAReportTheSMFAcknowledges(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go reportLoop(ctx, compiler, srv, 20*time.Millisecond, &reportStats{}, log)
+	go reportLoop(ctx, compiler, srv, 20*time.Millisecond, &reportStats{}, log, reportWatch{})
 
 	// The first tick is the window's baseline and reports nothing: a datagram
 	// arriving now would be a report for traffic that has not happened.

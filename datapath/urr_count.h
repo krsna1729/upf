@@ -16,6 +16,7 @@
 #include "framework/memory_scope.h"
 #include "framework/resource_bindings.h"
 #include "module.h"
+#include "report_wakeup.h"
 #include "stats/keyed_counters.h"
 #include "stats/worker_local.h"
 #include "utils/dpdk_memory.h"
@@ -102,6 +103,7 @@ class UrrCount final : public Module {
   CheckConstraintResult CheckModuleConstraints() const override;
 
  private:
+  upf::datapath::ReportWakeup buffer_wakeup_;
   enum Cell : size_t { kPackets, kBytes };
 
   static constexpr size_t kCellsPerRule = 2;

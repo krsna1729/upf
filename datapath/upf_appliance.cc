@@ -170,6 +170,8 @@ CommandResponse UpfAppliance::Init(const upb::UpfApplianceArg &arg) {
   if (response.error().code()) return response;
   response = InitBuffer(arg);
   if (response.error().code()) return response;
+  buffer_wakeup_.Init(init_context().events(), name(), true);
+  gtpu_wakeup_.Init(init_context().events(), name(), false);
   meter_metric_ = init_context().metrics().Register([this](bess::stats::MetricWriter &writer) {
     constexpr const char *directions[] = {"ul", "dl"};
     constexpr const char *colors[] = {"green", "yellow", "red"};
@@ -202,6 +204,7 @@ const Interface *UpfAppliance::FindInterface(uint16_t ingress, uint16_t vlan,
 CommandResponse UpfAppliance::CommandDrainErrors(const upb::GtpuResponderCommandDrainErrorsArg &) {
   upb::GtpuResponderCommandDrainErrorsResponse out;
   if (errors_) {
+    gtpu_wakeup_.RearmControl();
     for (const auto &event : errors_->Drain()) out.add_teids(event.teid);
     out.set_dropped(errors_->Dropped());
   }
@@ -210,6 +213,7 @@ CommandResponse UpfAppliance::CommandDrainErrors(const upb::GtpuResponderCommand
 CommandResponse UpfAppliance::CommandDrainEndMarkers(const upb::GtpuResponderCommandDrainEndMarkersArg &) {
   upb::GtpuResponderCommandDrainEndMarkersResponse out;
   if (end_markers_) {
+    gtpu_wakeup_.RearmControl();
     for (const auto &event : end_markers_->Drain()) {
       auto *e = out.add_end_markers(); e->set_endpoint_id(event.endpoint_id); e->set_teid(event.teid);
     }

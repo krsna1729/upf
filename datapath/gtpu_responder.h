@@ -10,6 +10,7 @@
 #include "framework/memory_scope.h"
 #include "gtpu_control.h"
 #include "module.h"
+#include "report_wakeup.h"
 #include "upf_datapath.pb.h"
 
 // Handles GTP-U control and unadmitted G-PDU traffic sent to GtpuDecap gate 2
@@ -55,6 +56,7 @@ class GtpuResponder final : public Module {
       const upf::pb::GtpuResponderCommandDrainEchoResponsesArg &arg);
 
  private:
+  upf::datapath::ReportWakeup report_wakeup_;
   uint16_t port_ = 0;  // the UDP port the messages must arrive on
   uint32_t stamp_ = 0; // seconds from 1900 to this entity's start (8.7)
   int reply_gate_attr_ = -1;  // optional ingress BE32 output gate

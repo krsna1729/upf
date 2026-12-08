@@ -20,12 +20,14 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
+	pb "github.com/krsna1729/bess/sdk/go/controlv2"
 	"github.com/wmnsk/go-pfcp/ie"
 	"google.golang.org/grpc"
 
@@ -114,9 +116,8 @@ func run() error {
 			"less a headroom, or GOMEMLIMIT); modifications and deletions are never refused "+
 			"for it. 0: admit every session")
 	urrInterval := flag.Duration("urr-interval", time.Second,
-		"how often to read every session's usage counters, the graph's Error Indication and End Marker "+
-			"logs and the buffering counters, and report what each owes over N4 (0: never, so URRs, Error "+
-			"Indications and End Markers report nothing, a REEMR URR is refused, and a graph that buffers "+
+		"usage reporting interval and minimum reconciliation interval for missed BESS report wakeups "+
+			"(0: never, so URRs, Error Indications and End Markers report nothing, a REEMR URR is refused, and a graph that buffers "+
 			"refuses to start)")
 	checkpointPath := flag.String("checkpoint", "",
 		"the session checkpoint file (docs/design.md's restart wall): every applied "+
@@ -232,6 +233,8 @@ func run() error {
 	var admission *heapAdmissionRecovery
 	var paths *pathMonitor
 	var pathClient *bess.Client
+	var reportClient *bess.Client
+	var reportSources reportEventSources
 	if *bessAddr != "" {
 		var dial []grpc.DialOption
 		if *bessTLSCA != "" {
@@ -280,11 +283,15 @@ func run() error {
 				graph.Buffering.Store)
 		}
 		if *urrInterval <= 0 && (graph.GTPUErrors != "" || graph.GTPUEndMarkers != "") {
-			// Nothing drains the logs without the tick: the reports are off,
-			// and a URR that asks for End Marker reports is refused.
+			// Reporting is explicitly disabled; REEMR URRs are refused.
 			log.Warn("-urr-interval 0: Error Indication and End Marker reports are off",
 				"errors", graph.GTPUErrors, "end_markers", graph.GTPUEndMarkers)
 			graph.GTPUErrors, graph.GTPUEndMarkers = "", ""
+		}
+		reportClient = client
+		reportSources.errors, reportSources.markers = graph.GTPUErrors, graph.GTPUEndMarkers
+		if graph.Buffering != nil {
+			reportSources.buffer = graph.Buffering.Counter
 		}
 		if *pathResponder == "on" {
 			if pathModule, err = pathMonitorModule(binding, graph.EndMarker); err != nil {
@@ -478,11 +485,17 @@ func run() error {
 		}()
 	}
 
-	// The report loop polls for traffic and deadline work every interval.
-	// Without it, autonomous usage reports and quota enforcement do not run.
+	// Keep the usage clock independent of report wakeups. A positive
+	// -urr-interval also enables loss reconciliation for deployed sources.
 	reports := &reportStats{}
 	if *urrInterval > 0 && compiler != nil {
-		go reportLoop(ctx, compiler, srv, *urrInterval, reports, log)
+		var watch reportWatch
+		if reportSources != (reportEventSources{}) {
+			watch.sources = reportSources
+			watch.events, watch.errors = reportClient.SDK().WatchEvents(ctx, 0, reportClient.Epoch(),
+				bufferArrivalEvent, gtpuReadyEvent, "bess.events_lost")
+		}
+		go reportLoop(ctx, compiler, srv, *urrInterval, reports, log, watch)
 	}
 
 	// The management endpoint: this node's own numbers, so an operator reads
@@ -659,13 +672,67 @@ func (q *reportQueue) sent(seid uint64, now time.Time, backoff time.Duration) {
 	queue[0].next = now.Add(backoff)
 }
 
-// reportLoop evaluates selected usage work on each tick and sends reports.
-// An unanswered report waits out its backoff and stays ahead of newer
-// reports for the same session (see reportQueue).
+func (w reportWatch) logEnd(ctx context.Context, log *slog.Logger) {
+	select {
+	case err := <-w.errors:
+		if err != nil {
+			log.Warn("BESS report wakeups ended; using reconciliation", "error", err)
+		}
+	case <-ctx.Done():
+	}
+}
+
+const (
+	bufferArrivalEvent = "upf.buffer_arrival"
+	gtpuReadyEvent     = "upf.gtpu_report_ready"
+)
+
+type reportEventSources struct{ buffer, errors, markers string }
+
+type reportWatch struct {
+	sources reportEventSources
+	events  <-chan *pb.Event
+	errors  <-chan error
+}
+
+type reportHints struct {
+	actions               []uint32
+	errors, markers, lost bool
+}
+
+func (h *reportHints) add(s reportEventSources, e *pb.Event) {
+	source := e.GetSource()
+	switch e.GetType() {
+	case "bess.gap", "bess.events_lost":
+		h.lost = true
+	case bufferArrivalEvent:
+		if source != "" && source == s.buffer {
+			id, err := strconv.ParseUint(e.GetFields()["action_id"], 10, 32)
+			if err == nil && id != 0 {
+				h.actions = append(h.actions, uint32(id))
+			}
+		}
+	case gtpuReadyEvent:
+		h.errors = h.errors || source != "" && source == s.errors
+		h.markers = h.markers || source != "" && source == s.markers
+	}
+}
+
+// reportLoop serializes periodic usage, event-driven reports, and retries.
+// Reconciliation remains necessary because a full worker ring reports its
+// loss only when that worker posts successfully again (BESS D-211).
 func reportLoop(ctx context.Context, sessions *session.Compiler, sender reportSender, every time.Duration,
-	reports *reportStats, log *slog.Logger) {
+	reports *reportStats, log *slog.Logger, watch reportWatch) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
+	var reconcileTimer <-chan time.Time
+	if watch.events != nil {
+		// Live start and silent producer loss can both leave unread state.
+		reconcile := time.NewTicker(max(time.Second, every))
+		defer reconcile.Stop()
+		reconcileTimer = reconcile.C
+	}
+	var hints reportHints
 	queue := newReportQueue()
 	acknowledge := func(r session.Report, detail string, attrs ...any) {
 		log.Info("usage report "+detail, append([]any{
@@ -674,12 +741,58 @@ func reportLoop(ctx context.Context, sessions *session.Compiler, sender reportSe
 			"down_packets", r.Down.Packets, "down_octets", r.Down.Octets}, attrs...)...)
 	}
 	for {
+		usage, reconcile := false, false
+		hints = reportHints{actions: hints.actions[:0]}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			usage = true
+			reconcile = reconcileTimer == nil
+		case <-reconcileTimer:
+			reconcile = true
+		case e, ok := <-watch.events:
+			if !ok {
+				watch.events = nil
+				watch.logEnd(ctx, log)
+				reconcile = true
+				break
+			}
+			hints.add(watch.sources, e)
+		batch:
+			for range 255 {
+				select {
+				case next, ok := <-watch.events:
+					if !ok {
+						watch.events = nil
+						watch.logEnd(ctx, log)
+						reconcile = true
+						break batch
+					}
+					hints.add(watch.sources, next)
+				default:
+					break batch
+				}
+			}
+			if hints.lost {
+				log.Warn("BESS report wakeups lost; reconciling")
+				reconcile = true
+			}
+			if !reconcile && len(hints.actions) == 0 && !hints.errors && !hints.markers {
+				continue
+			}
 		}
-		for _, report := range sessions.EvaluateAll(ctx, time.Now()) {
+		var decided []session.Report
+		now := time.Now()
+		switch {
+		case usage && reconcile:
+			decided = sessions.EvaluateAll(ctx, now)
+		case usage:
+			decided = sessions.EvaluateUsage(ctx, now)
+		case reconcile || hints.errors || hints.markers:
+			decided = sessions.EvaluateReportWakeups(ctx, now, reconcile || hints.errors, reconcile || hints.markers)
+		}
+		for _, report := range decided {
 			if refused := queue.add(report); refused != nil {
 				// The usage stays owed: the decision goes back to the session
 				// layer, or rides on the session's newest held report.
@@ -692,15 +805,13 @@ func reportLoop(ctx context.Context, sessions *session.Compiler, sender reportSe
 					"octets", refused.Up.Octets, "held", reportQueueDepth)
 			}
 		}
-		// The downlink half of the same tick: the PDRs whose first buffered
-		// packet has arrived since the previous tick. A Downlink Data Report is
-		// a different message from a usage report (7.5.8.2), so it is sent here
-		// rather than queued with them; the flow is marked reported only once
-		// the SMF has taken the message, so a send that fails is offered again
-		// on the next tick -- and the next tick is also the report's whole
-		// latency (docs/design.md: the trigger is a poll of the branch's
-		// counters, at this loop's period).
-		for _, d := range sessions.EvaluateDownlinks(ctx) {
+		var downlinks []session.Downlink
+		if reconcile {
+			downlinks = sessions.EvaluateDownlinks(ctx)
+		} else if len(hints.actions) > 0 {
+			downlinks = sessions.EvaluateDownlinkArrivals(ctx, hints.actions)
+		}
+		for _, d := range downlinks {
 			answer, err := sender.Report(ctx, d.CPSEID, d.IEs()...)
 			if err != nil || answer.Cause != ie.CauseRequestAccepted {
 				reports.ddnFailed.Add(1)
@@ -720,9 +831,9 @@ func reportLoop(ctx context.Context, sessions *session.Compiler, sender reportSe
 				"seid", d.SEID, "cp_seid", d.CPSEID, "pdrs", d.PDRs)
 		}
 
-		// One report per session per tick, so a session's reports reach the
-		// SMF in order however many sessions' are in flight.
-		now := time.Now()
+		// Send one head per session per pass; the retry deadline still applies
+		// if more wakeups arrive before it.
+		now = time.Now()
 		var due []heldReport
 		for _, seid := range queue.seids() {
 			if !sessions.Holds(seid) {

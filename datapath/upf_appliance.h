@@ -10,6 +10,7 @@
 #include <vector>
 #include "utils/logging.h"
 #include "module.h"
+#include "report_wakeup.h"
 #include "pb/module_msg.pb.h"
 #include "upf_datapath.pb.h"
 #include "arp_responder_resource.h"
@@ -145,6 +146,8 @@ class UpfAppliance : public Module {
   explicit UpfAppliance(bool session_layout);
 
  private:
+  upf::datapath::ReportWakeup buffer_wakeup_;
+  upf::datapath::ReportWakeup gtpu_wakeup_;
   using State = upf::appliance::FrameState;
   using Reason = upf::appliance::Reason;
   using Id = upf::appliance::Id;
@@ -160,7 +163,7 @@ class UpfAppliance : public Module {
   // Called after VLAN stripping, before destination MAC admission. True means
   // handled (answer/output, resolver consume/drop); false is ordinary IP/data.
   bool SlowIngress(Context *, bess::PacketRef, uint16_t ingress, uint16_t vlan, State &);
-  void ControlGtpu(Context *, bess::PacketRef, State &);
+  bool ControlGtpu(Context *, bess::PacketRef, State &);
   void Transport(bess::PacketBatch *, State *, size_t);
   // The relays of the burst's End Markers (`markers`, positions in the burst
   // whose F-TEID lookup is hits/values), as new frames through Transport,

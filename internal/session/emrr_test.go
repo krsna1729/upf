@@ -70,7 +70,7 @@ func TestAnEndMarkerOnThePDRsFTEIDBecomesAnEMRREUsageReport(t *testing.T) {
 	}
 
 	rec.endMarkers = map[string][]bess.EndMarker{"echo0": {{EndpointID: 1, TEID: teid}}}
-	reports := c.EvaluateAll(ctx, t0.Add(time.Second))
+	reports := c.EvaluateReportWakeups(ctx, t0.Add(time.Second), false, true)
 	if len(reports) != 1 || reports[0].SEID != seid || reports[0].URRID != 7 || !reports[0].EndMarker ||
 		reports[0].Trigger != TriggerEndMarker {
 		t.Fatalf("the tick returned %+v, want one EMRRE report for URR 7", reports)
@@ -93,7 +93,7 @@ func TestAnEndMarkerOnThePDRsFTEIDBecomesAnEMRREUsageReport(t *testing.T) {
 		t.Fatalf("the Usage Report Trigger is %v, want EMRRE alone", trigger)
 	}
 
-	if reports := c.EvaluateAll(ctx, t0.Add(2*time.Second)); len(reports) != 0 {
+	if reports := c.EvaluateReportWakeups(ctx, t0.Add(2*time.Second), false, true); len(reports) != 0 {
 		t.Fatalf("a drained End Marker was reported again: %+v", reports)
 	}
 }

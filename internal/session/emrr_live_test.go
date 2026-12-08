@@ -18,7 +18,7 @@ import (
 // TestLiveEndMarkerBecomesAnEMRRReport runs against the lane's daemon. The
 // graph injects the old I-UPF's End Marker on the uplink F-TEID the session
 // pins (pathUpTEID at 192.0.2.1, endpoint 1); decap sends it to gate 2, where
-// echo_err records it, and the tick's drain_end_markers turns it into a Usage
+// echo_err records it, and its WatchEvents wakeup leads to a drain and a Usage
 // Report with EMRRE for the session's REEMR URR.
 func TestLiveEndMarkerBecomesAnEMRRReport(t *testing.T) {
 	target := os.Getenv("UPF_BESS_TARGET")
@@ -55,24 +55,16 @@ func TestLiveEndMarkerBecomesAnEMRRReport(t *testing.T) {
 		}
 	}()
 
-	// The Source sends continuously, so a tick soon drains one that arrived
-	// while the session held the F-TEID.
-	deadline := time.Now().Add(10 * time.Second)
 	var report Report
-	for !report.EndMarker {
-		for _, r := range c.EvaluateAll(ctx, time.Now()) {
+	waitForLiveReportWakeup(t, client, func(ctx context.Context) bool {
+		for _, r := range c.EvaluateReportWakeups(ctx, time.Now(), false, true) {
 			if r.SEID == seid && r.EndMarker {
 				report = r
+				return true
 			}
 		}
-		if report.EndMarker {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("no EMRRE Usage Report for the session whose F-TEID the graph's End Markers name")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return false
+	})
 	if report.URRID != 7 {
 		t.Fatalf("the report names URR %d, want the REEMR URR 7", report.URRID)
 	}

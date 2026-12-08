@@ -72,12 +72,12 @@ flowchart TB
 | FAR (Apply Action, Forwarding Parameters: Destination Interface, Network Instance, Outer Header Creation) | a *treatment* resource the action references (forward / drop / buffer / notify) plus the next hop and GTP-U encap parameters |
 | QER (Gate Status, MBR, GBR, Averaging Window, QFI) | the PDR result carries the selected flow-meter ID first and the session-shared meter ID second; `Meter(levels: 2)` processes them in order, so a red first level does not charge the second. GBR/MBR map to committed/peak rate, Averaging Window to burst, and QFI goes into tunnel records. Gate status from every named QER is folded; see `ci/meter-compose.sh` and claims status-20/35 |
 | URR (Measurement Method, Reporting Triggers, thresholds, period) | per-rule counters in the `UrrCount` module, one entry per rule a URR's PDRs name, keyed by the rule's ActionId, plus the decision in `session.EvaluateAll` -- each tick takes the sessions that counted traffic (`get_changes`, acknowledged worker-local dirty bitmaps) or whose period/time deadline is due, reads only their rules through `get_counts` in chunks of 65,536 ActionIds, and judges each such session whole -- and `session.Evaluate`, the single-session reading that names its own rules: it reads the module's counters, reports the period, a threshold or a quota, and stops the traffic of a spent quota. Every limit and the period are measured over the usage since the URR's last report (a report opens the next window), which is the window the report itself carries; the alternative -- accumulate from provisioning and compare the running total -- needs a second base per URR, and the SMF's lever (an Update URR that provisions a new quota, which clears the flag) is the same either way. Time is the dataplane's own fact: the counting module stamps a rule's first packet of a reading and the last one it counted (one stamp pair per rule, shared and stored once per counted batch -- a timestamp is the rule's, not a worker's), the reading carries the wall clock it took them at, and the controller places them on the clock an SMF reads; a reading the reporting side makes closes the window and the next packet opens the next one, while a diagnostic read of the same command leaves it alone. A time threshold and a time quota are then measured against the time the *window's* traffic ran -- the window's own first packet to the reading's last -- which is the base the volume limits use too, with the idle gaps taken out of it. A graph whose counters carry no stamps falls back to the window's length, the same number while the traffic is continuous. Sending the report as a PFCP Session Report Request is `internal/n4`'s `Report` (the one exchange this node initiates, with retries and the Session Report Response routed back to the caller), driven by `upfd -urr-interval`; a report the SMF does not answer is held by the loop (a bounded per-session queue, the oldest report first, so the UR-SEQNs the SMF reads stay in order, retried with a doubling backoff and at most one attempt per tick, since each attempt costs the n4 layer's whole retry budget) rather than dropped, because an unanswered send leaves the outcome unknown while a refusal is an answer. Two facts hold the counters together: a rule's entry exists exactly while a URR measures it (a rule that drops keeps it, so an erase always finds it), and the first reading of a URR is the window's baseline (the cells outlive an erased entry and the id pool reissues ActionIds, so a fresh rule's first reading may hold the previous holder's totals) |
-| Error Indication Report (ERIR: a tunnel this UPF sends into that the peer's GTP-U reports unreachable, 5.10) | `GtpuDecap` sends unknown G-PDUs and control to gate 2; `GtpuResponder` answers unknown G-PDUs with Error Indications and records peer Error Indications per TEID when `track_errors` is set |
-| End Marker Reception Report (a URR's REEMR, 8.2.19; the Usage Report Trigger's EMRRE, 8.2.41) | `GtpuResponder` records each End Marker that reaches decap gate 2 as an (endpoint_id, local TEID) event in a per-worker ring (`track_end_markers`); the tick drains it once and each REEMR URR measuring a PDR on that F-TEID is reported with EMRRE. The relay through every PDR on that F-TEID whose FAR forwards into a GTP-U tunnel is decap's own, in the packet path (gate 3, the relays the compiler writes with the `<decap>/fteids` entry) |
+| Error Indication Report (ERIR: a tunnel this UPF sends into that the peer's GTP-U reports unreachable, 5.10) | `GtpuDecap` sends unknown G-PDUs and control to gate 2; `GtpuResponder` answers unknown G-PDUs and logs peer Error Indications per TEID when `track_errors` is set. A BESS event wakes `upfd` to drain the log and match the TEIDs to FARs. |
+| End Marker Reception Report (a URR's REEMR, 8.2.19; the Usage Report Trigger's EMRRE, 8.2.41) | `GtpuResponder` records each End Marker that reaches decap gate 2 as an (endpoint_id, local TEID) event in a per-worker ring (`track_end_markers`). The same wakeup leads to a drain; each REEMR URR measuring a PDR on that F-TEID is reported with EMRRE. The relay through every PDR on that F-TEID whose FAR forwards into a GTP-U tunnel is decap's own, in the packet path (gate 3, the relays the compiler writes with the `<decap>/fteids` entry). |
 | Session (CP F-SEID, UP F-SEID) | one transaction's worth of resources, all named `<session-id>/…` |
 | Network Instance (N3/N6/N9) | a route domain; overlapping subscriber prefixes never collide because each domain has its own table |
 | Outer Header Creation (TEID, peer address) | the tunnel encap parameters of the treatment |
-| BAR (DL Buffering Duration, DL Buffering Suggested Packet Count) and the BUFF Apply Action | the deployment's own packet store (BESS's `packet_store`) on a branch the BUFF rule delivers to, keyed by the rule's ActionId; the first buffered packet is reported to the SMF as a Downlink Data Report, and the SMF's next instruction releases what is held. Two facts to know: the store's caps and timeout are the SMF's own per-flow numbers where its BAR gives them -- the compiler writes a `flows` entry per buffering rule, `timeout_ns` from 8.2.29 and `max_packets_per_flow` from 8.2.30, each left out where the SMF named none, so a flow without an instruction of its own falls back to the module's arguments (`requires_paused_workers: false`; the store enforces the cap on every arrival and frees a flow's packets past its timeout on the owner's own sweep — `EvictExpiredBounded`, 256 flows a run, since BESS 0bfd2783; an older daemon freed only at its global `max_packets`), and the DDN trigger is a *poll* -- the branch's counters read once per `-urr-interval` tick, so the report's latency is up to that tick and a deployment that wants DDN must set the interval; BESS's bounded dataplane->control event channel (G1.4) is what replaces the counter hop |
+| BAR (DL Buffering Duration, DL Buffering Suggested Packet Count) and the BUFF Apply Action | The deployment holds packets in a store keyed by the rule's ActionId. The BUFF counter's first arrival wakes `upfd` to check whether the FAR requested a Downlink Data Report (NOCP, 8.2.26); the SMF's next instruction releases what is held. The compiler writes a `flows` entry per buffering rule with `timeout_ns` from 8.2.29 and `max_packets_per_flow` from 8.2.30. Omitted BAR parameters fall back to the store's defaults. The store enforces the cap on arrival and sweeps expired flows in bounded batches. |
 | Path management: Echo Request and End Marker | `GtpuDecap` sends control and admission misses to gate 2, and a received End Marker's relays to gate 3; `GtpuResponder` handles Echo and Error Indication traffic. `upfd` builds the old tunnel's End Marker on SNDEM from its local/peer addresses and TEID, then writes it to the Unix socket at `<base>.<transport_route_domain>` |
 
 The datapath therefore never chases relations: the PFCP side resolves
@@ -90,11 +90,21 @@ Dataplane events, the `upfd` code that reads them, and the PFCP report each beco
 
 ```mermaid
 flowchart LR
-    E1["<b>First DL packet for a BUFF rule</b><br/>stamped by cnt_buf, held in PacketStore"] --> C1["<b>session/downlink.go</b><br/>polled each tick; one notification<br/>per episode (ddnSent)"] --> M1["<b>Downlink Data Report</b><br/>Session Report, DLDR, PDR ID"]
+    E1["<b>First DL packet for a BUFF rule</b><br/>stamped by cnt_buf"] --> C1["<b>session/downlink.go</b><br/>first-arrival wakeup; one notification<br/>per episode (ddnSent)"] --> M1["<b>Downlink Data Report</b><br/>Session Report, DLDR, PDR ID"]
     E2["<b>URR counters</b><br/>UrrCount cnt_ul / cnt_dl"] --> C2["<b>session/report.go</b><br/>volume/time thresholds and quotas"] --> M2["<b>Usage Report</b><br/>Session Report, USAR, URR ID"]
-    E3["<b>GTP-U Error Indication</b><br/>logged by GtpuResponder<br/>on decap gate 2 (drain_errors)"] --> C3["<b>session/erir.go</b><br/>drained each tick; new events<br/>matched to FAR F-TEIDs"] --> M3["<b>Error Indication Report</b><br/>Session Report, ERIR, remote F-TEID"]
-    E4["<b>GTP-U End Marker</b><br/>logged by GtpuResponder<br/>on decap gate 2 (drain_end_markers)"] --> C4["<b>session/emrr.go</b><br/>drained each tick; matched to<br/>a PDR's local F-TEID"] --> M4["<b>Usage Report</b><br/>Session Report, USAR, EMRRE"]
+    E3["<b>GTP-U Error Indication</b><br/>logged by GtpuResponder<br/>on decap gate 2 (drain_errors)"] --> C3["<b>session/erir.go</b><br/>drained on wakeup; matched to<br/>FAR F-TEIDs"] --> M3["<b>Error Indication Report</b><br/>Session Report, ERIR, remote F-TEID"]
+    E4["<b>GTP-U End Marker</b><br/>logged by GtpuResponder<br/>on decap gate 2 (drain_end_markers)"] --> C4["<b>session/emrr.go</b><br/>drained on wakeup; matched to<br/>a PDR's local F-TEID"] --> M4["<b>Usage Report</b><br/>Session Report, USAR, EMRRE"]
 ```
+
+The graph and appliance publish bounded wakeups through BESS `WatchEvents`
+([BESS D-211](https://github.com/krsna1729/bess/blob/9aca28f7a204ca877d907f47ceef7c53b205a742/docs/decisions.md#d-211-g14-closes-on-the-shipped-stats-and-event-surfaces)). The stream is not the report ledger: repeated wakeups find either
+an already acknowledged buffering episode or empty responder logs. On
+`bess.gap` or `bess.events_lost`, `upfd` reconciles the counters and responder
+logs immediately. It also reconciles every `max(1s, -urr-interval)` because a
+worker may not post again to announce the loss, and a live subscription may
+start after a wakeup. This also retries unsent DDNs. Overflow of the responder
+log itself discards the underlying indication or marker; only its loss count
+can be recovered. The interval for ordinary usage reporting is unchanged.
 
 ```mermaid
 sequenceDiagram
@@ -104,6 +114,7 @@ sequenceDiagram
     participant SMF as SMF
 
     Note over DP,SMF: Downlink data notification
+    DP-->>UPFD: first-arrival wakeup (WatchEvents)
     UPFD->>DP: read the buffering counters (first-packet stamp)
     UPFD->>SMF: Session Report Request (Downlink Data Report)
     SMF->>UPFD: Session Modification Request (FAR → FORW)
@@ -115,10 +126,12 @@ sequenceDiagram
     SMF->>UPFD: Session Modification Request (new quota or removal)
 
     Note over DP,SMF: Error Indication
-    UPFD->>DP: read the responder's Error Indication table
+    DP-->>UPFD: responder wakeup (WatchEvents)
+    UPFD->>DP: drain the responder's Error Indication log
     UPFD->>SMF: Session Report Request (Error Indication Report, F-TEID)
 
     Note over DP,SMF: End Marker reception
+    DP-->>UPFD: responder wakeup (WatchEvents)
     UPFD->>DP: drain the responder's End Marker log
     UPFD->>SMF: Session Report Request (Usage Report, EMRRE)
     DP->>DP: decap relays through the F-TEID's forwarding tunnels (gate 3, em_relay)

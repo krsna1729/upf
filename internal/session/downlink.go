@@ -10,13 +10,9 @@
 // and what the control plane owns is *when* and *what* to report, which is PFCP:
 // a Downlink Data Report IE naming the PDR(s) whose traffic arrived.
 //
-// The trigger is a poll, not a push. The counting module in front of the store
-// counts each rule's arrivals, and this side reads those counters once per tick
-// of the caller's clock (upfd's -urr-interval): a deployment that wants
-// Downlink Data Reports must set that interval, and the report's latency is up
-// to one tick. BESS's bounded dataplane->control event channel (its G1.4) is
-// what replaces the counter hop when it lands; the shape here -- a report per
-// rule, decided from what the dataplane counted -- is what it would carry.
+// BESS WatchEvents wakes the reporting loop when the BUFF counter sees its
+// first arrival. Counter stamps remain the source of truth: replay is safe,
+// and a reconciliation read can see a stamp whose wakeup was lost.
 //
 // The reading is windowed: the counting module clears each rule's first-packet
 // stamp when a reading asks it to, so a stamp means "a packet arrived since the
@@ -84,52 +80,84 @@ func (c *Compiler) BufferingConfigured() bool {
 // than one per session: at the 1M target that was up to a million serial round
 // trips per tick. With nothing to ask about it makes no RPC.
 func (c *Compiler) EvaluateDownlinks(ctx context.Context) []Downlink {
+	return c.evaluateDownlinks(ctx, nil)
+}
+
+// EvaluateDownlinkArrivals reconciles only the actions nominated by wakeups.
+func (c *Compiler) EvaluateDownlinkArrivals(ctx context.Context, actions []uint32) []Downlink {
+	if len(actions) == 0 {
+		return nil
+	}
+	return c.evaluateDownlinks(ctx, actions)
+}
+
+func (c *Compiler) evaluateDownlinks(ctx context.Context, actions []uint32) []Downlink {
 	if !c.BufferingConfigured() || c.counters == nil {
 		return nil
 	}
-	type member struct {
-		seid uint64
-		slot uint32
-	}
-	c.mu.Lock()
-	// scale: the buffering sessions (BUFF with NOCP), pruned below as they
-	// stop, found by a walk of the bitset's words up to the highest buffering
-	// slot: one word per 64 slots, 15,625 at a million sessions.
-	slots, _ := c.buffering.page(nil, 0, c.buffering.len())
-	members := make([]member, len(slots))
-	for i, slot := range slots {
-		members[i] = member{seid: c.slots.seids[slot], slot: slot}
-	}
-	c.mu.Unlock()
-	slices.SortFunc(members, func(a, b member) int { return cmp.Compare(a.seid, b.seid) })
-
-	// The flows to read: the buffering PDRs whose report has not been sent
-	// yet, and whose they are. A flow already reported is left out -- its
-	// arrivals are no longer news -- and a session that no longer buffers
-	// leaves the set.
 	var ids []uint32
 	owners := map[uint32]downlinkFlow{}
-	for start := 0; start < len(members); start += tickHold {
-		c.mu.Lock()
-		for _, m := range members[start:min(start+tickHold, len(members))] {
-			buffering := false
-			for _, p := range pdrsInOrder(c.sessions[m.seid]) {
-				if !p.buffer || !p.notify {
+	if actions != nil {
+		for start := 0; start < len(actions); start += tickHold {
+			c.mu.Lock()
+			for _, id := range actions[start:min(start+tickHold, len(actions))] {
+				page := int(id / counterOwnerPage)
+				if id == 0 || page >= len(c.usage.owners) || c.usage.owners[page] == nil {
 					continue
 				}
-				buffering = true
-				if p.actionID != 0 && !p.ddnSent {
-					ids = append(ids, p.actionID)
-					owners[p.actionID] = downlinkFlow{seid: m.seid, pdr: p.id, action: p.actionID}
+				if _, seen := owners[id]; seen {
+					continue
+				}
+				seid := c.usage.owners[page].seids[id%counterOwnerPage]
+				if s := c.sessions[seid]; s != nil {
+					for _, p := range s.PDRs().all() {
+						if p.actionID == id && p.buffer && p.notify && !p.ddnSent {
+							owners[id] = downlinkFlow{seid: seid, pdr: p.id, action: id}
+							ids = append(ids, id)
+							break
+						}
+					}
 				}
 			}
-			// A slot released since the snapshot has left the set already,
-			// and may be another session's now.
-			if !buffering && c.slots.seids[m.slot] == m.seid {
-				c.buffering.remove(m.slot)
-			}
+			c.mu.Unlock()
+		}
+	} else {
+		type member struct {
+			seid uint64
+			slot uint32
+		}
+		c.mu.Lock()
+		// scale: the reconciliation walks the buffering session bitset, one
+		// word per 64 slots. The normal wakeup path names a bounded action batch.
+		slots, _ := c.buffering.page(nil, 0, c.buffering.len())
+		members := make([]member, len(slots))
+		for i, slot := range slots {
+			members[i] = member{seid: c.slots.seids[slot], slot: slot}
 		}
 		c.mu.Unlock()
+		slices.SortFunc(members, func(a, b member) int { return cmp.Compare(a.seid, b.seid) })
+
+		for start := 0; start < len(members); start += tickHold {
+			c.mu.Lock()
+			for _, m := range members[start:min(start+tickHold, len(members))] {
+				buffering := false
+				for _, p := range pdrsInOrder(c.sessions[m.seid]) {
+					if !p.buffer || !p.notify {
+						continue
+					}
+					buffering = true
+					if p.actionID != 0 && !p.ddnSent {
+						ids = append(ids, p.actionID)
+						owners[p.actionID] = downlinkFlow{seid: m.seid, pdr: p.id, action: p.actionID}
+					}
+				}
+				// A slot released since the snapshot may be another session's.
+				if !buffering && c.slots.seids[m.slot] == m.seid {
+					c.buffering.remove(m.slot)
+				}
+			}
+			c.mu.Unlock()
+		}
 	}
 
 	// A stamp means a packet arrived since the previous reading: the rule
@@ -150,9 +178,12 @@ func (c *Compiler) EvaluateDownlinks(ctx context.Context) []Downlink {
 			}
 		}
 	}
-	// The reading answers in the order it was asked, low SEID first; the sort
-	// keeps each session's flows in that order whatever the reply's.
-	slices.SortStableFunc(arrived, func(a, b downlinkFlow) int { return cmp.Compare(a.seid, b.seid) })
+	slices.SortFunc(arrived, func(a, b downlinkFlow) int {
+		if order := cmp.Compare(a.seid, b.seid); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.pdr, b.pdr)
+	})
 
 	var out []Downlink
 	for len(arrived) > 0 {
@@ -175,7 +206,7 @@ func (c *Compiler) EvaluateDownlinks(ctx context.Context) []Downlink {
 			// Not marked here: the caller confirms what the SMF took
 			// (ConfirmDownlinks), so a report nobody received is offered
 			// again instead of being lost.
-			if p := s.PDRs().at(f.pdr); p != nil && p.actionID == f.action && !p.ddnSent {
+			if p := s.PDRs().at(f.pdr); p != nil && p.actionID == f.action && p.buffer && p.notify && !p.ddnSent {
 				d.PDRs = append(d.PDRs, p.id)
 			}
 		}

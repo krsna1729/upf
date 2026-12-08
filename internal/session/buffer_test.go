@@ -748,7 +748,7 @@ func TestTheDownlinkReportIsOwedOncePerBufferingEpisode(t *testing.T) {
 		t.Fatalf("the modification that set NOCP answered cause %d", got)
 	}
 
-	owed := c.EvaluateDownlinks(context.Background())
+	owed := c.EvaluateDownlinkArrivals(context.Background(), []uint32{flow, flow})
 	if len(owed) != 1 || len(owed[0].PDRs) != 1 || owed[0].PDRs[0] != 2 || owed[0].SEID != seid {
 		t.Fatalf("the report is %+v, want one naming PDR 2 of session %d", owed, seid)
 	}
@@ -770,7 +770,7 @@ func TestTheDownlinkReportIsOwedOncePerBufferingEpisode(t *testing.T) {
 		t.Fatalf("an unconfirmed report was not offered again: %+v", again)
 	}
 	c.ConfirmDownlinks(context.Background(), seid, owed[0].PDRs)
-	if again := c.EvaluateDownlinks(context.Background()); len(again) != 0 {
+	if again := c.EvaluateDownlinkArrivals(context.Background(), []uint32{flow}); len(again) != 0 {
 		t.Fatalf("a confirmed report was offered again: %+v", again)
 	}
 
@@ -825,6 +825,16 @@ func TestATickReadsEveryBufferingSessionInOneReading(t *testing.T) {
 		stamped = append(stamped, bess.RuleCount{ActionID: flow, Packets: 1, First: arrived, Last: arrived})
 	}
 	rec.counts = map[string][]bess.RuleCount{"cnt_buf": stamped}
+	// Only the nominated flow may report on a wakeup, even though every
+	// other flow already has a stamp. Reconciliation below recovers those.
+	rec.ops.Reset()
+	target := stamped[sessions/2].ActionID
+	targeted := c.EvaluateDownlinkArrivals(context.Background(), []uint32{target, target})
+	scaletest.RPCsAtMost(t, &rec.ops, "cnt_buf", 1)
+	if len(targeted) != 1 || targeted[0].CPSEID != uint64(0x8000+sessions/2) ||
+		len(targeted[0].PDRs) != 1 || targeted[0].PDRs[0] != 2 {
+		t.Fatalf("duplicate arrival for action %d selected %+v", target, targeted)
+	}
 	rec.ops.Reset()
 
 	owed := c.EvaluateDownlinks(context.Background())

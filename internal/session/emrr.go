@@ -5,7 +5,7 @@
 // (endMarkerRelays, written with the entry), and sends it on through gate 2
 // to the GTP-U responder, which records it with the endpoint it came in on
 // (datapath/gtpu_responder.cc, "drain_end_markers"). This side drains that
-// log once per tick (Config.GTPUEndMarkers) and reports each End Marker as a
+// log on a responder wakeup or reconciliation and reports each End Marker as a
 // Usage Report with EMRRE (TS 29.244 8.2.19 REEMR, 8.2.41 EMRRE) for every
 // REEMR URR a PDR on that F-TEID names.
 package session

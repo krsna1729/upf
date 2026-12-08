@@ -2383,7 +2383,7 @@ func (c *Compiler) forget(s *Session) {
 }
 
 // track registers the session's reporting work and buffering membership.
-// The caller holds the lock. Counter ownership is registered at the first read.
+// The caller holds the lock. DDN actions are indexed before the first read.
 func (c *Compiler) track(s *Session) {
 	if s.URRs().len() > 0 {
 		c.measured.add(c.slotOf(s))
@@ -2394,9 +2394,9 @@ func (c *Compiler) track(s *Session) {
 	}
 	c.scheduleUsage(s)
 	for _, p := range s.PDRs().all() {
-		if p.notify {
+		if p.buffer && p.notify && p.actionID != 0 {
+			c.ownReportAction(p.actionID, s.LocalSEID)
 			c.buffering.add(c.slotOf(s))
-			return
 		}
 	}
 }

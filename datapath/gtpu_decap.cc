@@ -300,7 +300,8 @@ std::string GtpuDecap::GetDesc() const {
 // graph modules use the first, second and fourth already.
 BESS_PLUGIN_REQUIRES("upf_datapath", "0.3.0",
                      BESS_CAP_INIT_CONTEXT | BESS_CAP_RESOURCES | BESS_CAP_TICKS |
-                         BESS_CAP_OWNED_APPLY | BESS_CAP_MEMORY);
+                         BESS_CAP_OWNED_APPLY | BESS_CAP_MEMORY |
+                         BESS_CAP_EVENTS | BESS_CAP_EVENT_SOURCES);
 
 ADD_MODULE(GtpuDecap, "gtpu_decap",
            "admits G-PDUs by endpoint/family/local-address/TEID; known UL and DL "
