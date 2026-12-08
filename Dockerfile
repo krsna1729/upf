@@ -1,0 +1,99 @@
+# syntax=docker/dockerfile:1
+# SPDX-License-Identifier: BSD-3-Clause
+
+ARG VERSION=dev
+ARG REVISION=unknown
+
+FROM golang:1.27.2 AS controller
+WORKDIR /src/upf
+COPY go.mod go.sum ./
+ENV CGO_ENABLED=0 GOWORK=off GOTOOLCHAIN=local
+RUN go mod download
+COPY cmd ./cmd
+COPY internal ./internal
+COPY .github/bess.sha /bess.sha
+ARG VERSION
+ARG REVISION
+RUN go build -mod=readonly -trimpath -buildvcs=false \
+      -ldflags "-X main.version=$VERSION -X main.revision=$REVISION -X main.bessRevision=$(cat /bess.sha)" \
+      -o /payload/bin/upfd ./cmd/upfd \
+ && install -D /usr/local/go/LICENSE /payload/licenses/Go \
+ && go list -mod=readonly -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' ./cmd/upfd > /modules \
+ && sort -u /modules | while read -r module dir; do \
+      [ -n "$dir" ] || continue; \
+      dst="/payload/licenses/modules/$module"; mkdir -p "$dst"; \
+      find "$dir" -maxdepth 1 -type f \( -iname 'license*' -o -iname 'copying*' -o -iname 'notice*' \) \
+        -exec cp -t "$dst" {} +; \
+    done
+
+FROM ubuntu:24.04 AS bess
+WORKDIR /src/bess
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git
+COPY .github/bess.sha /bess.sha
+RUN git init -q && git remote add origin https://github.com/krsna1729/bess.git \
+ && git fetch -q --depth 1 origin "$(cat /bess.sha)" && git checkout -q FETCH_HEAD \
+ && test "$(git rev-parse HEAD)" = "$(cat /bess.sha)" \
+ && bash env/install-deps.sh runtime && bash env/install-deps.sh build
+RUN set -eu; \
+    for step in release-bootstrap release-configure release-build release-verify; do \
+      python3 tools/ci_profile.py "$step" --cc gcc-14 --cxx g++-14 --name standalone; \
+    done; \
+    python3 tools/package_release.py deb --build build/standalone --version "$(cat /bess.sha)" --out /bess-debs; \
+    dpkg -i /bess-debs/bess_*.deb /bess-debs/bess-dev_*.deb; \
+    python3 -c 'import json; assert json.load(open("/usr/local/share/bess/build-info.json"))["commit"] == open("/bess.sha").read().strip()'
+
+FROM bess AS payload
+WORKDIR /src/upf
+COPY datapath ./datapath
+COPY ci/test-memory.tsv ci/run_capped.py ./ci/
+# bessd links DPDK statically; bess-dev.pc still uses shared DPDK for plugins.
+# Stage only the plugin's DPDK dependency closure, not a second set of PMDs.
+RUN set -eu; \
+    pc=$(dpkg -L bess-dev | grep '/bess-dev\.pc$'); \
+    CC=gcc-14 CXX=g++-14 PKG_CONFIG_PATH="${pc%/*}" \
+      meson setup /plugin datapath --prefix=/ --libdir=lib; \
+    meson compile -C /plugin upf_datapath; \
+    meson install --no-rebuild -C /plugin --destdir /payload; \
+    test -s /payload/lib/bess/modules/upf_datapath.desc; \
+    dpdk_pc=$(python3 /src/bess/tools/bootstrap_dpdk.py --variant standalone --print-pkg-config-path); \
+    dpdk_lib=${dpdk_pc%/pkgconfig}; \
+    mkdir -p /payload/lib/dpdk /payload/deps /payload/licenses; \
+    LD_LIBRARY_PATH="$dpdk_lib" ldd /payload/lib/bess/modules/libupf_datapath.so > /plugin.libs; \
+    if grep 'not found' /plugin.libs; then exit 1; fi; \
+    awk -v prefix="$dpdk_lib/" '$2 == "=>" && index($3,prefix)==1 {print $3}' /plugin.libs \
+      | xargs -r -I '{}' cp -L '{}' /payload/lib/dpdk/; \
+    cp /bess-debs/bess_*.deb /payload/deps/; \
+    cp /src/bess/COPYING /payload/licenses/BESS; \
+    cp -a "${dpdk_lib%/*/*}/license" /payload/licenses/DPDK; \
+    cp /usr/local/share/bess/build-info.json /payload/bess-build-info.json
+COPY --from=controller /payload /payload
+COPY LICENSE /payload/LICENSE
+COPY .github/bess.sha /payload/bess.sha
+COPY deploy/upf.yaml deploy/appliance.yaml deploy/session-major.yaml deploy/session-live.yaml /payload/deploy/
+ARG VERSION
+RUN mkdir /dist \
+ && tar -C /payload -czf "/dist/upf-${VERSION}-linux-amd64.tar.gz" .
+
+FROM scratch AS assets
+COPY --from=payload /dist/ /
+
+FROM ubuntu:24.04 AS runtime
+RUN --mount=type=bind,from=bess,source=/bess-debs,target=/bess-debs \
+    --mount=type=bind,from=bess,source=/src/bess/env/install-deps.sh,target=/install-deps.sh \
+    bash /install-deps.sh runtime \
+ && apt-get install -y --no-install-recommends libstdc++6 /bess-debs/bess_*.deb \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=payload /payload/bin/upfd /usr/local/bin/upfd
+COPY --from=payload /payload/lib/ /usr/local/lib/upf/
+COPY --from=payload /payload/deploy/ /usr/local/share/upf/
+COPY --from=payload /payload/LICENSE /usr/local/share/upf/LICENSE
+COPY --from=payload /payload/licenses/ /usr/local/share/upf/licenses/
+ENV LD_LIBRARY_PATH=/usr/local/lib/upf/dpdk
+ARG VERSION
+ARG REVISION
+LABEL org.opencontainers.image.title="UPF on BESS" \
+      org.opencontainers.image.source="https://github.com/krsna1729/upf" \
+      org.opencontainers.image.licenses="BSD-3-Clause" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
+ENTRYPOINT ["/usr/local/bin/upfd"]

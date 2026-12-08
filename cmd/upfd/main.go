@@ -36,6 +36,13 @@ import (
 	"github.com/krsna1729/upf/internal/session"
 )
 
+// The release build sets these with -ldflags -X.
+var (
+	version      = "dev"
+	revision     = "unknown"
+	bessRevision = "unknown"
+)
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "upfd:", err)
@@ -46,6 +53,7 @@ func main() {
 func run() error {
 	n4Addr := flag.String("n4", "0.0.0.0:8805", "PFCP (N4) UDP listen address")
 	nodeID := flag.String("node-id", "", "Node ID this UP function advertises (IP address or FQDN); default: the -n4 address")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	level := flag.String("log-level", "info", "log level: debug, info, warn, error")
 
 	bessAddr := flag.String("bess", "", "bessd's control_v2 gRPC address (host:port, or unix:PATH for a co-located bessd); empty: no datapath, sessions are refused")
@@ -155,10 +163,15 @@ func run() error {
 
 	// Which flags any source named -- the command line, the environment or the
 	// config file: an override is a flag a source named, not one whose value
-	// happens to differ from its default. It is resolved before anything reads
-	// a flag.
-	if _, err := applyLayers(flag.CommandLine); err != nil {
-		return err
+	// happens to differ from its default. An explicit -version needs no config.
+	if !*showVersion {
+		if _, err := applyLayers(flag.CommandLine); err != nil {
+			return err
+		}
+	}
+	if *showVersion {
+		fmt.Printf("upfd %s (commit %s, BESS %s)\n", version, revision, bessRevision)
+		return nil
 	}
 	if *printConfig {
 		// The effective settings, in the file's own format, and nothing else:

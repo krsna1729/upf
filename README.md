@@ -23,6 +23,11 @@ flowchart LR
   <img src="docs/pipeline.svg" alt="UPF Processing Pipeline" width="100%" />
 </p>
 
+See [signed release candidates](docs/release.md) for the native bundle and
+OCI archive, or [try the UPF with free5GC or Open5GS](docs/quickstart.md).
+The source is [BSD-3-Clause](LICENSE); bundled dependencies and 3GPP excerpts
+retain their own terms.
+
 ## Onboarding
 
 **You need:** Linux, Go 1.27.2+, meson, ninja, pkg-config, python3. For the
@@ -127,6 +132,8 @@ or loopback. For a bessd on another host, give the following:
 `upfd` dials TLS 1.3 only. Go offers the `X25519MLKEM768` hybrid post-quantum
 key exchange by default. N3, N4 and N9 are 3GPP interfaces and are not covered
 here.
+See the [PQ-ready deployment recipe](docs/pq-deployment.md) for the BESS TLS
+backend requirements and external protection of the 3GPP interfaces.
 
 `ci/session-path.sh` drives a session through the compiler and BESS SDK on
 both synthetic packet chains and checks the End Marker. `ci/n4-path.sh`

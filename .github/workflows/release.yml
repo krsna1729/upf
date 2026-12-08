@@ -1,0 +1,69 @@
+name: Prepare signed UPF release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Candidate version (e.g. v0.1.0); no tag or release is created'
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  build:
+    if: github.repository == 'krsna1729/upf' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - name: Install OCI archive importer
+        run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Export and smoke release candidates
+        env:
+          VERSION: ${{ inputs.version }}
+        run: bash ci/release.sh "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-upf
+          path: build/release/${{ inputs.version }}/*
+          if-no-files-found: error
+          compression-level: 0
+
+  sign:
+    runs-on: ubuntu-24.04
+    needs: build
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-upf
+          path: dist
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign and independently verify every deliverable
+        working-directory: dist
+        env:
+          VERSION: ${{ inputs.version }}
+          SIGNER: https://github.com/krsna1729/upf/.github/workflows/release.yml@refs/heads/main
+          ISSUER: https://token.actions.githubusercontent.com
+        run: |
+          set -euo pipefail
+          base="upf-$VERSION-linux-amd64"
+          sha256sum -c SHA256SUMS
+          for f in "$base.tar.gz" "$base.oci.tar" SHA256SUMS; do
+            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
+            cosign verify-blob --certificate-identity "$SIGNER" --certificate-oidc-issuer "$ISSUER" \
+              --bundle "$f.sigstore.json" "$f"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-upf-${{ inputs.version }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
