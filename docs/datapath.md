@@ -77,7 +77,7 @@ relay's peer.
 | F-TEIDs | `decap0/fteids` | `upf/fteids` |
 | UL / DL PDRs | `pdr_ul/rules`, `pdr_dl/rules` | `upf/pdr_ul`, `upf/pdr_dl` |
 | UL / DL QER meters | `mt_ul/meters`, `mt_dl/meters` | `upf/meters` |
-| UL / DL packet-rate quotas | `pr_ul/rates`, `pr_dl/rates` | none: the appliance refuses a Packet Rate |
+| UL / DL packet-rate quotas | `pr_ul/rates`, `pr_dl/rates` | `upf/packet_rates` with `packet_rate_capacity` configured |
 | UL / DL URR counters | `cnt_ul/counters`, `cnt_dl/counters` | `upf/counters_ul`, `upf/counters_dl` |
 | buffering arrival counters | `cnt_buf/counters` | `upf/buffer_counters` |
 | UL / DL / MAR tunnels | `enc/tunnels` | `upf/tunnels` |
@@ -95,6 +95,15 @@ meter pool allocates different ids for UL and DL. Tunnel values are
 configuration, rewritten in place, and their shared action-id pool prevents
 two live PDRs or MAR accesses owning the same key.
 
+Both appliance layouts enforce packet-rate quotas after byte meters and
+before URR counting. A QER's UL and DL quotas have distinct IDs in the same
+table; PDRs naming the same QER in one direction spend the same allowance.
+`packet_rate_capacity` bounds the total number of directional quota IDs
+(maximum 1,048,576). Zero disables the resource and PFCP requests for packet
+rates are refused. With quotas enabled, session-major reserves two 32-bit IDs
+per configured action position (one per action version) without expanding
+the action cache line.
+
 All appliance commands go to the real module name (`upf`):
 
 * `get_counts` uses `upf.pb.UrrCountCommandGetCountsArg` with **`string table = 3`**,
@@ -102,6 +111,9 @@ All appliance commands go to the real module name (`upf`):
   `restart_window` are unchanged. Graph requests omit `table` entirely, so
   old graph schemas still work. An appliance request against a schema lacking
   the field fails rather than reading another counter table.
+* `get_status` reads the named IDs at `upf`; both directions can be read in
+  one request. On PFCP session deletion, native quota erases return the
+  observed status for QERs whose release report was requested.
 * `release`, `drop` and `clear` retain the existing `bess.pb.PacketStoreCommand*Arg`
   types. `drain_errors` and `drain_end_markers` retain the
   `upf.pb.GtpuResponderCommand*Arg` types. These commands have one destination

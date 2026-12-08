@@ -486,6 +486,11 @@ func (c *Client) PacketRateStatuses(ctx context.Context, module string, ids ...u
 	return appendPacketRates(nil, result.GetValue())
 }
 
+// AppendPacketRateStatuses decodes a quota resource's observed erase.
+func AppendPacketRateStatuses(dst []PacketRateStatus, b []byte) ([]PacketRateStatus, error) {
+	return appendPacketRates(dst, b)
+}
+
 // appendPacketRates reads PacketRateCommandGetStatusResponse's repeated
 // `rates` (field 3) by upf_datapath.proto's field numbers.
 func appendPacketRates(dst []PacketRateStatus, b []byte) ([]PacketRateStatus, error) {

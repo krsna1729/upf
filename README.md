@@ -242,8 +242,9 @@ as CI runs it, each test binary under its row.
 
 Evidence register: **58 claims passed, none skipped or failed** (last recorded results).
 
-- Packet Rate: the graph target enforces one packet-rate QER per PDR direction
-  and reports its status on query or requested release (`status-36`).
+- Packet Rate: graph, appliance and session-major enforce one packet-rate
+  QER per PDR direction and report its status on query or requested release.
+  Native deployments size the shared quota table with `packet_rate_capacity`.
 - MAR/ATSSS-LL implements active/standby; other Steering Modes and MPTCP
   remain open (`status-38`).
 - Live deletion usage: the SMF received a termination usage report for the

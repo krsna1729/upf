@@ -41,29 +41,20 @@ inline constexpr uint32_t kMaxPacketRatePeriodSeconds = 604800;
 // Memory: the quotas' immutable configs are a SlotTable, and the mutable
 // window state is one fixed array, both admitted through
 // init_context().memory() (D-198).
-class PacketRate final : public Module {
+class PacketRateStore {
  public:
-  static const gate_idx_t kNumOGates = 1;
-
   struct Entry {
     upf::datapath::PacketRateConfig config;
   };
 
-  static const ResourceTables resource_tables;
-
-  PacketRate() : Module() {}
-
-  CommandResponse Init(const upf::pb::PacketRateArg &arg);
-  void DeInit() override;
-
-  void ProcessBatch(Context *ctx, bess::PacketBatch *batch) override;
-
-  CommandResponse CommandGetStatus(
-      const upf::pb::PacketRateCommandGetStatusArg &arg);
-
-  static const Commands cmds;
-
-  std::string GetDesc() const override;
+  bess::dataplane::Resource *Init(const bess::framework::ModuleInitContext &ctx,
+                                 std::string name, uint32_t capacity, bool observe_erase);
+  void Reset();
+  bool Allows(uint32_t id, uint64_t now_ns, bool allow_missing);
+  size_t capacity() const { return capacity_; }
+  upf::pb::PacketRateCommandGetStatusResponse Read(
+      const upf::pb::PacketRateCommandGetStatusArg &arg) const;
+  std::string Describe() const;
 
  private:
   // The quota resource: a SlotResource that stamps a quota published into an
@@ -75,14 +66,16 @@ class PacketRate final : public Module {
   class QuotaResource final
       : public bess::dataplane::SlotResource<PacketRateId, Entry> {
    public:
-    QuotaResource(std::string name,
-                  bess::dataplane::SlotTable<PacketRateId, Entry> &table)
-        : SlotResource(std::move(name), table), table_(table) {}
+    QuotaResource(std::string name, PacketRateStore &owner, bool observe_erase)
+        : SlotResource(std::move(name), *owner.entries_), table_(*owner.entries_),
+          owner_(owner), observe_erase_(observe_erase) {}
     std::expected<Reservation, std::string> Reserve(
         const bess::dataplane::Op &op) override;
 
    private:
     bess::dataplane::SlotTable<PacketRateId, Entry> &table_;
+    const PacketRateStore &owner_;
+    const bool observe_erase_;
     uint32_t next_instance_ = 0;
   };
 
@@ -92,12 +85,30 @@ class PacketRate final : public Module {
       entries_;
   std::unique_ptr<QuotaResource> resource_;
   bess::framework::ResourceBinding binding_;  // after resource_ (D-044)
-  int rate_attr_ = -1;                        // "packet_rate_id"
 
   // One quota's mutable windows, indexed by id - 1. Admitted as
   // "quota_states" (D-198); by value, so the packet path indexes it directly.
   bess::framework::MemoryLease states_lease_;
   bess::utils::DpdkArray<upf::datapath::PacketRateQuota> states_;
+
+  upf::pb::PacketRateCommandGetStatusResponse ReadOne(PacketRateId id) const;
+};
+
+class PacketRate final : public Module {
+ public:
+  static const gate_idx_t kNumOGates = 1;
+  static const ResourceTables resource_tables;
+  static const Commands cmds;
+  CommandResponse Init(const upf::pb::PacketRateArg &arg);
+  void DeInit() override;
+  void ProcessBatch(Context *ctx, bess::PacketBatch *batch) override;
+  CommandResponse CommandGetStatus(const upf::pb::PacketRateCommandGetStatusArg &arg);
+  std::string GetDesc() const override;
+
+ private:
+  PacketRateStore store_;
+  bool registered_ = false;
+  int rate_attr_ = -1;
 };
 
 // ParsePacketRateValue is the resource codec's validation and conversion of
@@ -105,7 +116,7 @@ class PacketRate final : public Module {
 // enforce. A maximum of zero with a period is a quota that passes nothing;
 // a quota with no period at all names no rate and is refused, because a
 // present Packet Rate flag always carries a time unit (8.2.63).
-inline std::expected<PacketRate::Entry, std::string> ParsePacketRateValue(
+inline std::expected<PacketRateStore::Entry, std::string> ParsePacketRateValue(
     const upf::pb::PacketRateValue &value) {
   if (value.period_seconds() == 0 &&
       value.additional_period_seconds() == 0) {
@@ -126,7 +137,7 @@ inline std::expected<PacketRate::Entry, std::string> ParsePacketRateValue(
       value.seed_validity_unix_ns() == 0) {
     return std::unexpected("a status seed without a validity time");
   }
-  PacketRate::Entry entry;
+  PacketRateStore::Entry entry;
   entry.config.allowed = value.allowed();
   entry.config.primary_period_ns =
       static_cast<uint64_t>(value.period_seconds()) * 1000000000ull;

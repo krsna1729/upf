@@ -22,6 +22,7 @@ modules:
   arg:
     # upfd and the live compiler read the session layout from this module.
     session: {capacity: 1024, max_actions: 4, max_qers: 4}
+    packet_rate_capacity: 1024
     interfaces:
     - ingress_gate: 0
       output_gate: 1

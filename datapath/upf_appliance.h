@@ -15,6 +15,7 @@
 #include "arp_responder_resource.h"
 #include "atsss_select.h"
 #include "fteid_resource.h"
+#include "packet_rate.h"
 #include "gtpu_control.h"
 #include "classifier/concurrent_masked.h"
 #include "classifier/masked_rule_resource.h"
@@ -65,6 +66,8 @@ struct Interface {
 enum class Lane : uint8_t { kDrop, kUl, kDl, kTransport, kOutput, kBuffer, kHeld };
 struct FrameState {
   Lane lane = Lane::kDrop;
+  uint8_t qfi = 0xff, direction = 0, repass = 0;
+  uint32_t packet_rate_id = 0;
   const Interface *interface = nullptr;
   uint32_t endpoint_id = 0, fteid_context = 0;
   uint32_t route_domain = 0, transport_route_domain = 0;
@@ -76,9 +79,9 @@ struct FrameState {
   // pick another); ActionConfig::cell.
   uint32_t session_id = 0;
   uint8_t version = 0, action_index = 0, tunnel_action_index = 0, cell = 0;
-  uint8_t qfi = 0xff, direction = 0, repass = 0;
   PdrL3 inner;
   gate_idx_t output_gate = DROP_GATE;
+  uint32_t held_pdr_domain = 0;  // masked appliance: domain before the PDR result
 };
 // Stable operational reason ids; consumed control frames are counted too.
 enum class Reason : size_t {
@@ -100,6 +103,7 @@ enum class Reason : size_t {
   kEndMarkerRelayUnsent,
   kSessionGone,
   kControlEchoResponse,
+  kPacketRate,
   kCount
 };
 }  // namespace upf::appliance
@@ -125,6 +129,7 @@ class UpfAppliance : public Module {
   CheckConstraintResult CheckModuleConstraints() const override;
   CommandResponse CommandGetCounts(const upf::pb::UrrCountCommandGetCountsArg &);
   CommandResponse CommandGetChanges(const upf::pb::UrrCountCommandGetChangesArg &);
+  CommandResponse CommandGetStatus(const upf::pb::PacketRateCommandGetStatusArg &);
   CommandResponse CommandDrainErrors(const upf::pb::GtpuResponderCommandDrainErrorsArg &);
   CommandResponse CommandDrainEndMarkers(const upf::pb::GtpuResponderCommandDrainEndMarkersArg &);
   CommandResponse CommandDrainEchoResponses(const upf::pb::GtpuResponderCommandDrainEchoResponsesArg &);
@@ -211,6 +216,7 @@ class UpfAppliance : public Module {
   // shared meters; the session store drives the tables and F-TEIDs.
   const bool session_layout_;
   bess::framework::Sized<upf::appliance::SessionResource> sessions_;
+  PacketRateStore packet_rates_;
   bess::framework::Sized<bess::dataplane::SlotTable<Id, upf::atsss::SteeringPolicy>> policies_;
   bess::framework::Sized<bess::dataplane::SlotTable<Id, upf::atsss::AccessHealth>> health_;
   std::unique_ptr<bess::dataplane::SlotResource<Id, upf::atsss::SteeringPolicy>> policy_resource_;

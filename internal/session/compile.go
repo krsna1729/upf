@@ -1078,10 +1078,10 @@ func (c *Compiler) delete(req *message.SessionDeletionRequest) message.Message {
 	// erase reports the same reading when the daemon does (BESS D-210), so the
 	// deletion then waits for one round trip, not two.
 	var usage []*ie.IE
-	var observer bess.ObservedApplier
+	countedUsage := false
 	if !c.restoring && counted {
-		observer = c.countedErase()
-		if observer == nil {
+		countedUsage = c.countedErase() != nil
+		if !countedUsage {
 			var err error
 			usage, err = c.terminationReports(context.Background(), s, time.Now())
 			if err != nil {
@@ -1095,21 +1095,28 @@ func (c *Compiler) delete(req *message.SessionDeletionRequest) message.Message {
 		}
 	}
 	// A QER that asked for its packet-rate status on release (RCSR) is read
-	// before the erase takes its quota records: the answer carries what the
-	// session still allowed when the SMF released it.
+	// from the native quota erase when the daemon returns operation bytes;
+	// otherwise get_status reads it before the erase takes the record.
 	var rateReports []*ie.IE
+	var ratesFromErase []uint32
 	if !c.restoring {
-		if qids := c.releaseReports(s); len(qids) > 0 {
-			reports, err := c.packetRateReports(context.Background(), s, qids,
-				ie.NewPacketRateStatusReport)
-			if err != nil {
-				c.log.Warn("session: no packet-rate release report", "seid", seid, "error", err)
+		if qids := c.releaseReports(s); len(qids) != 0 {
+			if c.cfg.NativePacketRateCapacity != 0 && c.observedErase() != nil {
+				ratesFromErase = qids
 			} else {
-				rateReports = reports
+				var err error
+				rateReports, err = c.packetRateReports(context.Background(), s, qids, ie.NewPacketRateStatusReport)
+				if err != nil {
+					c.log.Warn("session: no packet-rate release report", "seid", seid, "error", err)
+				}
 			}
 		}
 	}
-	usageFromErase, err := c.removeWithUsage(context.Background(), s, observer)
+	var observer bess.ObservedApplier
+	if countedUsage || len(ratesFromErase) != 0 {
+		observer = c.observedErase()
+	}
+	usageFromErase, observedRates, err := c.removeWithReports(context.Background(), s, observer, countedUsage, ratesFromErase)
 	if err != nil {
 		c.log.Warn("session: the dataplane refused the deletion", "seid", seid, "error", err)
 		return deleteResponse(req, hdr, causeOf(err))
@@ -1117,6 +1124,7 @@ func (c *Compiler) delete(req *message.SessionDeletionRequest) message.Message {
 	if usage == nil {
 		usage = usageFromErase
 	}
+	rateReports = append(rateReports, observedRates...)
 	if !c.restoring {
 		c.dropFlows(context.Background(), seid, held)
 	}
@@ -1293,14 +1301,14 @@ func (c *Compiler) merge(s *Session, pdrs []pdrReq, fars []farReq, bars []barReq
 			// answer the SMF with a rate control that is not enforced. An
 			// id taken for the other direction is released with the refusal
 			// (releaseSession, rollback).
-			if entry.rateUL == 0 && p.pktULSet {
+			if entry.rateUL == 0 && p.pktULSet && c.res(PacketRatesUplink) != "" {
 				id, err := c.rates.alloc()
 				if err != nil {
 					return fmt.Errorf("%w: QER %d packet-rate id: %v", errNoResources, q.id, err)
 				}
 				entry.rateUL = id
 			}
-			if entry.rateDL == 0 && p.pktDLSet {
+			if entry.rateDL == 0 && p.pktDLSet && c.res(PacketRatesDownlink) != "" {
 				id, err := c.rates.alloc()
 				if err != nil {
 					return fmt.Errorf("%w: QER %d packet-rate id: %v", errNoResources, q.id, err)
@@ -3513,17 +3521,11 @@ func (c *Compiler) compileModel(s *Session, before *modelSnapshot, wantCreated b
 				erase(bess.Change{Resource: c.res(MetersDownlink), Key: bess.Fields(IDKey{ID: q.meterDL})})
 			}
 		}
-		if q.rateUL != 0 {
-			erase(bess.Change{Resource: c.res(PacketRatesUplink), Key: bess.Fields(IDKey{ID: q.rateUL})})
-		}
-		if q.rateDL != 0 {
-			erase(bess.Change{Resource: c.res(PacketRatesDownlink), Key: bess.Fields(IDKey{ID: q.rateDL})})
-		}
 	}
-	// A direction an Update QER stopped capping: its quota id was retired in
-	// merge, and its record goes in this transaction.
-	for _, r := range s.pending.retiredQuotas() {
-		erase(bess.Change{Resource: c.res(rateTable(r.down)), Key: bess.Fields(IDKey{ID: r.id})})
+	// Defer quota erases until the PDR changes have stopped naming the ids.
+	// Include quota records from a QER removed by this modification.
+	eraseRate := func(down bool, id uint32) {
+		erase(bess.Change{Resource: c.res(rateTable(down)), Key: bess.Fields(IDKey{ID: id})})
 	}
 	// A PDR a modification replaced keeps its action and its tunnel, but its
 	// rule key can change under it (a new filter, a new address): the old key
@@ -3842,6 +3844,19 @@ func (c *Compiler) compileModel(s *Session, before *modelSnapshot, wantCreated b
 			claimed = append(claimed, h)
 		}
 		changes = append(changes, e.change())
+	}
+	for _, h := range s.rare().removedQERs {
+		if q := c.recs.qers.at(h); q != nil {
+			if q.rateUL != 0 {
+				eraseRate(false, q.rateUL)
+			}
+			if q.rateDL != 0 {
+				eraseRate(true, q.rateDL)
+			}
+		}
+	}
+	for _, r := range s.pending.retiredQuotas() {
+		eraseRate(r.down, r.id)
 	}
 	if s.inflight != 0 {
 		s.overlap, s.rewrite = true, true
@@ -4665,6 +4680,13 @@ func (c *Compiler) packetRateReports(ctx context.Context, s *Session, qids []uin
 	if c.quotas == nil || len(qids) == 0 {
 		return nil, nil
 	}
+	return c.packetRateReportsUsing(s, qids, group, func(module string, ids []uint32) ([]bess.PacketRateStatus, error) {
+		return c.quotas.PacketRateStatuses(ctx, module, ids...)
+	})
+}
+
+func (c *Compiler) packetRateReportsUsing(s *Session, qids []uint32, group func(...*ie.IE) *ie.IE,
+	readStatuses func(string, []uint32) ([]bess.PacketRateStatus, error)) ([]*ie.IE, error) {
 	type want struct {
 		id     uint32
 		ul, dl uint32
@@ -4702,23 +4724,36 @@ func (c *Compiler) packetRateReports(ctx context.Context, s *Session, qids []uin
 		if len(ids) == 0 {
 			return nil, nil
 		}
-		reading, err := c.quotas.PacketRateStatuses(ctx, module, ids...)
+		reading, err := readStatuses(module, ids)
 		if err != nil {
 			return nil, err
 		}
 		byID := make(map[uint32]bess.PacketRateStatus, len(reading))
 		for _, status := range reading {
-			byID[status.ID] = status
+			if status.ValidityUnixNS != 0 {
+				byID[status.ID] = status
+			}
 		}
 		return byID, nil
 	}
-	ul, err := read(c.cfg.Up.PacketRates, ulIDs)
-	if err != nil {
-		return nil, err
-	}
-	dl, err := read(c.cfg.Down.PacketRates, dlIDs)
-	if err != nil {
-		return nil, err
+	var ul, dl map[uint32]bess.PacketRateStatus
+	if c.cfg.NativePacketRateCapacity != 0 {
+		var err error
+		ul, err = read(c.cfg.Appliance, append(ulIDs, dlIDs...))
+		if err != nil {
+			return nil, err
+		}
+		dl = ul
+	} else {
+		var err error
+		ul, err = read(c.cfg.Up.PacketRates, ulIDs)
+		if err != nil {
+			return nil, err
+		}
+		dl, err = read(c.cfg.Down.PacketRates, dlIDs)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	out := make([]*ie.IE, 0, len(wants))

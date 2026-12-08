@@ -247,14 +247,19 @@ CommandResponse UpfAppliance::InitResources(const upf::pb::UpfApplianceArg &arg)
   bindings_.push_back(init_context().codecs().Bind(*meters_, bess::meter::MakeMeterResourceCodec(*meters_)));
   if (auto r = enroll(meters_.get()); !r)
     return CommandFailure(EEXIST, "%s", r.error().c_str());
+  if (arg.packet_rate_capacity() > (1u << 20))
+    return CommandFailure(EINVAL, "packet_rate_capacity exceeds 1048576");
+  const std::string rates = arg.packet_rate_capacity() ? name() + "/packet_rates" : "";
+  if (!rates.empty()) {
+    auto *resource = packet_rates_.Init(init_context(), rates, arg.packet_rate_capacity(), true);
+    if (auto r = enroll(resource); !r) return CommandFailure(EEXIST, "%s", r.error().c_str());
+  }
   auto init_pdr = [&](Pdr &pdr, const char *table_name, bool dl, size_t tuples)
       -> std::expected<void, std::string> {
     using Table = bess::classifier::ConcurrentMaskedTable;
     using Resource = bess::classifier::MaskedRuleResource;
     const size_t key_len = dl ? kPdrDlBytes : kPdrUlBytes;
-    // The compiler's shared result layout (session.go pdrResult): the
-    // packet_rate_id at 20 is always 0 here (the appliance has no PacketRate
-    // store) and the DL steering policy id follows at 24.
+    // Shared result layout: packet rate at 20, DL steering policy at 24.
     const size_t record_size = dl ? 28 : 24;
     pdr.table_lease = memory.LeaseFor<Table>(table_name, static_cast<uint32_t>(key_len), tuples, init_context().rcu());
     auto table = Table::Create(key_len, tuples, init_context().rcu());
@@ -272,25 +277,31 @@ CommandResponse UpfAppliance::InitResources(const upf::pb::UpfApplianceArg &arg)
           std::make_unique<bess::classifier::RecordArena>(record_size, init_context().rcu())));
     auto *records_raw = records_owner->get();
     pdr.records = std::shared_ptr<bess::classifier::RecordArena>(std::move(records_owner), records_raw);
-    auto check = [record_size](const Resource::Value &v) -> Resource::Result {
+    const bool rate_enabled = !rates.empty();
+    auto check = [record_size, rate_enabled](const Resource::Value &v) -> Resource::Result {
       if (!bess::IsValidGateValue(v.gate)) return std::unexpected("invalid gate");
       if (v.result.size() > record_size) return std::unexpected("PDR result too large");
+      if (v.result.size() > 20 && v.result.size() < 24) return std::unexpected("truncated packet-rate id");
+      if (!rate_enabled && Read32(v.result, 20)) return std::unexpected("packet rates are disabled");
       return {};
     };
     pdr.resource = std::make_unique<Resource>(name() + "/" + table_name, Resource::Hooks{
       .table = [&pdr] { return pdr.table; },
       .check_value = check,
-      .references = [this](const Resource::Value &v) {
+      .references = [this, rates](const Resource::Value &v) {
         std::vector<dataplane::Reference> refs;
         for (size_t offset : {size_t{4}, size_t{8}, size_t{12}}) {
           const uint32_t id = Read32(v.result, offset);
           if (id) refs.push_back({name() + (offset == 12 ? "/next_hops" : "/meters"),
                                  dataplane::EncodeKey(Id(id))});
         }
+        if (const uint32_t id = Read32(v.result, 20))
+          refs.push_back({rates, dataplane::EncodeKey(PacketRateId(id))});
         return refs;
       },
       .records = pdr.records,
-      .may_reference = {name() + "/meters", name() + "/next_hops"}});
+      .may_reference = rate_enabled ? std::vector<std::string>{name() + "/meters", name() + "/next_hops", rates}
+                                    : std::vector<std::string>{name() + "/meters", name() + "/next_hops"}});
     bindings_.push_back(init_context().codecs().Bind(*pdr.resource,
       std::make_shared<bess::framework::TypedCodec<bess::pb::WildcardMatchRuleKey, bess::pb::WildcardMatchRuleValue>>(
         [dl](const auto &key) { return PdrKey(key, dl); },
@@ -594,7 +605,8 @@ CommandResponse UpfAppliance::InitSessions(
       .capacity = arg.session().capacity() ? arg.session().capacity() : 65536,
       .max_actions = arg.session().max_actions() ? arg.session().max_actions() : 4,
       .max_qers = arg.session().max_qers() ? arg.session().max_qers() : 4,
-      .max_action_id = capacity_};
+      .max_action_id = capacity_,
+      .packet_rates = arg.packet_rate_capacity() != 0};
   if (limits.capacity > SessionResource::kMaxCapacity ||
       limits.max_actions > SessionResource::kMaxActions || limits.max_qers > SessionResource::kMaxQers)
     return CommandFailure(EINVAL, "session capacity (at most %zu), max_actions (1..%zu) or "
@@ -623,7 +635,8 @@ CommandResponse UpfAppliance::InitSessions(
       std::move(lease),
       std::make_unique<SessionResource>(name() + "/sessions", name() + "/next_hops",
                                         name() + "/meters", limits, *pdr_ul_.table,
-                                        *pdr_dl_.table, *fteid_resource_, init_context().rcu()));
+                                        *pdr_dl_.table, *fteid_resource_, init_context().rcu(),
+                                        arg.packet_rate_capacity() ? name() + "/packet_rates" : ""));
   bindings_.push_back(init_context().codecs().Bind(
       *sessions_,
       std::make_shared<bess::framework::TypedCodec<upf::pb::UpfSessionKey, upf::pb::UpfSession>>(
@@ -657,6 +670,7 @@ void UpfAppliance::ReleaseResources() {
   bindings_.clear();
   // The session store before the tables and F-TEID index it drives.
   sessions_.reset();
+  packet_rates_.Reset();
   pdr_ul_.resource.reset(); pdr_dl_.resource.reset();
   pdr_ul_.table.reset(); pdr_dl_.table.reset();
   pdr_ul_.records.reset(); pdr_dl_.records.reset();
@@ -673,6 +687,12 @@ void UpfAppliance::ReleaseResources() {
   changes_ul_.reset(); changes_dl_.reset();
   fteid_resource_.reset(); fteids_.reset(); entries_.reset();
   meters_.reset(); errors_.reset(); end_markers_.reset();
+}
+
+CommandResponse UpfAppliance::CommandGetStatus(const upf::pb::PacketRateCommandGetStatusArg &arg) {
+  if (packet_rates_.capacity() == 0) return CommandFailure(ENOTSUP, "packet rates are disabled");
+  if (arg.ids_size() > (1 << 20)) return CommandFailure(EINVAL, "too many packet-rate ids");
+  return CommandSuccess(packet_rates_.Read(arg));
 }
 
 CommandResponse UpfAppliance::CommandGetCounts(const upf::pb::UrrCountCommandGetCountsArg &arg) {

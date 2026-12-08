@@ -17,6 +17,7 @@ modules:
       # buffer_counters only (URR cells live in the sessions): ActionIds
       # 1..capacity; one worker plane, 16 B per id.
       counters: {capacity: 65536, worker_planes: 1}
+      packet_rate_capacity: 65536 # shared UL/DL directional quota IDs
       pdr_ul: {max_tuples: 32}
       pdr_dl: {max_tuples: 32}
       # Feeds upfd's GTP-U path monitor (-gtpu-path-monitor, on by default).

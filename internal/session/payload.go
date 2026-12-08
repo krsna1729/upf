@@ -114,6 +114,7 @@ type SessionAction struct {
 	SteeringPolicyID *uint32      `json:"steering_policy_id,omitempty"`
 	PDRQER           *uint32      `json:"pdr_qer,omitempty"`
 	SessionQER       *uint32      `json:"session_qer,omitempty"`
+	PacketRateID     uint32       `json:"packet_rate_id,omitempty"`
 }
 type SessionPDR struct {
 	Downlink bool        `json:"downlink"`

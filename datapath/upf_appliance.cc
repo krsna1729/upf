@@ -17,6 +17,7 @@ const ResourceTables UpfAppliance::resource_tables = {
     ResourceTable::Map<bess::pb::WildcardMatchRuleKey, bess::pb::WildcardMatchRuleValue>("pdr_ul"),
     ResourceTable::Map<bess::pb::WildcardMatchRuleKey, bess::pb::WildcardMatchRuleValue>("pdr_dl"),
     ResourceTable::Map<bess::pb::MeterIdKey, bess::pb::MeterPolicyValue>("meters").Rebuilds(),
+    ResourceTable::Map<upb::PacketRateKey, upb::PacketRateValue>("packet_rates"),
     ResourceTable::Map<upb::CounterKey, upb::CounterEntry>("counters_ul"),
     ResourceTable::Map<upb::CounterKey, upb::CounterEntry>("counters_dl"),
     ResourceTable::Map<upb::CounterKey, upb::CounterEntry>("buffer_counters"),
@@ -41,6 +42,7 @@ const ResourceTables UpfAppliance::resource_tables = {
 const ResourceTables UpfSessionAppliance::resource_tables = {
     ResourceTable::Map<upb::UpfSessionKey, upb::UpfSession>("sessions"),
     ResourceTable::Map<bess::pb::MeterIdKey, bess::pb::MeterPolicyValue>("meters").Rebuilds(),
+    ResourceTable::Map<upb::PacketRateKey, upb::PacketRateValue>("packet_rates"),
     ResourceTable::Map<upb::CounterKey, upb::CounterEntry>("buffer_counters"),
     ResourceTable::Map<upb::AtsssSteeringPolicyKey, upb::AtsssSteeringPolicy>("policies"),
     ResourceTable::Map<upb::AtsssAccessHealthKey, upb::AtsssAccessHealth>("health"),
@@ -60,6 +62,7 @@ const ResourceTables UpfSessionAppliance::resource_tables = {
 const Commands UpfAppliance::cmds = {
     {"get_counts", "upf.pb.UrrCountCommandGetCountsArg", MODULE_CMD_FUNC(&UpfAppliance::CommandGetCounts), Command::THREAD_SAFE, "upf.pb.UrrCountCommandGetCountsResponse"},
     {"get_changes", "upf.pb.UrrCountCommandGetChangesArg", MODULE_CMD_FUNC(&UpfAppliance::CommandGetChanges), Command::THREAD_SAFE, "upf.pb.UrrCountCommandGetChangesResponse"},
+    {"get_status", "upf.pb.PacketRateCommandGetStatusArg", MODULE_CMD_FUNC(&UpfAppliance::CommandGetStatus), Command::THREAD_SAFE, "upf.pb.PacketRateCommandGetStatusResponse"},
     {"drain_errors", "upf.pb.GtpuResponderCommandDrainErrorsArg", MODULE_CMD_FUNC(&UpfAppliance::CommandDrainErrors), Command::THREAD_SAFE, "upf.pb.GtpuResponderCommandDrainErrorsResponse"},
     {"drain_end_markers", "upf.pb.GtpuResponderCommandDrainEndMarkersArg", MODULE_CMD_FUNC(&UpfAppliance::CommandDrainEndMarkers), Command::THREAD_SAFE, "upf.pb.GtpuResponderCommandDrainEndMarkersResponse"},
     {"drain_echo_responses", "upf.pb.GtpuResponderCommandDrainEchoResponsesArg", MODULE_CMD_FUNC(&UpfAppliance::CommandDrainEchoResponses), Command::THREAD_SAFE, "upf.pb.GtpuResponderCommandDrainEchoResponsesResponse"},
@@ -234,7 +237,7 @@ CommandResponse UpfAppliance::CommandGetDrops(const bess::pb::EmptyArg &) {
     "arp_unknown", "nd_unknown", "neighbor_input_full", "neighbor_tx_full", "neighbor_alloc",
     "neighbor_publish", "buffer_evicted", "buffer_expired", "buffer_dropped",
     "buffer_request_full", "buffer_state_full", "neighbor_consumed",
-    "end_marker_relay_unsent", "session_gone", "control_echo_response"};
+    "end_marker_relay_unsent", "session_gone", "control_echo_response", "packet_rate"};
   static_assert(std::size(names) == static_cast<size_t>(Reason::kCount));
   upb::UpfApplianceCommandGetDropsResponse out;
   for (size_t i = 0; i < std::size(names); ++i) {

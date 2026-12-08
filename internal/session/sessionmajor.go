@@ -45,6 +45,9 @@ func (t sessionTarget) SweepResources() []string {
 	if t.cfg.Atsss != "" {
 		names = append(names, t.Resource(Policies))
 	}
+	if rates := t.Resource(PacketRatesUplink); rates != "" {
+		names = append(names, rates)
+	}
 	if b := t.cfg.Buffering; b != nil && b.Store != "" && b.Counter != "" {
 		names = append(names, t.Resource(BufferCounters), t.Resource(Flows))
 	}
@@ -128,16 +131,33 @@ func (c *Compiler) foldSessionLocked(s *Session, changes []bess.Change, mode ses
 		mine[c.res(t)] = t
 	}
 	sessionsRes := c.cfg.Appliance + "/sessions"
-	// Reserve the first slot for the session entry, ahead of its policies.
-	out := make([]bess.Change, 1, len(changes)+1)
+	out := make([]bess.Change, 0, len(changes)+1)
+	rates := c.res(PacketRatesUplink)
+	rateUpsert := func(ch bess.Change) bool {
+		return rates != "" && ch.Resource == rates && ch.Value != nil
+	}
+	// Publish new quotas before the entry that names them, and erase old
+	// quotas only after the entry no longer names them.
+	for _, ch := range changes {
+		if rateUpsert(ch) {
+			out = append(out, ch)
+		}
+	}
+	entryAt := len(out)
+	if mode != keepSessionEntry {
+		out = append(out, bess.Change{})
+	}
 	for _, ch := range changes {
 		if _, ok := mine[ch.Resource]; ok {
+			continue
+		}
+		if rateUpsert(ch) {
 			continue
 		}
 		out = append(out, ch)
 	}
 	if mode == keepSessionEntry {
-		return out[1:], nil
+		return out, nil
 	}
 	value, positions, err := c.sessionValue(s, changes, mine)
 	if err != nil {
@@ -173,8 +193,7 @@ func (c *Compiler) foldSessionLocked(s *Session, changes []bess.Change, mode ses
 		}
 		out[i].Value = bess.Fields(v)
 	}
-	// The entry first: a policy's tunnels are positions in it.
-	out[0] = bess.Change{Resource: sessionsRes,
+	out[entryAt] = bess.Change{Resource: sessionsRes,
 		Key: bess.Fields(SessionKey{SessionID: s.sessionID}), Value: bess.Fields(value)}
 	return out, nil
 }
@@ -283,6 +302,7 @@ func (c *Compiler) sessionValue(s *Session, writes []bess.Change, mine map[strin
 			a.NextHopID = &nextHop
 			domain := binary.BigEndian.Uint32(result[resultRouteDomain:])
 			a.RouteDomain = &domain
+			a.PacketRateID = binary.BigEndian.Uint32(result[resultPacketRate:])
 			if down && len(result) >= resultSteeringID+4 {
 				policy := binary.BigEndian.Uint32(result[resultSteeringID:])
 				a.SteeringPolicyID = &policy

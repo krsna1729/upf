@@ -15,6 +15,7 @@ modules:
       # ActionIds 1..capacity for the three counter banks; one worker plane
       # (the module runs on one worker): 16 B per id per bank.
       counters: {capacity: 65536, worker_planes: 1}
+      packet_rate_capacity: 65536 # shared UL/DL directional quota IDs
       pdr_ul: {max_tuples: 32}
       pdr_dl: {max_tuples: 32}
       # Feeds upfd's GTP-U path monitor (-gtpu-path-monitor, on by default).

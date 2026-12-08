@@ -233,11 +233,13 @@ void UpfAppliance::ClassifyPdr(bess::PacketBatch *batch, State *states, size_t n
       __builtin_prefetch(configs[k]);
       continue;
     }
+    if (match.gate == 1) s.held_pdr_domain = s.route_domain;
     const auto r = pdr.records->Lookup(result);
     const auto *b = reinterpret_cast<const uint8_t *>(r.data());
     s.action_id = gtpu::GetWire32(b);
     s.meters[0] = gtpu::GetWire32(b + 4); s.meters[1] = gtpu::GetWire32(b + 8);
     s.next_hop_id = gtpu::GetWire32(b + 12); s.route_domain = gtpu::GetWire32(b + 16);
+    s.packet_rate_id = gtpu::GetWire32(b + 20);
     s.policy_id = dl ? gtpu::GetWire32(b + 24) : 0;
     s.direction = dl ? 1 : 0;
   }
@@ -251,6 +253,8 @@ void UpfAppliance::BindSession(State &s, const ActionConfig &c, bool dl) const n
   s.meters[0] = c.meter[0]; s.meters[1] = c.meter[1];
   s.next_hop_id = c.next_hop_id; s.route_domain = c.route_domain;
   s.policy_id = dl ? c.policy_id : 0;
+  s.packet_rate_id = c.cell & ActionConfig::kHasRate ?
+      sessions_->Rate(s.session_id, s.version, s.action_index) : 0;
   s.cell = c.cell;
   s.direction = dl ? 1 : 0;
 }
@@ -415,9 +419,12 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
       }
     }
     for (size_t i = 0; i < n; ++i) {
-      if (Active(states[i])) {
-        ++color_counts[states[i].direction][colors[i] == meter::MeterColor::kYellow ? 1 : 0];
-      }
+      auto &s = states[i];
+      if (!Active(s)) continue;
+      ++color_counts[s.direction][colors[i] == meter::MeterColor::kYellow ? 1 : 0];
+      // Packet-rate policing follows byte meters and precedes URR counting.
+      if (s.packet_rate_id && !packet_rates_.Allows(s.packet_rate_id, ctx->current_ns, /*allow_missing=*/false))
+        Drop(s, Reason::kPacketRate);
     }
     for (size_t direction = 0; direction < 2; ++direction) {
       for (size_t color = 0; color < 3; ++color) {
@@ -555,6 +562,23 @@ void UpfAppliance::Resume(Context *ctx, bess::PacketBatch *batch, State *states,
     auto &s = states[i];
     s.lane = s.direction ? Lane::kDl : Lane::kUl;
     if (session_layout_ && !RebindSession(s)) Drop(s, Reason::kSessionGone);
+  }
+  if (!session_layout_ && packet_rates_.capacity()) {
+    // A held packet can outlive the quota it arrived with, including ID reuse.
+    // Resolve the current rule for its action before charging any allowance.
+    uint32_t previous[kBurst];
+    for (size_t i = 0; i < n; ++i) {
+      previous[i] = states[i].action_id;
+      states[i].route_domain = states[i].held_pdr_domain;
+    }
+    ClassifyPdr(batch, states, n, false);
+    ClassifyPdr(batch, states, n, true);
+    for (size_t i = 0; i < n; ++i) {
+      auto &s = states[i];
+      if (s.lane == Lane::kDrop) continue;
+      if (s.action_id != previous[i]) Drop(s, Reason::kSessionGone);
+      else if (s.lane == Lane::kBuffer) s.lane = s.direction ? Lane::kDl : Lane::kUl;
+    }
   }
   MeterCountRoute(ctx, batch, states, n);
   Transport(batch, states, n);
