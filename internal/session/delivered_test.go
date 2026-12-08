@@ -139,7 +139,10 @@ func TestTheTerminationReportFromAnEraseMatchesOneFromAReading(t *testing.T) {
 	if len(rec.calls) != reads {
 		t.Fatalf("the erase report made %d counter reads, want none", len(rec.calls)-reads)
 	}
-	fromRead := c.terminationReports(context.Background(), s, now)
+	fromRead, err := c.terminationReports(context.Background(), s, now)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if len(fromErase) != len(fromRead) {
 		t.Fatalf("the erase report has %d IEs, the reading %d", len(fromErase), len(fromRead))

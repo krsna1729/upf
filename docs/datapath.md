@@ -215,9 +215,14 @@ aged pool sized by `session.capacity`. `get_counts` keeps `table=counters_ul|cou
 read non-destructively from the session's own cell slots under the lock the
 reservation already holds, bounded by `kMaxActions` per direction and stamped
 with one read time. It travels back as the applied operation's `observed`
-bytes (BESS D-210), so a termination report needs no `get_counts` round trip
-before the erase; the command remains for reads that do not remove the
-session. A client that does not read the bytes is unaffected. Evidence:
+bytes (BESS D-210). upfd skips the pre-erase `get_counts` round trip only
+when the daemon exposes both the plugin's `SessionEraseCounts` type through
+`GetSchema` and the control reply's `observed` field through gRPC reflection.
+The check is cached when upfd reads the schema, not made per deletion.
+Older daemons and builds without reflection use the pre-erase counter read.
+If that read fails on session-major, upfd refuses the deletion rather than
+erasing the last counters.
+The command remains for reads that do not remove the session. Evidence:
 `SessionStore.ErasingReportsTheSessionsCounters` (the erase's bytes equal a
 `Counts` read taken immediately before, both directions).
 

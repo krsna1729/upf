@@ -1529,13 +1529,12 @@ func (c *Compiler) ConfirmReport(ctx context.Context, r Report) {
 // URR goes with the session. The reading happens before the dataplane erases
 // the session's rules; the caller sends the answer only if the erase succeeds.
 // The caller calls it for a session with a URR.
-func (c *Compiler) terminationReports(ctx context.Context, s *Session, now time.Time) []*ie.IE {
+func (c *Compiler) terminationReports(ctx context.Context, s *Session, now time.Time) ([]*ie.IE, error) {
 	windows, err := c.windowsOf(ctx, s, nil, now, sinceDelivery)
 	if err != nil {
-		c.log.Warn("session: no termination usage report", "seid", s.LocalSEID, "error", err)
-		return nil
+		return nil, err
 	}
-	return usageReports(ie.UsageReportWithinSessionDeletionResponse, TriggerTermination, windows)
+	return usageReports(ie.UsageReportWithinSessionDeletionResponse, TriggerTermination, windows), nil
 }
 
 // terminationReportsFrom builds the deletion's usage report from what the
