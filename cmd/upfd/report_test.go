@@ -611,8 +611,32 @@ func TestTheReportQueueIsBoundedPerSession(t *testing.T) {
 	// The sessions with reports waiting are visited in SEID order, so a session
 	// that keeps failing delays only itself.
 	q.add(session.Report{SEID: 2, URRID: 7})
-	if got := q.seids(); len(got) != 2 || got[0] != 1 || got[1] != 2 {
+	if got := q.candidates(true, nil); len(got) != 2 || got[0] != 1 || got[1] != 2 {
 		t.Errorf("the queue's sessions are %v, want [1 2]", got)
+	}
+}
+
+func TestReportWakeupVisitsOnlyAffectedQueueHeads(t *testing.T) {
+	now := time.Unix(1, 0)
+	for _, held := range []uint64{64, 8000} {
+		q := newReportQueue()
+		for seid := uint64(1); seid <= held; seid++ {
+			q.add(session.Report{SEID: seid, URRID: 7})
+			q.sent(seid, now, time.Hour)
+		}
+		if got := q.candidates(false, nil); len(got) != 0 {
+			t.Fatalf("%d held sessions: a DDN-only pass visited %d usage heads", held, len(got))
+		}
+		decided := []session.Report{{SEID: held + 1, URRID: 7}, {SEID: held + 1, URRID: 8}}
+		for _, r := range decided {
+			q.add(r)
+		}
+		if got := q.candidates(false, decided); !slices.Equal(got, []uint64{held + 1}) {
+			t.Fatalf("%d held sessions: an event deciding two reports for one session visited %d heads, want one", held, len(got))
+		}
+		if got := q.candidates(true, nil); uint64(len(got)) != held+1 {
+			t.Fatalf("%d held sessions: usage tick visited %d heads, want %d", held, len(got), held+1)
+		}
 	}
 }
 

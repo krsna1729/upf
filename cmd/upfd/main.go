@@ -616,16 +616,24 @@ func (q *reportQueue) absorb(r session.Report) bool {
 	return true
 }
 
-// seids is every session with a report waiting, low SEID first: a drain visits
-// them in the order their sessions were established, and a session that keeps
-// failing does not delay the others.
-func (q *reportQueue) seids() []uint64 {
-	out := make([]uint64, 0, len(q.held))
-	for seid := range q.held {
-		out = append(out, seid)
+// candidates sweeps held sessions only on the usage tick. An event pass
+// considers only sessions with a new decision, once each, in SEID order.
+func (q *reportQueue) candidates(usage bool, decided []session.Report) []uint64 {
+	var out []uint64
+	if usage {
+		// scale: bounded by held sessions, once per usage tick.
+		out = make([]uint64, 0, len(q.held))
+		for seid := range q.held {
+			out = append(out, seid)
+		}
+	} else if len(decided) != 0 {
+		out = make([]uint64, 0, len(decided))
+		for _, r := range decided {
+			out = append(out, r.SEID)
+		}
 	}
 	slices.Sort(out)
-	return out
+	return slices.Compact(out)
 }
 
 // head is the report the session has owed its SMF longest, with how many times
@@ -835,7 +843,7 @@ func reportLoop(ctx context.Context, sessions *session.Compiler, sender reportSe
 		// if more wakeups arrive before it.
 		now = time.Now()
 		var due []heldReport
-		for _, seid := range queue.seids() {
+		for _, seid := range queue.candidates(usage, decided) {
 			if !sessions.Holds(seid) {
 				// The session ended while these reports waited: the deletion's
 				// termination report carried their usage (finding 20), so they
