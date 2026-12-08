@@ -11,7 +11,7 @@ WORK=$(mktemp -d "$TMPDIR/upf-bindings-XXXXXX")
 WORK=$(cd "$WORK" && pwd)
 export GLOG_log_dir=$WORK
 PLUG=${PLUG:-$ROOT/datapath/build}
-GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} mise which go 2>/dev/null || echo go)}
+GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
 BESSCTL=$STAGE/bin/bessctl
 cd "$ROOT"
 

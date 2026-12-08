@@ -32,7 +32,7 @@ export GLOG_log_dir=${GLOG_log_dir:-$TMPDIR/glog}
 mkdir -p "$GLOG_log_dir"
 PLUG=${PLUG:-$ROOT/datapath/build}
 GRAPH=${GRAPH:-$ROOT/deploy/session-instances.yaml}
-GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} mise which go 2>/dev/null || echo go)}
+GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
 SECONDS_RUN=${SECONDS_RUN:-3}
 
 BESSCTL=$STAGE/bin/bessctl
@@ -59,7 +59,7 @@ bessd_apply "$GRAPH"
 # two exits counted. Run from the repository root so the module and its
 # workspace resolve.
 cd "$ROOT"
-MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} UPF_BESS_TARGET=$SERVER \
+MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} UPF_BESS_TARGET=$SERVER \
   $GO test "${GO_TEST_EXEC[@]}" ./internal/session/ -run 'TestLiveTwoInstancesRouteIndependently' -count=1 -v
 
 # The packet half: the G-PDUs' own bytes, per dump (the helper is shared with

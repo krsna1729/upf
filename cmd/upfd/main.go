@@ -478,11 +478,8 @@ func run() error {
 		}()
 	}
 
-	// The usage reporting loop: nothing else calls Evaluate, so without this
-	// run a URR measures and reports nothing at all (TS 29.244 5.2.2.2.1 --
-	// the UP function is what watches the counters, and a quota nobody reads
-	// never stops the traffic). It walks every session on each tick and sends
-	// what each URR owes over N4, one report at a time.
+	// The report loop polls for traffic and deadline work every interval.
+	// Without it, autonomous usage reports and quota enforcement do not run.
 	reports := &reportStats{}
 	if *urrInterval > 0 && compiler != nil {
 		go reportLoop(ctx, compiler, srv, *urrInterval, reports, log)
@@ -660,12 +657,11 @@ func (q *reportQueue) sent(seid uint64, now time.Time, backoff time.Duration) {
 	}
 	queue[0].attempts++
 	queue[0].next = now.Add(backoff)
-	q.held[seid] = queue
 }
 
-// reportLoop evaluates every session on each tick, decides what the SMF must
-// hear, and sends it: a report the SMF has not answered is kept and tried again
-// on the next tick, before that session's newer ones (see reportQueue).
+// reportLoop evaluates selected usage work on each tick and sends reports.
+// An unanswered report waits out its backoff and stays ahead of newer
+// reports for the same session (see reportQueue).
 func reportLoop(ctx context.Context, sessions *session.Compiler, sender reportSender, every time.Duration,
 	reports *reportStats, log *slog.Logger) {
 	ticker := time.NewTicker(every)

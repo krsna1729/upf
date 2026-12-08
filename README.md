@@ -128,9 +128,11 @@ or loopback. For a bessd on another host, give the following:
 key exchange by default. N3, N4 and N9 are 3GPP interfaces and are not covered
 here.
 
-`ci/session-path.sh` exercises a PFCP-programmed session on both synthetic
-packet chains and checks the End Marker. `ci/veth-port.sh` exercises a
-compiler-programmed session and routed egress on a real veth.
+`ci/session-path.sh` drives a session through the compiler and BESS SDK on
+both synthetic packet chains and checks the End Marker. `ci/n4-path.sh`
+establishes a session over PFCP and checks both directions and restart
+behavior. `ci/veth-port.sh` exercises a compiler-programmed session and
+routed egress on a real veth.
 `ci/veth-layouts.sh` exercises nine one-to-four-PMD attachment layouts, each as
 the production-shaped graph with one compiler holding every permitted
 scenario's sessions (Modes 1 to 6 and N19, set up over N4): each scenario's real N3/N9
@@ -192,6 +194,11 @@ Run the lane that proves the path you touched:
 | `ci/session-instances.sh` | one subscriber address served by two network instances, each with its own F-TEID and exit |
 | `ci/atsss-steer.sh` | a MAR's two accesses, the health table, policy update and erase; every window byte-checked |
 | `ci/bench-n4.sh` | the N4 envelope: establish / modify / delete rates |
+
+Push and pull request checks and the nightly run execute `ci/n4-path.sh` and
+`ci/session-report.sh` for `UPF_TARGET=graph`, `appliance` and `session-major`.
+The weekly evidence run includes the root-only veth lanes; they do not run
+on pushes, pull requests or the nightly run.
 
 Every lane starts its own `bessd` on free ports, writes under `build/run/`, and
 fails unless the daemon shuts down cleanly and stays within its memory row.

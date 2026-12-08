@@ -47,7 +47,7 @@ bessd_apply "$ROOT/deploy/session-live.yaml"
 # The test needs the Go toolchain CI pins; run it from the repository root so
 # the module and its workspace resolve.
 cd "$ROOT"
-MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} UPF_BESS_TARGET=$SERVER \
+MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} UPF_BESS_TARGET=$SERVER \
   $GO test "${GO_TEST_EXEC[@]}" ./internal/session/ -run 'TestLiveSessionProgramsTheDaemon|TestLiveStartupSweepErasesStaleSessions|TestLiveSessionSharedRecords|TestLiveSessionSharesOneFTEIDPerCHOOSEID|TestLiveQERDirectionalMetersRemainDeletable' -count=1 -v -cover || {
   echo "session-live: failed; the daemon's log is $LOG" >&2
   exit 1
@@ -56,7 +56,7 @@ MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} UPF_BESS_TARGET=$SERVER \
 # The client's own tests: the schema is the contract, and they check it against
 # the daemon that is up. Coverage is asked for here rather than in the unit run,
 # because without a daemon these tests skip and the package reports nothing.
-MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} UPF_BESS_TARGET=$SERVER \
+MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} UPF_BESS_TARGET=$SERVER \
   $GO test "${GO_TEST_EXEC[@]}" ./internal/bess/ -run 'TestLive' -count=1 -v -cover || {
   echo "session-live: the client's live tests failed; the daemon's log is $LOG" >&2
   exit 1
@@ -66,7 +66,7 @@ MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} UPF_BESS_TARGET=$SERVER \
 # a real transaction behind it, and the schema-driven message building. Their
 # numbers are what the role of each fake-free part is judged by (docs/design.md,
 # "Where that time goes").
-MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} UPF_BESS_TARGET=$SERVER \
+MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} UPF_BESS_TARGET=$SERVER \
   $GO test "${GO_TEST_EXEC[@]}" ./internal/session/ ./internal/bess/ -run '^$' -bench 'BenchmarkLive' \
   -benchtime "${LIVE_BENCHTIME:-200x}" -benchmem || {
   echo "session-live: a live benchmark failed; the daemon's log is $LOG" >&2

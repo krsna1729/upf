@@ -15,7 +15,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/ci/dumphex.sh"
 PLUG=${PLUG:-$ROOT/datapath/build}
 GRAPH=${GRAPH:-$ROOT/deploy/atsss-steer.yaml}
-GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} mise which go 2>/dev/null || echo go)}
+GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
 
 mkdir -p "$ROOT/build/run"
 WORK=$(mktemp -d "$ROOT/build/run/atsss-steer-XXXXXX")
@@ -63,7 +63,7 @@ OFFSET=0
 
 (
   cd "$ROOT"
-  MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} GOWORK=off \
+  MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} GOWORK=off \
     "$GO" run ./ci/atssssteer -target "$SERVER" -handshake "$WORK"
 ) >"$DRIVER_LOG" 2>&1 &
 DRIVER=$!

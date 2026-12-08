@@ -35,7 +35,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/ci/bess-env.sh"
 . "$ROOT/ci/cntc/env.sh"
 PLUG=${PLUG:-$ROOT/datapath/build}
-GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} mise which go 2>/dev/null || echo go)}
+GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
 export GOWORK=off
 CNTC_DIR=${CNTC_DIR:-$ROOT/.scratch/CNTC}
 PS=$CNTC_DIR/third_party/pfcpsim

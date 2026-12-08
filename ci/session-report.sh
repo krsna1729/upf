@@ -27,17 +27,16 @@ case "$TARGET" in
   graph) DEFAULT_GRAPH=$ROOT/deploy/session-path.yaml ;;
   appliance) DEFAULT_GRAPH=$ROOT/deploy/session-path-appliance.yaml ;;
   session-major) DEFAULT_GRAPH=$ROOT/deploy/session-path-session-major.yaml ;;
-  *) echo "TARGET must be graph, appliance or session-major" >&2; exit 2 ;;
+  *) echo "UPF_TARGET must be graph, appliance or session-major" >&2; exit 2 ;;
 esac
 GRAPH=${GRAPH:-$DEFAULT_GRAPH}
 export TMPDIR=${TMPDIR:-$ROOT/build/run}
 mkdir -p "$TMPDIR"
 export GLOG_log_dir=${GLOG_log_dir:-$TMPDIR/glog}
 mkdir -p "$GLOG_log_dir"
-GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} mise which go 2>/dev/null || echo go)}
+GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
 
 TICK=${TICK:-1s}
-BESSCTL=$STAGE/bin/bessctl
 
 WORK=$(mktemp -d "$TMPDIR/upf-session-report-XXXXXX")
 LOG=$WORK/bessd.log
@@ -80,7 +79,7 @@ kill -0 "$UPFD_PID" 2>/dev/null || {
 
 # The SMF's half: it establishes the measured session, receives the report and
 # answers it -- the answer is the acknowledgement the controller logs.
-MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} UPF_N4_TARGET=127.0.0.1:$N4_PORT \
+MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} UPF_N4_TARGET=127.0.0.1:$N4_PORT \
   $GO test "${GO_TEST_EXEC[@]}" "$ROOT/internal/n4/" -run 'TestLiveUsageReportReachesTheSMF' -count=1 -v || {
   echo "session-report: the reporting test failed; upfd's log follows" >&2
   cat "$UPFD_LOG" >&2

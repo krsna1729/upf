@@ -67,8 +67,10 @@ Each miss below passed every unit test and lane, and showed only at
 4. **No per-tick O(N) under the session lock.** Both ticks once walked every
    session under `c.mu`, stalling every establishment (UG-R1), and the decide
    path allocated about four times per measured session per tick (UG-R2).
-   The compiler now keeps the measured and buffering session sets and walks
-   them at most `tickHold` sessions per lock hold (f5ef52b).
+   The compiler keeps the measured set for activity polling and rare End
+   Marker events, and the buffering set for downlink polling. Ordinary usage
+   ticks select dirty, due and retry work instead of walking the measured set.
+   Selected work is paged at most `tickHold` sessions per lock hold.
 5. **Work over many sessions is bounded batches.** The startup sweep and
    the association end apply `sweepBatch` (1000) changes per transaction
    and stop at the first refused batch (9bee0ab, b7a02ae); one transaction

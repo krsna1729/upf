@@ -41,7 +41,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 DPDK_TELEMETRY=${DPDK_TELEMETRY:-$(dirname "$(dirname "$DPDK_LIB")")/usertools/dpdk-telemetry.py}
 PLUG=${PLUG:-$ROOT/datapath/build}
 GRAPH=${GRAPH:-$ROOT/deploy/veth-port.yaml}
-GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} mise which go 2>/dev/null || echo go)}
+GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
 
 VETH=${VETH:-upfv$BASHPID}
 VETH_PEER=${VETH_PEER:-upfp$BASHPID}
@@ -427,7 +427,7 @@ check "the routed outer tunnel carries the FAR's TEID" \
 
 # The compiler's own test for what "per domain" means here: two instances that
 # serve one prefix are two rules for one filter, each keyed on its own domain.
-MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} \
+MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} \
   $GO test "${GO_TEST_EXEC[@]}" "$ROOT/internal/session/" -run '^TestTwoInstancesRouteIndependently$' -count=1 -v \
   >"$WORK/compiler.log" 2>&1 || {
   echo "veth-port: the compiler's per-domain test failed; output follows" >&2

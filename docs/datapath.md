@@ -54,19 +54,18 @@ run from the repository root (substitute the deployed addresses):
 ```
 
 The behavioral lanes choose `UPF_TARGET=graph` (default), `UPF_TARGET=appliance`
-or `UPF_TARGET=session-major` (`deploy/session-path-session-major.yaml`):
-`ci/session-path.sh`, `ci/n4-path.sh`, and `ci/session-report.sh`. `STAGE`,
-`PLUG`, `DPDK_LIB`, `GO`, and `TMPDIR` remain overrides. The appliance arm
-applies `deploy/session-path-appliance.yaml`, whose Sources, Rewrites, Dumps
-and Sinks are external test instrumentation, not appliance internals.
-Both arms assert external packet bytes and counters; only the graph exposes
-the intermediate pre-routing decap frame. The appliance arm checks the
-complete preserved UDP payload at N6 instead. The GBR color-split assertion
-reads the owned module's `bess_upf_meter_packets_total` with `direction=ul`
-and `color=green|yellow|red`; the graph arm retains its meter gate counters.
-Both test manifests include the production outer transport Router. This
-intentionally changes the old graph lane's outer IPv4 TTL expectation from
-64 to 63; the exact DSCP/header byte assertion is identical for both targets.
+or `UPF_TARGET=session-major` for `ci/session-path.sh`, `ci/n4-path.sh` and
+`ci/session-report.sh`. `STAGE`, `PLUG`, `DPDK_LIB`, `GO` and `TMPDIR` remain
+overrides. The appliance and session-major fixtures
+(`deploy/session-path-appliance.yaml` and `deploy/session-path-session-major.yaml`)
+use external Sources, Rewrites, Dumps and Sinks, not appliance internals.
+The graph exposes the pre-routing decap frame; both appliance layouts check
+the preserved UDP payload at N6 instead. The GBR color-split assertion reads
+`bess_upf_meter_packets_total` with `direction=ul` and `color=green|yellow|red`
+for the appliance layouts; the graph uses meter gate counters.
+All three fixtures use outer transport routing (a separate Router in the
+graph, integrated in the appliances), so the same DSCP/header assertion
+expects an outer IPv4 TTL of 63.
 The appliance manifests also carry `relay_tap`, a `UnixSocketPort` through
 which `TestLiveEndMarkerIsRelayedBehindItsGPDUs` writes one N3 burst (G-PDUs,
 then an End Marker) and reads back, in order, what N3 sends toward the

@@ -62,7 +62,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/ci/bess-env.sh"
 PLUG=${PLUG:-$ROOT/datapath/build}
-GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} mise which go 2>/dev/null || echo go)}
+GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
 BESSD=$STAGE/bin/bessd
 BESSCTL=$STAGE/bin/bessctl
 PINGS=${PINGS:-3}
@@ -164,7 +164,7 @@ trap cleanup EXIT
   echo "veth-layouts: build the plugin first: ninja -C datapath/build" >&2
   exit 1
 }
-(cd "$ROOT" && GOWORK=off MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} \
+(cd "$ROOT" && GOWORK=off MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} \
   "$GO" build -o "$WORK/vethlayout" ./ci/vethlayout)
 
 fail() {

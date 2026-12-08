@@ -4,10 +4,10 @@ name: CI
 # same tree every job uses; the pinned SHA is also the cache key, so a pin bump
 # is the only thing that rebuilds it.
 #
-#   push / pull_request   units and GATING_LANES, including the startup
-#                         binding check against the pinned BESS schema.
-#   nightly (03:17 UTC)   CORE_LANES, without root networking, real SMF
-#                         containers, or external checkouts.
+#   push / pull_request   units, GATING_LANES and the real N4 lanes on
+#                         all three layouts.
+#   nightly (03:17 UTC)   CORE_LANES and the same N4 layout coverage, without
+#                         root networking, real SMF containers, or external checkouts.
 #   weekly (Sun 04:42)    ci/verify.sh --benches: every cited lane that can run
 #                         on a hosted runner, the cited benchmarks, and the Go
 #                         race run. The interop and CNTC suites need containers
@@ -30,7 +30,7 @@ on:
     - cron: '42 4 * * 0'   # weekly
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.event.schedule) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 permissions:
@@ -42,8 +42,8 @@ env:
   CCACHE_COMPRESS: 'true'
   CCACHE_BASEDIR: ${{ github.workspace }}
   GO: go
-  # The gate is the PR/push set; nightly adds the rest. Keep both lists at the
-  # top, not inline in a step, so the two tiers stay visible together.
+  # Push/PR and nightly have separate sets plus shared N4 layout coverage.
+  # Root-backed veth lanes run only through the weekly evidence pass.
   GATING_LANES: >-
     ci/smoke-gtpu.sh ci/session-path.sh ci/route-path.sh ci/iface-path.sh
     ci/atsss-steer.sh
@@ -51,10 +51,11 @@ env:
     ci/graph-bindings.sh
   CORE_LANES: >-
     ci/smoke-gtpu.sh ci/session-path.sh ci/route-path.sh ci/iface-path.sh
-    ci/session-instances.sh ci/session-live.sh ci/n4-path.sh
-    ci/session-report.sh
+    ci/session-instances.sh ci/session-live.sh
     ci/meter-compose.sh ci/buffer-path.sh ci/atsss-steer.sh
     ci/subscriber-ipv6.sh ci/gtpu-path-echo.sh
+  N4_LANES: >-
+    ci/n4-path.sh ci/session-report.sh
 
 jobs:
   units:
@@ -94,7 +95,10 @@ jobs:
       - name: Go tests and claims' unit evidence
         run: GO_BIN=go ci/verify.sh --quick
       - name: Shell syntax
-        run: bash -n ci/*.sh ci/interop/*.sh
+        run: |
+          for script in ci/*.sh ci/interop/*.sh; do
+            bash -n "$script"
+          done
 
   verify:
     name: BESS and lanes
@@ -287,8 +291,6 @@ jobs:
 
       - name: Gating lanes (push and pull request)
         if: github.event_name != 'schedule'
-        env:
-          GO: go
         run: |
           for lane in $GATING_LANES; do
             echo "=== $lane"
@@ -297,18 +299,25 @@ jobs:
 
       - name: Nightly core lanes
         if: github.event_name == 'schedule' && github.event.schedule == '17 3 * * *'
-        env:
-          GO: go
         run: |
           for lane in $CORE_LANES; do
             echo "=== $lane"
             "$lane"
           done
 
+      - name: N4 packet and reporting lanes (all layouts)
+        if: github.event_name != 'schedule' || github.event.schedule == '17 3 * * *'
+        run: |
+          for target in graph appliance session-major; do
+            for lane in $N4_LANES; do
+              echo "=== UPF_TARGET=$target $lane"
+              UPF_TARGET="$target" "$lane"
+            done
+          done
+
       - name: Weekly full evidence
         if: github.event_name == 'schedule' && github.event.schedule == '42 4 * * 0'
         env:
-          GO: go
           LANE_TIMEOUT: '1800'
         run: |
           mkdir -p build/run/verify
