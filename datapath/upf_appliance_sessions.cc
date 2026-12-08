@@ -149,9 +149,10 @@ Tunnel ActionConfig::tunnel() const noexcept {
   t.family = qfi & kIpv6 ? 6 : 4;
   std::memcpy(t.local, local, 16);
   std::memcpy(t.peer, peer, 16);
-  t.transport_route_domain = transport_route_domain;
+  t.transport_route_domain = transport_route_domain & ~kPduUplink;
   t.qfi = qfi & kQfi;
   t.has_qfi = qfi & kHasQfi;
+  t.pdu_type = transport_route_domain & kPduUplink ? PduSessionType::kUplink : PduSessionType::kDownlink;
   t.marking = marking;
   return t;
 }
@@ -186,44 +187,6 @@ upf::pb::FteidKey EncodeFteidKey(const upf::datapath::FteidId &id) {
   return key;
 }
 
-std::expected<Tunnel, std::string> DecodeTunnel(const upf::pb::TunnelEntry &value) {
-  if (value.teid() == 0) return std::unexpected("the 'teid' field is required");
-  const size_t length = value.local_address().size();
-  if ((length != 4 && length != 16) || value.peer_address().size() != length)
-    return std::unexpected("local_address and peer_address must both be 4 or 16 bytes");
-  if (value.qfi() > 63) return std::unexpected("invalid 'qfi' field");
-  if (!value.qfi_present() && value.qfi() != 0)
-    return std::unexpected("qfi must be zero when qfi_present is false");
-  if (value.marking() > 0xffff) return std::unexpected("invalid 'marking' field");
-  Tunnel tunnel{};
-  tunnel.teid = value.teid();
-  tunnel.family = length == 4 ? 4 : 6;
-  const size_t offset = length == 4 ? 12 : 0;
-  std::memcpy(tunnel.local + offset, value.local_address().data(), length);
-  std::memcpy(tunnel.peer + offset, value.peer_address().data(), length);
-  const auto zero = [](const uint8_t *a) { return std::all_of(a, a + 16, [](uint8_t b) { return b == 0; }); };
-  if (zero(tunnel.local) || zero(tunnel.peer))
-    return std::unexpected("tunnel addresses must not be unspecified");
-  tunnel.transport_route_domain = value.transport_route_domain();
-  tunnel.qfi = static_cast<uint8_t>(value.qfi());
-  tunnel.has_qfi = value.qfi_present();
-  tunnel.marking = static_cast<uint16_t>(value.marking());
-  return tunnel;
-}
-
-upf::pb::TunnelEntry EncodeTunnel(const Tunnel &tunnel) {
-  upf::pb::TunnelEntry value;
-  value.set_teid(tunnel.teid);
-  const size_t offset = tunnel.family == 4 ? 12 : 0, length = tunnel.family == 4 ? 4 : 16;
-  value.set_local_address(reinterpret_cast<const char *>(tunnel.local + offset), length);
-  value.set_peer_address(reinterpret_cast<const char *>(tunnel.peer + offset), length);
-  value.set_qfi(tunnel.qfi);
-  value.set_qfi_present(tunnel.has_qfi);
-  value.set_marking(tunnel.marking);
-  value.set_transport_route_domain(tunnel.transport_route_domain);
-  return value;
-}
-
 std::expected<SessionValue, std::string> DecodeSession(const upf::pb::UpfSession &in) {
   SessionValue v;
   for (const auto &f : in.fteids()) {
@@ -246,7 +209,7 @@ std::expected<SessionValue, std::string> DecodeSession(const upf::pb::UpfSession
                              .qer = {static_cast<uint8_t>(a.pdr_qer()), static_cast<uint8_t>(a.session_qer())},
                              .count = a.count()};
     if (a.has_tunnel()) {
-      auto t = DecodeTunnel(a.tunnel());
+      auto t = upf::datapath::DecodeTunnel(a.tunnel());
       if (!t) return std::unexpected("tunnel: " + t.error());
       out.tunnel = *t;
     }
@@ -823,7 +786,8 @@ std::expected<dp::Resource::Reservation, std::string> SessionResource::Reserve(c
       const Tunnel &t = *a.tunnel;
       c.cell |= ActionConfig::kHasTunnel;
       c.teid = t.teid;
-      c.transport_route_domain = t.transport_route_domain;
+      c.transport_route_domain =
+          t.transport_route_domain | (t.pdu_type == PduSessionType::kUplink ? ActionConfig::kPduUplink : 0);
       c.marking = t.marking;
       c.qfi = static_cast<uint8_t>((t.qfi & ActionConfig::kQfi) | (t.has_qfi ? ActionConfig::kHasQfi : 0) |
                                    (t.family == 6 ? ActionConfig::kIpv6 : 0));
@@ -969,7 +933,7 @@ upf::pb::UpfSession SessionResource::Read(uint32_t session) const {
     }
     o->set_count(a.cell & ActionConfig::kCount);
     if (a.cell & ActionConfig::kHasRate) o->set_packet_rate_id(Rate(session, m.active, i));
-    if (a.has_tunnel()) *o->mutable_tunnel() = EncodeTunnel(a.tunnel());
+    if (a.has_tunnel()) *o->mutable_tunnel() = upf::datapath::EncodeTunnel(a.tunnel());
   }
   for (const Rule &rule : m.rules) {
     const size_t len = KeyLen(rule.dl);

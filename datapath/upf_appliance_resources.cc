@@ -412,34 +412,9 @@ CommandResponse UpfAppliance::InitResources(const upf::pb::UpfApplianceArg &arg)
           },
           [](const upf::pb::TunnelEntry &value)
               -> std::expected<std::any, std::string> {
-            if (value.teid() == 0)
-              return std::unexpected("the 'teid' field is required");
-            const size_t length = value.local_address().size();
-            if ((length != 4 && length != 16) ||
-                value.peer_address().size() != length)
-              return std::unexpected("local_address and peer_address must both be 4 or 16 bytes");
-            if (value.qfi() > 63)
-              return std::unexpected("invalid 'qfi' field");
-            if (!value.qfi_present() && value.qfi() != 0)
-              return std::unexpected("qfi must be zero when qfi_present is false");
-            if (value.marking() > 0xffff)
-              return std::unexpected("invalid 'marking' field");
-            Tunnel tunnel{};
-            tunnel.teid = value.teid();
-            tunnel.family = length == 4 ? 4 : 6;
-            const size_t offset = length == 4 ? 12 : 0;
-            std::memcpy(tunnel.local + offset, value.local_address().data(), length);
-            std::memcpy(tunnel.peer + offset, value.peer_address().data(), length);
-            if (std::all_of(tunnel.local, tunnel.local + 16,
-                            [](uint8_t byte) { return byte == 0; }) ||
-                std::all_of(tunnel.peer, tunnel.peer + 16,
-                            [](uint8_t byte) { return byte == 0; }))
-              return std::unexpected("tunnel addresses must not be unspecified");
-            tunnel.transport_route_domain = value.transport_route_domain();
-            tunnel.qfi = static_cast<uint8_t>(value.qfi());
-            tunnel.has_qfi = value.qfi_present();
-            tunnel.marking = static_cast<uint16_t>(value.marking());
-            return std::any(tunnel);
+            auto tunnel = upf::datapath::DecodeTunnel(value);
+            if (!tunnel) return std::unexpected(tunnel.error());
+            return std::any(*tunnel);
           },
           [this](const auto &visit) {
             for (size_t i = 1; i <= tunnels_->capacity(); ++i) {
@@ -448,19 +423,7 @@ CommandResponse UpfAppliance::InitResources(const upf::pb::UpfApplianceArg &arg)
               if (tunnel == nullptr) continue;
               upf::pb::TunnelKey key;
               key.set_action_id(id.value());
-              upf::pb::TunnelEntry value;
-              value.set_teid(tunnel->teid);
-              const size_t offset = tunnel->family == 4 ? 12 : 0;
-              const size_t length = tunnel->family == 4 ? 4 : 16;
-              value.set_local_address(
-                  reinterpret_cast<const char *>(tunnel->local + offset), length);
-              value.set_peer_address(
-                  reinterpret_cast<const char *>(tunnel->peer + offset), length);
-              value.set_qfi(tunnel->qfi);
-              value.set_qfi_present(tunnel->has_qfi);
-              value.set_marking(tunnel->marking);
-              value.set_transport_route_domain(tunnel->transport_route_domain);
-              visit(key, value);
+              visit(key, upf::datapath::EncodeTunnel(*tunnel));
             }
           })));
   if (auto r = session_layout_ ? std::expected<void, std::string>() : enroll(tunnel_resource_.get()); !r)

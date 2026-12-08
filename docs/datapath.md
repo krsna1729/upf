@@ -514,13 +514,16 @@ packet that leaves with no outer header — an uplink FAR to N6, where the packe
 is the UE's own — has nothing for the clause to mark, and rewriting the
 subscriber's DSCP there would be a defect rather than a missing feature.
 
-A record with `qfi_present: true` gets an 8-byte PDU Session Container after
-the GTP-U header (TS 29.281 5.2.2.7; its content is TS 38.415's): the E flag is
-set, the optional tail names extension header 0x85, and one 4-byte container
-unit carries the downlink PDU Session Information and QFI in its low six bits.
-This includes QFI 0, which is valid in the 0..63 range (TS 38.415 5.5.3.3).
-`qfi_present` distinguishes it from no QFI; an absent QFI adds no extension
-header.
+A selected record with `qfi_present: true` adds the 4-byte GTP-U optional tail
+and a 4-byte PDU Session Container extension (TS 29.281 5.2.2.7). The tail
+names extension header `0x85`; the container encodes PDU Type in the high
+nibble of its first content octet and QFI in the low six bits of its second
+(TS 38.415 5.5.3.1–5.5.3.3). The compiler sets `pdu_session_uplink` for
+ordinary uplink G-PDUs, including toward N9. Downlink and indirect data
+forwarding use PDU Type 0, even when the forwarding PDR runs in the uplink
+chain (TS 38.415 5.4.1.1). An absent QFI adds no extension; explicit QFI 0
+is valid and adds one. The graph and both appliance layouts use the same
+encoding for the selected tunnel.
 
 ### `gtpu_responder` — gate 2 control and unknown G-PDUs
 

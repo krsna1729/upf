@@ -54,6 +54,7 @@ type TunnelEntry struct {
 	TransportRouteDomain uint32  `json:"transport_route_domain"`
 	QFI                  *uint32 `json:"qfi,omitempty"`
 	QFIPresent           bool    `json:"qfi_present,omitempty"`
+	PduSessionUplink     bool    `json:"pdu_session_uplink,omitempty"`
 	Marking              *uint32 `json:"marking,omitempty"`
 }
 type FlowEntry struct {

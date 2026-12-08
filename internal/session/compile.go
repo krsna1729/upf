@@ -255,7 +255,8 @@ type pdrReq struct {
 	// (TS 29.244 8.2.118, Table 7.5.2.2-2) names for the local F-TEID: "n3"
 	// or "n9" (an N9 or N19 tunnel between UPFs), empty when the PDI carried
 	// none or a type that names no GTP-U endpoint of this UP.
-	reference string
+	reference            string
+	sourceDataForwarding bool
 }
 
 // marReq is one Create MAR or Update MAR (TS 29.244 7.5.2.8): the access
@@ -336,7 +337,8 @@ type farReq struct {
 	// Destination Interface Type (8.2.118) names for the outer header's local
 	// end, as for pdrReq.reference: an Update FAR that names none keeps the
 	// value the session has (Table 7.5.4.3-2 sends it when it changes).
-	reference string
+	reference                            string
+	hasInterfaceType, destDataForwarding bool
 }
 
 // barReq is a Create BAR or Update BAR as the message carried it (TS 29.244
@@ -1378,6 +1380,9 @@ func (c *Compiler) merge(s *Session, pdrs []pdrReq, fars []farReq, bars []barReq
 			// The Destination Interface Type merges like the marking.
 			ext.reference = f.reference
 		}
+		if f.hasInterfaceType {
+			entry.destDataForwarding = f.destDataForwarding
+		}
 		if ext != *c.farExt(entry) {
 			entry.ext = c.st.ownFarExt(s, ext)
 		}
@@ -1613,6 +1618,7 @@ func (c *Compiler) merge(s *Session, pdrs []pdrReq, fars []farReq, bars []barReq
 			// (Table 7.5.4.2-1): only a PDI it carries replaces it. The
 			// F-TEID is carried over below, as for an update that names none.
 			pdr.srcIfc, pdr.ueIPDst, pdr.ext = old.srcIfc, old.ueIPDst, old.ext
+			pdr.sourceDataForwarding = old.sourceDataForwarding
 			if old.hasUEIP {
 				pdr.ue, pdr.hasUEIP = old.ue, true
 				pdr.ue6 = old.ue6
@@ -1622,6 +1628,7 @@ func (c *Compiler) merge(s *Session, pdrs []pdrReq, fars []farReq, bars []barReq
 			pdr.ue6 = c.st.ownUE6(s, p.ue6)
 			pdr.ext = c.st.ownExt(s, pdrExt{fteidIPv4: p.fteidIPv4, fteidIPv6: p.fteidIPv6,
 				instance: p.instance, reference: p.reference, qfis: string(p.qfis)})
+			pdr.sourceDataForwarding = p.sourceDataForwarding
 			pdr.sdfs = c.st.ownSDFs(s, p.sdfs)
 		}
 		var err error
@@ -2257,6 +2264,11 @@ func (c *Compiler) resolve(s *Session) error {
 					errNotExpressible, p.id, qid)
 			}
 			entry := c.policy(q)
+			if entry.hasQFI {
+				// A QER can request QFI insertion in either direction
+				// (TS 29.244 Table 7.5.2.5-1); the last QER naming one wins.
+				p.encapQFI, p.hasEncapQFI = entry.qfi, true
+			}
 			if !p.downlink() {
 				if entry.gateUL == ie.GateStatusClosed {
 					// A closed gate is an instruction to stop, not to hold: it
@@ -2299,16 +2311,6 @@ func (c *Compiler) resolve(s *Session) error {
 					if err := rateQERs(qid, q.rateDL); err != nil {
 						return err
 					}
-				}
-				if entry.hasQFI {
-					// The QER's QFI (8.2.89) is the flow the gNB reads out of
-					// the PDU Session Container of a downlink packet: it goes
-					// into the tunnel record the FAR's outer header creation
-					// writes, so the encap marks every packet of this flow
-					// with the id the SMF programmed (the last QER that names
-					// one, as the meter is the last that polices).
-					p.encapQFI = entry.qfi
-					p.hasEncapQFI = true
 				}
 			}
 		}
@@ -2951,6 +2953,15 @@ func samePDRCounter(old, p *pdr) bool {
 		(old.urrIDs.len() != 0) == (p.urrIDs.len() != 0)
 }
 
+// The PDR's chain does not determine the wire type on a forwarding tunnel:
+// TS 38.415 5.4.1.1 uses DL PDU Session Information for data forwarding in
+// either direction. Access-to-Access is also indirect forwarding without
+// an explicit 3GPP Interface Type (TS 29.244 8.2.2 NOTE 2).
+func (p *pdr) uplinkPDU(f *far) bool {
+	return p.hasEncapQFI && !p.downlink() && f.destIfc != ie.DstInterfaceAccess &&
+		!p.sourceDataForwarding && !f.destDataForwarding
+}
+
 func samePDRTunnel(before *modelSnapshot, s *Session, p *pdr) bool {
 	if before == nil {
 		return false
@@ -2965,7 +2976,7 @@ func samePDRTunnel(before *modelSnapshot, s *Session, p *pdr) bool {
 	}
 	a, b := before.fars().at(old.farID), s.FARs().at(p.farID)
 	return a != nil && b != nil && a.teid == b.teid && a.peer() == b.peer() &&
-		a.hasMarking == b.hasMarking && a.marking == b.marking
+		a.hasMarking == b.hasMarking && a.marking == b.marking && old.uplinkPDU(a) == p.uplinkPDU(b)
 }
 
 func (c *Compiler) sameQERMeter(before *modelSnapshot, q *qer, down bool) bool {
@@ -3778,6 +3789,7 @@ func (c *Compiler) compileModel(s *Session, before *modelSnapshot, wantCreated b
 				qfi := uint32(p.encapQFI)
 				value.QFI = &qfi
 				value.QFIPresent = true
+				value.PduSessionUplink = p.uplinkPDU(far)
 			}
 			if far.hasMarking {
 				// The FAR's Transport Level Marking (8.2.12): the ToS/Traffic
@@ -5306,6 +5318,7 @@ func parsePDI(p *pdrReq, children []*ie.IE) error {
 				return fmt.Errorf("Source Interface Type: %w", err)
 			}
 			p.reference = interfaceTypeReference(v)
+			p.sourceDataForwarding = dataForwardingInterface(v)
 		case ie.UEIPAddress:
 			if err := p.parseUEAddress(c); err != nil {
 				return err
@@ -5615,6 +5628,7 @@ func parseForwardingParameters(f *farReq, fwd []*ie.IE) error {
 				return fmt.Errorf("Destination Interface Type: %w", err)
 			}
 			f.reference = interfaceTypeReference(v)
+			f.hasInterfaceType, f.destDataForwarding = true, dataForwardingInterface(v)
 		}
 	}
 	return nil

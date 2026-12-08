@@ -424,8 +424,8 @@ TEST(GtpuOuterWriter, BuildsIpv4LengthsChecksumDscpQfiAndPreservesInner) {
   for (size_t i = 4; i < inner_length; ++i) inner[i] = static_cast<uint8_t>(i);
   const std::vector<uint8_t> original(inner, inner + inner_length);
   ASSERT_TRUE(upf::datapath::WriteGtpOuterHeaders(frame.data(), 4,
-      local.data(), peer.data(), 0x01020304, 12345, 2152, true, 9, 0x2afc,
-      0x13, inner_length));
+      local.data(), peer.data(), 0x01020304, 12345, 2152, true, 9,
+      upf::PduSessionType::kDownlink, 0x2afc, 0x13, inner_length));
   auto *eth = reinterpret_cast<const bess::utils::Ethernet *>(frame.data());
   EXPECT_EQ(eth->src_addr.ToString(), "00:00:00:00:00:00");
   EXPECT_EQ(eth->dst_addr.ToString(), "00:00:00:00:00:00");
@@ -446,6 +446,7 @@ TEST(GtpuOuterWriter, BuildsIpv4LengthsChecksumDscpQfiAndPreservesInner) {
   EXPECT_EQ(udp[7], 0);
   const uint8_t *gtpu = udp + 8;
   EXPECT_EQ((uint16_t{gtpu[2]} << 8) | gtpu[3], 28);
+  EXPECT_EQ(gtpu[13], 0x00);
   EXPECT_EQ(gtpu[14], 9);
   EXPECT_TRUE(std::equal(original.begin(), original.end(), frame.begin() + headers));
 }
@@ -463,8 +464,8 @@ TEST(GtpuOuterWriter, BuildsIpv6LengthsChecksumHopQfiAndPreservesInner) {
   for (size_t i = 2; i < inner_length; ++i) inner[i] = static_cast<uint8_t>(i);
   const std::vector<uint8_t> original(inner, inner + inner_length);
   ASSERT_TRUE(upf::datapath::WriteGtpOuterHeaders(frame.data(), 6,
-      local.data(), peer.data(), 0x01020304, 12345, 2152, true, 9, 0, 0x13,
-      inner_length));
+      local.data(), peer.data(), 0x01020304, 12345, 2152, true, 9,
+      upf::PduSessionType::kUplink, 0, 0x13, inner_length));
   const uint8_t *ip = frame.data() + 14;
   EXPECT_EQ(ip[7], 64);
   EXPECT_EQ(upf::datapath::GetWire16(ip + 4), 64);
@@ -480,6 +481,7 @@ TEST(GtpuOuterWriter, BuildsIpv6LengthsChecksumHopQfiAndPreservesInner) {
   const uint8_t *gtpu = udp + 8;
   EXPECT_NE(gtpu[0] & 0x04, 0);
   EXPECT_EQ(upf::datapath::GetWire16(gtpu + 2), 48);
+  EXPECT_EQ(gtpu[13], 0x10);
   EXPECT_EQ(gtpu[14], 9);
   EXPECT_TRUE(std::equal(original.begin(), original.end(), frame.begin() + headers));
 }
@@ -494,7 +496,8 @@ TEST(GtpuOuterWriter, EncodesQfiZeroAndOmitsAnAbsentQfi) {
   uint8_t *inner = frame.data() + headers;
   inner[0] = 0x45;
   ASSERT_TRUE(upf::datapath::WriteGtpOuterHeaders(frame.data(), 4,
-      local.data(), peer.data(), 99, 12345, 2152, true, 0, 0, 0, inner_length));
+      local.data(), peer.data(), 99, 12345, 2152, true, 0,
+      upf::PduSessionType::kDownlink, 0, 0, inner_length));
   const uint8_t *gtpu = frame.data() + 14 + 20 + 8;
   EXPECT_NE(gtpu[0] & 0x04, 0);
   EXPECT_EQ(upf::datapath::GetWire16(gtpu + 2), 28);
@@ -504,8 +507,8 @@ TEST(GtpuOuterWriter, EncodesQfiZeroAndOmitsAnAbsentQfi) {
   std::vector<uint8_t> plain(plain_headers + inner_length);
   plain[plain_headers] = 0x45;
   ASSERT_TRUE(upf::datapath::WriteGtpOuterHeaders(plain.data(), 4,
-      local.data(), peer.data(), 99, 12345, 2152, false, 0, 0, 0,
-      inner_length));
+      local.data(), peer.data(), 99, 12345, 2152, false, 0,
+      upf::PduSessionType::kDownlink, 0, 0, inner_length));
   const uint8_t *plain_gtpu = plain.data() + 14 + 20 + 8;
   EXPECT_EQ(plain_gtpu[0] & 0x04, 0);
   EXPECT_EQ(upf::datapath::GetWire16(plain_gtpu + 2), 20);

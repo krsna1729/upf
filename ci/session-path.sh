@@ -9,6 +9,7 @@
 #   STAGE=/some/prefix ci/session-path.sh # any installed bess-dev prefix
 #   UPF_SUBSCRIBER_IPV6=1 ci/session-path.sh  # dual-stack session, inner IPv6
 #   UPF_GTPU_ECHO=1 ci/session-path.sh        # routed path Echo round trip
+#   UPF_PDU_SESSION_TYPE=1 ci/session-path.sh  # run only the container byte check
 #
 # Two halves, deliberately: the Go test programs the session and reads the
 # daemon's own counters (zero before the session exists, non-zero after), and
@@ -61,7 +62,7 @@ bessd_start "$LOG" "$PIDFILE" || exit 1
 cleanup() {
   # Rendered per run, not left behind; bessd binds the marker port at
   # "<base>.<domain>", so the sockets are the base's suffixed names.
-  rm -f "${RENDERED:-}" "${RELAY_SOCK:-}"
+  rm -f "${RENDERED:-}" "${RELAY_SOCK:-}" "${PDU_TYPE_SOCK:-}"
   [ -z "${MARKER_SOCK:-}" ] || rm -f "$MARKER_SOCK" "$MARKER_SOCK".*
   bessd_stop
 }
@@ -78,8 +79,18 @@ fi
 # this run's socket.
 MARKER_SOCK=$ROOT/build/run/end-marker-$BESS_PORT.sock
 RELAY_SOCK=
-if [ "$TARGET" != graph ] || [ "${UPF_GTPU_ECHO:-0}" = 1 ]; then
+if [ "${UPF_GTPU_ECHO:-0}" = 1 ]; then
+  RELAY_SOCK=$MARKER_SOCK.echo
+elif [ "$TARGET" != graph ]; then
   RELAY_SOCK=$MARKER_SOCK.relay
+fi
+PDU_TYPE_SOCK=
+if [ "$GRAPH" = "$DEFAULT_GRAPH" ]; then
+  PDU_TYPE_SOCK=$MARKER_SOCK.relay
+fi
+if [ "${UPF_PDU_SESSION_TYPE:-0}" = 1 ] && [ -z "$PDU_TYPE_SOCK" ]; then
+  echo "The PDU Session Type check needs the default graph for the selected target" >&2
+  exit 2
 fi
 mkdir -p "$ROOT/build/run"
 RENDERED=$ROOT/build/run/$(basename "$GRAPH" .yaml)-$BESS_PORT.yaml
@@ -120,8 +131,15 @@ if [ "${UPF_SUBSCRIBER_IPV6:-0}" = 1 ]; then
   rm -f "$LOG" "$PIDFILE"
   exit 0
 fi
-MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} UPF_BESS_TARGET=$SERVER UPF_END_MARKER_SOCK=$MARKER_SOCK UPF_RELAY_SOCK=$RELAY_SOCK UPF_ROUTE_MODE=${ROUTE_MODE:-hop} \
-  $GO test "${GO_TEST_EXEC[@]}" ./internal/session/ -run 'TestLiveSessionCarriesPackets.*|TestLiveSessionCarriesNothingOutsideAPortRange|TestLiveSessionCountsTheRulesATURReasures|TestLiveQuotaEvaluationStopsTheTraffic|TestLiveSessionSendsTheEndMarkerOnSNDEM|TestLiveErrorIndicationBecomesAnERIRReport|TestLiveEndMarkerBecomesAnEMRRReport|TestLiveEndMarkerIsRelayedBehindItsGPDUs|TestLiveGBRSplitsTheMeter|TestLiveQERDirectionalMetersRemainDeletable|TestLivePacketRateStopsTheTraffic' -count=1 -v
+if [ "${UPF_PDU_SESSION_TYPE:-0}" = 1 ]; then
+  UPF_BESS_TARGET=$SERVER UPF_PDU_TYPE_SOCK=$PDU_TYPE_SOCK "$GO" test "${GO_TEST_EXEC[@]}" \
+    ./internal/session/ -run '^TestLivePduSessionContainerType$' -count=1 -v
+  check_clean_shutdown "$BESSD_PID"
+  rm -f "$LOG" "$PIDFILE"
+  exit 0
+fi
+MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} UPF_BESS_TARGET=$SERVER UPF_END_MARKER_SOCK=$MARKER_SOCK UPF_RELAY_SOCK=$RELAY_SOCK UPF_PDU_TYPE_SOCK=$PDU_TYPE_SOCK UPF_ROUTE_MODE=${ROUTE_MODE:-hop} \
+  $GO test "${GO_TEST_EXEC[@]}" ./internal/session/ -run 'TestLiveSessionCarriesPackets.*|TestLiveSessionCarriesNothingOutsideAPortRange|TestLiveSessionCountsTheRulesATURReasures|TestLiveQuotaEvaluationStopsTheTraffic|TestLiveSessionSendsTheEndMarkerOnSNDEM|TestLiveErrorIndicationBecomesAnERIRReport|TestLiveEndMarkerBecomesAnEMRRReport|TestLiveEndMarkerIsRelayedBehindItsGPDUs|TestLiveGBRSplitsTheMeter|TestLiveQERDirectionalMetersRemainDeletable|TestLivePacketRateStopsTheTraffic|TestLivePduSessionContainerType' -count=1 -v
 
 # The packet half: the graph's Dumps in the daemon's log, per dump (the helper
 # is shared with ci/n4-path.sh; see its header for why a dump is scoped).

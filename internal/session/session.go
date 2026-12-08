@@ -1290,11 +1290,11 @@ type pdr struct {
 	// 29.244 8.2.34). A MAR PDR has no FAR of its own: the MAR's two access
 	// actions are its egress.
 	hasMAR bool
-	// encapQFI is the QFI of the QER this PDR's downlink record carries
-	// (resolve). hasEncapQFI distinguishes an absent QFI from valid QFI 0
-	// (TS 38.415 5.5.3.3).
-	encapQFI    uint8
-	hasEncapQFI bool
+	// encapQFI is the QFI the QER requests the tunnel to insert (resolve).
+	// hasEncapQFI distinguishes an absent QFI from valid QFI 0 (TS 38.415 5.5.3.3).
+	encapQFI             uint8
+	hasEncapQFI          bool
+	sourceDataForwarding bool // the PDI's 3GPP Interface Type names a data-forwarding leg
 
 	hasFTEID, hasChoose, hasCHID bool
 	chid                         uint8
@@ -1429,10 +1429,11 @@ type far struct {
 	// BAR the session does not hold, the way it refuses a PDR naming a URR the
 	// session does not have -- compiling a buffer against a rule the SMF never
 	// provisioned would hold packets under numbers nobody sent.
-	hasBAR     bool
-	barID      uint8
-	hasMarking bool
-	peerFamily uint8 // 4, 6, or 0 for no peer
+	hasBAR             bool
+	barID              uint8
+	hasMarking         bool
+	destDataForwarding bool  // the FAR's 3GPP Interface Type names a data-forwarding leg
+	peerFamily         uint8 // 4, 6, or 0 for no peer
 }
 
 // peer is the Outer Header Creation's peer address, none without one.

@@ -54,6 +54,9 @@ ports:
   - name: cp_marker
     driver: UnixSocketPort
     arg: {path: /tmp/upf-end-marker.sock.1, confirm_connect: true}
+  - name: relay_tap
+    driver: UnixSocketPort
+    arg: {path: /tmp/upf-end-marker.sock.relay, confirm_connect: true}
 
 modules:
   # The peer's GTP-U Error Indication (TS 29.281 7.3.1): type 26, header TEID 0,
@@ -219,10 +222,10 @@ modules:
     arg: {capacity: 65536}
   - name: atsss
     mclass: AtsssSteer
-    arg: {policy_attr: steering_policy_id, next_hop_attr: next_hop_id}
+    arg: {policy_attr: steering_policy_id, next_hop_attr: next_hop_id, tunnel_attr: tunnel_id}
   - name: enc
     mclass: GtpuEncap
-    arg: {max_tunnels: 65536}
+    arg: {max_tunnels: 65536, tunnel_attr: tunnel_id}
   # Match production: the newly encapsulated frame crosses the outer Router.
   - name: rt_transport
     mclass: Router
@@ -230,6 +233,23 @@ modules:
   - name: mt_transport
     mclass: MetadataTest
     arg: {read: {transport_route_domain: 4}}
+  # The socket test sends N3 G-PDUs and reads only frames to its own peer.
+  - name: relay_in
+    mclass: PortInc
+    arg: {port: relay_tap}
+  - name: relay_out
+    mclass: PortOut
+    arg: {port: relay_tap}
+  - name: n3_peer
+    mclass: ExactMatch
+    arg:
+      fields: [{offset: 30, num_bytes: 4}]
+      default_gate: 0
+  # The UL chain bypasses steering. Its action ID is already the tunnel ID.
+  - name: clear_tunnel_ul
+    mclass: SetMetadata
+    arg:
+      attrs: [{name: tunnel_id, size: 4, value_int: 0}]
   - name: dump_d
     mclass: Dump
     arg: {interval: 1}
@@ -267,6 +287,7 @@ connections:
   - {upstream: rewrite_err, downstream: set_n3_endpoint}
   - {upstream: src_em, downstream: rewrite_em}
   - {upstream: rewrite_em, downstream: set_n3_endpoint}
+  - {upstream: relay_in, downstream: set_n3_endpoint}
   - {upstream: set_n3_endpoint, downstream: decap0}
   - {upstream: decap0, downstream: mt_md}
   - {upstream: decap0, downstream: pdr_dl, ogate: 1}
@@ -282,7 +303,8 @@ connections:
   - {upstream: mt_ul, downstream: pr_ul}
   - {upstream: mt_ul, downstream: pr_ul, ogate: 1}
   - {upstream: pr_ul, downstream: cnt_ul}
-  - {upstream: cnt_ul, downstream: rt}
+  - {upstream: cnt_ul, downstream: clear_tunnel_ul}
+  - {upstream: clear_tunnel_ul, downstream: rt}
   - {upstream: rt, downstream: merge_n6}
   - {upstream: merge_n6, downstream: dump_n6}
   - {upstream: dump_n6, downstream: sink_n6}
@@ -305,7 +327,9 @@ connections:
   - {upstream: rt, downstream: enc, ogate: 1}
   - {upstream: enc, downstream: rt_transport}
   - {upstream: rt_transport, downstream: mt_transport}
-  - {upstream: mt_transport, downstream: dump_d}
+  - {upstream: mt_transport, downstream: n3_peer}
+  - {upstream: n3_peer, downstream: dump_d}
+  - {upstream: n3_peer, downstream: relay_out, ogate: 1}
   - {upstream: dump_d, downstream: sink_n3}
 
   # The control plane's markers: the port's packets go straight to the dump,
@@ -339,6 +363,9 @@ resources:
   rt_transport/routes:
     - key: {ipv4: "0.0.0.0", prefix_length: 0, domain: 1}
       value: {next_hop_id: 1}
+  n3_peer/rules:
+    - key: {fields: [{value_bin: "ChQeTQ=="}]}  # 10.20.30.77
+      value: {gate: 1}
 
   # l2_sort's one rule: an ARP frame (0x0806) -- the Vif's own answer -- leaves
   # by the port instead of entering the chain. Everything else takes the

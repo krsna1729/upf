@@ -457,9 +457,11 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
         if (selected.verdict == upf::atsss::SteerVerdict::kNoAccess) { Drop(s, Reason::kNoAccess); continue; }
         if (selected.access) {
           s.next_hop_id = selected.access->next_hop_id;
-          // Session-major: a 1-based action position in the frame's version.
-          if (session_layout_ && selected.access->tunnel_id != 0)
-            s.tunnel_action_index = static_cast<uint8_t>(selected.access->tunnel_id - 1);
+          if (const uint32_t id = selected.access->tunnel_id; id != 0) {
+            // Session-major uses a 1-based action position in this version.
+            if (session_layout_) s.tunnel_action_index = static_cast<uint8_t>(id - 1);
+            else s.tunnel_id = id;
+          }
         }
       }
       positions[count] = i; ids[count++] = route::NextHopId(s.next_hop_id);
@@ -497,7 +499,7 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
           Tunnel local;
           const Tunnel *t = nullptr;
           if (!session_layout_) {
-            t = tunnels_->Lookup(Id(s.action_id));
+            t = tunnels_->Lookup(Id(s.tunnel_id ? s.tunnel_id : s.action_id));
           } else if (s.tunnel_action_index < sessions_->limits().max_actions) {
             const auto &c = sessions_->Config(s.session_id, s.version, s.tunnel_action_index);
             if (c.action_id != 0 && c.has_tunnel()) { local = c.tunnel(); t = &local; }
@@ -511,6 +513,7 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
           else {
             ++s.repass;
             s.fteid_context = 0;
+            s.tunnel_id = 0;
             s.qfi = 0xff;
             s.lane = Lane::kDl; s.direction = 1; reinject = true;
           }
@@ -549,7 +552,7 @@ bool UpfAppliance::Encap(bess::PacketRef p, const Tunnel &t) const {
   p.adj(14);
   auto *out = static_cast<uint8_t *>(p.prepend(outer_bytes));
   return out && gtpu::WriteGtpOuterHeaders(out, t.family, t.local, t.peer, t.teid,
-      source, dst_port_, t.has_qfi, t.qfi, t.marking, traffic_class, length);
+      source, dst_port_, t.has_qfi, t.qfi, t.pdu_type, t.marking, traffic_class, length);
 }
 
 void UpfAppliance::Finish(Context *ctx, bess::PacketBatch *batch, State *states, size_t n) {
