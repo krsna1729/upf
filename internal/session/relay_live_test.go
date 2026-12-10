@@ -336,6 +336,12 @@ func TestLivePduSessionContainerType(t *testing.T) {
 	// A more specific PDR sends the same flow through the shared MAR access
 	// tunnel, not through a tunnel keyed by the PDR's own action. MARs do
 	// not support a per-PDR QFI; the selected tunnel writes no container.
+	// Only the appliances: the graph target selects a MAR tunnel through
+	// AtsssSteer and GtpuEncap's tunnel_attr, which deploy/upf.yaml does not
+	// wire, so a fixture that did would prove only itself.
+	if cfg.Appliance == "" {
+		return
+	}
 	create(0x7462,
 		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(50),
 			ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceCore),

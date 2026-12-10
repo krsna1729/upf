@@ -5843,9 +5843,10 @@ func parseQER(i *ie.IE) (qerReq, error) {
 			}
 		case ie.QFI:
 			// The QER's QFI (TS 29.244 8.2.89): the QoS flow this QER
-			// polices, and the one a downlink packet's PDU Session Container
-			// must name. resolve carries it into the tunnel record the PDR's
-			// FAR writes. QFI 0 is in the spec's range (TS 38.415 5.5.3.3):
+			// polices, and the one an encapsulated packet's PDU Session
+			// Container names, in either direction. resolve carries it into
+			// the tunnel record the PDR's FAR writes. QFI 0 is in the spec's
+			// range (TS 38.415 5.5.3.3):
 			// the record's qfi_present keeps it distinct from a QER with no
 			// QFI IE, so the encap writes a container carrying 0.
 			qfi, err := qfiIE(c, "the QER's")

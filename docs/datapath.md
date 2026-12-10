@@ -370,7 +370,7 @@ attachment); synthetic graphs dump it for byte checks.
 | graph | used by | what differs |
 |---|---|---|
 | `deploy/upf.yaml` | the deployment | N3/N6 PMD ports; N3/N9 Vif on the N3 port and N6 Vif on N6; endpoint-scoped decap; N6 ARP responder; inner and post-encap Routers; dynamic ARP/ND; domain-specific End Marker sockets; no buffering branch |
-| `deploy/session-path.yaml` | `ci/session-path.sh`, `ci/n4-path.sh`, `ci/session-report.sh` | packet and control-plane fixture with decap admission, PDR chains, N6 ARP/Vif, Dumps, and End Marker byte checks |
+| `deploy/session-path.yaml` | `ci/session-path.sh`, `ci/n4-path.sh`, `ci/session-report.sh`, `ci/pdu-session-type.sh` | packet and control-plane fixture with decap admission, PDR chains, N6 ARP/Vif, Dumps, and End Marker byte checks; the PDU Session Container lane renders in an N3 egress tap (`ci/pdu-type-graph.py`) |
 | `deploy/session-live.yaml` | `ci/session-live.sh` | session resources and transactions only; no packet sources |
 | `deploy/session-instances.yaml` | `ci/session-instances.sh` | multiple network instances in one compiler and graph |
 | `deploy/iface-path.yaml` | `ci/iface-path.sh` | interface and forwarding combinations, including ULCL, Mode 3's N9 arrival, Mode 4's N9 transit, N19, Mode 6's forwarding tunnels and End Marker relays, multiple egresses, and every scenario's stream at once |
