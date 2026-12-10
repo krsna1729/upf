@@ -2304,24 +2304,29 @@ func (c *Compiler) contextOf(s *Session, down bool, endpointID, teid uint32) (ct
 // record whose resources are gone (the engine's own reference checks are the
 // backstop, docs/design.md).
 func (c *Compiler) remove(ctx context.Context, s *Session) error {
-	_, err := c.removeWithUsage(ctx, s, false)
+	_, err := c.removeWithUsage(ctx, s, nil)
 	return err
 }
 
-// removeWithUsage is remove; report also asks for the session's termination
-// usage, built from what the erase reported.
-func (c *Compiler) removeWithUsage(ctx context.Context, s *Session, report bool) ([]*ie.IE, error) {
+// removeWithUsage is remove; a non-nil observer also collects the session's
+// termination usage from the erase receipt.
+func (c *Compiler) removeWithUsage(ctx context.Context, s *Session, observer bess.ObservedApplier) ([]*ie.IE, error) {
 	changes, err := c.removal(s)
 	if err != nil {
 		return nil, err
 	}
 	var usage []*ie.IE
 	if len(changes) != 0 {
-		observed, err := c.applyRemoval(ctx, changes)
+		var observed []bess.Observed
+		if observer != nil {
+			observed, err = observer.ApplyObserved(ctx, changes...)
+		} else {
+			err = c.ap.Apply(ctx, changes...)
+		}
 		if err != nil {
 			return nil, err
 		}
-		if report {
+		if observer != nil {
 			// The session is still in the model: the same windows a reading
 			// before the erase would have produced (BESS D-210).
 			usage = c.terminationReportsFrom(s, time.Now(), observed,
@@ -2332,27 +2337,15 @@ func (c *Compiler) removeWithUsage(ctx context.Context, s *Session, report bool)
 	return usage, nil
 }
 
-// applyRemoval applies a removal transaction, returning what its operations
-// observed when the client's daemon reports it.
-func (c *Compiler) applyRemoval(ctx context.Context, changes []bess.Change) ([]bess.Observed, error) {
-	if oa, ok := c.ap.(bess.ObservedApplier); ok {
-		return oa.ApplyObserved(ctx, changes...)
+// countedErase returns the observer if this layout and the connected daemon
+// can return the session's counters in the erase receipt.
+func (c *Compiler) countedErase() bess.ObservedApplier {
+	if _, native := c.target.(sessionTarget); native {
+		if ap, ok := c.ap.(bess.ObservedApplier); ok && ap.SupportsCountedErase() {
+			return ap
+		}
 	}
-	return nil, c.ap.Apply(ctx, changes...)
-}
-
-// erasesWithCounts reports whether a deletion's erase returns the session's
-// counters, so it needs no get_counts call before it. Only the native session
-// layout erases the session as one entry, and only an applier that returns an
-// operation's bytes passes them on. The daemon must be at the pinned BESS
-// (D-210): upfd does not detect an older one, whose erase reports nothing,
-// and the deletion then answers without its usage report.
-func (c *Compiler) erasesWithCounts() bool {
-	if _, native := c.target.(sessionTarget); !native {
-		return false
-	}
-	_, ok := c.ap.(bess.ObservedApplier)
-	return ok
+	return nil
 }
 
 // forget drops a session whose records the dataplane no longer holds, and

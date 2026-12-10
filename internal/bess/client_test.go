@@ -6,11 +6,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/reflection"
+	reflectionpb "google.golang.org/grpc/reflection/grpc_reflection_v1alpha"
+	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -25,6 +29,92 @@ import (
 	pb "github.com/krsna1729/bess/sdk/go/controlv2"
 	"github.com/krsna1729/upf/internal/scaletest"
 )
+
+type countedErasePeer struct {
+	pb.UnimplementedControlServer
+	plugin *descriptorpb.FileDescriptorSet
+}
+
+func (p countedErasePeer) GetSchema(context.Context, *pb.GetSchemaRequest) (*pb.GetSchemaResponse, error) {
+	return &pb.GetSchemaResponse{DaemonEpoch: 7, Descriptors: p.plugin}, nil
+}
+
+func (countedErasePeer) ListTransactionResources(context.Context, *pb.ListTransactionResourcesRequest) (*pb.ListTransactionResourcesResponse, error) {
+	return &pb.ListTransactionResourcesResponse{DaemonEpoch: 7}, nil
+}
+
+func (countedErasePeer) GetCapabilities(context.Context, *pb.GetCapabilitiesRequest) (*pb.GetCapabilitiesResponse, error) {
+	return &pb.GetCapabilitiesResponse{DaemonEpoch: 7}, nil
+}
+
+func TestRefreshRequiresDaemonAndPluginCountedEraseSchema(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		plugin     bool
+		reflection bool
+		observed   bool
+		want       bool
+	}{
+		{"supported", true, true, true, true},
+		{"legacy daemon", true, true, false, false},
+		{"legacy plugin", false, true, true, false},
+		{"reflection unavailable", true, false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := grpc.NewServer()
+			plugin := &descriptorpb.FileDescriptorProto{
+				Name:    proto.String("upf_datapath.proto"),
+				Package: proto.String("upf.pb"),
+				Syntax:  proto.String("proto3"),
+				MessageType: []*descriptorpb.DescriptorProto{{
+					Name: proto.String("UpfSessionKey"),
+				}},
+			}
+			if tc.plugin {
+				plugin.MessageType = append(plugin.MessageType, &descriptorpb.DescriptorProto{
+					Name: proto.String("SessionEraseCounts"),
+				})
+			}
+			peer := countedErasePeer{plugin: &descriptorpb.FileDescriptorSet{File: []*descriptorpb.FileDescriptorProto{plugin}}}
+			pb.RegisterControlServer(server, peer)
+			if tc.reflection {
+				control := protodesc.ToFileDescriptorProto((&pb.TransactionOpResult{}).ProtoReflect().Descriptor().ParentFile())
+				if !tc.observed {
+					for _, msg := range control.GetMessageType() {
+						if msg.GetName() == "TransactionOpResult" {
+							msg.Field = msg.Field[:2] // older daemon: only status and error
+						}
+					}
+				}
+				fd, err := protodesc.NewFile(control, protoregistry.GlobalFiles)
+				if err != nil {
+					t.Fatal(err)
+				}
+				files := new(protoregistry.Files)
+				if err := files.RegisterFile(fd); err != nil {
+					t.Fatal(err)
+				}
+				reflectionpb.RegisterServerReflectionServer(server,
+					reflection.NewServer(reflection.ServerOptions{DescriptorResolver: files}))
+			}
+			lis := bufconn.Listen(1 << 16)
+			go server.Serve(lis)
+			t.Cleanup(server.Stop)
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			c, err := Dial(ctx, "passthrough:///bess", grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+				return lis.DialContext(ctx)
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if got := c.SupportsCountedErase(); got != tc.want {
+				t.Fatalf("daemon counted erase support=%v, want %v", got, tc.want)
+			}
+		})
+	}
+}
 
 type admissionWaitContext struct {
 	context.Context

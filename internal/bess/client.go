@@ -27,12 +27,15 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	reflection "google.golang.org/grpc/reflection/grpc_reflection_v1alpha"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
@@ -51,15 +54,17 @@ const kMaxInFlight = 32
 
 // Client is one bessd's control endpoint plus its schema.
 type Client struct {
-	sdk *sdk.Client
+	sdk  *sdk.Client
+	conn *grpc.ClientConn
 
 	inFlight chan struct{}
 
-	mu      sync.Mutex
-	files   *protoregistry.Files
-	types   map[string]sdk.Resource
-	epoch   uint64
-	version string
+	mu           sync.Mutex
+	files        *protoregistry.Files
+	types        map[string]sdk.Resource
+	epoch        uint64
+	version      string
+	countedErase bool
 }
 
 // Dial connects to bessd's gRPC endpoint and reads its schema. Transactions
@@ -68,20 +73,33 @@ type Client struct {
 // bound and the stream count are the same number. opts carries, e.g., the
 // TLSCredentials of a TLS listener; without them the connection is plaintext.
 func Dial(ctx context.Context, target string, opts ...grpc.DialOption) (*Client, error) {
-	conn, err := sdk.DialTransactionStreams(target, kMaxInFlight, opts...)
+	opts = append([]grpc.DialOption{
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(sdk.MaxMessageBytes),
+			grpc.MaxCallSendMsgSize(sdk.MaxMessageBytes)),
+	}, opts...)
+	conn, err := grpc.NewClient(target, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("bess: dial %s: %w", target, err)
 	}
-	c := &Client{sdk: conn, inFlight: make(chan struct{}, kMaxInFlight)}
-	if err := c.Refresh(ctx); err != nil {
+	client, err := sdk.NewClientWithTransactionStreams(conn, sdk.DefaultRetryPolicy(), kMaxInFlight)
+	if err != nil {
 		conn.Close()
+		return nil, err
+	}
+	c := &Client{sdk: client, conn: conn, inFlight: make(chan struct{}, kMaxInFlight)}
+	if err := c.Refresh(ctx); err != nil {
+		c.Close()
 		return nil, err
 	}
 	return c, nil
 }
 
 // Close closes the connection.
-func (c *Client) Close() error { return c.sdk.Close() }
+func (c *Client) Close() error {
+	c.sdk.Close() // cancels the streams; the SDK borrows c.conn
+	return c.conn.Close()
+}
 
 // SDK is the underlying client, for the calls this package does not wrap
 // (metrics, events, the pipeline).
@@ -106,11 +124,77 @@ func (c *Client) Refresh(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("bess: capabilities: %w", err)
 	}
+	// The plugin's response type establishes what the session erase emits.
+	// Independently, the daemon's own control schema must have the field
+	// that carries it. The SDK's compiled descriptors prove neither.
+	countedErase := false
+	if schema.GetDaemonEpoch() != 0 && schema.GetDaemonEpoch() == caps.GetDaemonEpoch() {
+		if _, err := files.FindDescriptorByName("upf.pb.SessionEraseCounts"); err == nil {
+			countedErase = supportsObserved(c.reflectedControlSchema(ctx))
+		}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.files, c.types = files, resources
 	c.epoch, c.version = caps.GetDaemonEpoch(), caps.GetDaemonVersion()
+	c.countedErase = countedErase
 	return nil
+}
+
+// SupportsCountedErase reports whether the last Refresh found both halves
+// of the counted session erase protocol.
+func (c *Client) SupportsCountedErase() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.countedErase
+}
+
+// GetSchema exports plugin/resource descriptors, not the control service.
+// Reflection is optional in bessd; without it, keep the pre-erase read.
+func (c *Client) reflectedControlSchema(ctx context.Context) [][]byte {
+	if c.conn == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	stream, err := reflection.NewServerReflectionClient(c.conn).ServerReflectionInfo(ctx)
+	if err != nil {
+		return nil
+	}
+	if err := stream.Send(&reflection.ServerReflectionRequest{
+		MessageRequest: &reflection.ServerReflectionRequest_FileContainingSymbol{
+			FileContainingSymbol: "bess.pb.v2.TransactionOpResult",
+		},
+	}); err != nil {
+		return nil
+	}
+	reply, err := stream.Recv()
+	if err != nil {
+		return nil
+	}
+	return reply.GetFileDescriptorResponse().GetFileDescriptorProto()
+}
+
+func supportsObserved(files [][]byte) bool {
+	for _, raw := range files {
+		var file descriptorpb.FileDescriptorProto
+		if proto.Unmarshal(raw, &file) != nil || file.GetPackage() != "bess.pb.v2" {
+			continue
+		}
+		for _, msg := range file.GetMessageType() {
+			if msg.GetName() != "TransactionOpResult" {
+				continue
+			}
+			for _, f := range msg.GetField() {
+				if f.GetName() == "observed" && f.GetNumber() == 3 &&
+					f.GetType() == descriptorpb.FieldDescriptorProto_TYPE_BYTES &&
+					f.GetLabel() == descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // Epoch is the daemon epoch the last Refresh saw (0 before one).
@@ -309,11 +393,10 @@ type Observed struct {
 	Bytes    []byte
 }
 
-// ObservedApplier is a client whose daemon returns an operation's bytes with
-// the applied result. A caller that needs the last reading of an erased entry
-// reads it from this result instead of a separate counter call before the
-// erase.
+// ObservedApplier can pass operation bytes through to its caller. Counted
+// erase additionally requires positive support from the connected daemon.
 type ObservedApplier interface {
+	SupportsCountedErase() bool
 	ApplyObserved(ctx context.Context, changes ...Change) ([]Observed, error)
 }
 

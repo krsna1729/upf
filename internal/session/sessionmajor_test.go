@@ -4,6 +4,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -18,6 +19,89 @@ func sessionMajorConfig(layout SessionLayout) Config {
 	cfg.Appliance = "upf"
 	cfg.Sessions = &layout
 	return cfg
+}
+
+type countedEraseRecorder struct {
+	recorder
+	supported bool
+	observed  int
+}
+
+func (r *countedEraseRecorder) SupportsCountedErase() bool { return r.supported }
+
+func (r *countedEraseRecorder) Apply(ctx context.Context, changes ...bess.Change) error {
+	if err := r.recorder.Apply(ctx, changes...); err != nil {
+		return err
+	}
+	for _, ch := range changes {
+		if ch.Resource == "upf/sessions" && ch.Value == nil {
+			clear(r.counts)
+		}
+	}
+	return nil
+}
+
+func (r *countedEraseRecorder) ApplyObserved(ctx context.Context, changes ...bess.Change) ([]bess.Observed, error) {
+	r.observed++
+	var observed []bess.Observed
+	if r.supported {
+		observed = []bess.Observed{{Resource: "upf/sessions", Bytes: eraseCounts(r.counts)}}
+	}
+	return observed, r.Apply(ctx, changes...)
+}
+
+func TestSessionMajorDeletionNegotiatesCountedErase(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		supports bool
+		reads    int
+		observed int
+	}{
+		{"legacy", false, 1, 0},
+		{"counted", true, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &countedEraseRecorder{supported: tc.supports}
+			c := New(sessionMajorConfig(SessionLayout{MaxSessions: 8, Actions: 4, QERs: 4}), rec, quietLogger())
+			resp := c.Establish(twoURREstablishment(0x4011, 1000)).(*message.SessionEstablishmentResponse)
+			if got := cause(t, resp); got != ie.CauseRequestAccepted {
+				t.Fatalf("establishment answered cause %d", got)
+			}
+			seid := upFSEID(t, resp)
+			action := entryAction(t, sessionEntry(t, rec.last()).Value, false).ActionID
+			evaluate(t, c, seid) // establish the zero-usage baseline
+			rec.counts = map[string][]bess.RuleCount{
+				"upf/counters_ul": {{ActionID: action, Packets: 9, Octets: 2052}},
+			}
+			txs := len(rec.txns)
+			del := func(seq uint32) *message.SessionDeletionResponse {
+				return c.Delete(message.NewSessionDeletionRequest(0, 0, seid, seq, 0)).(*message.SessionDeletionResponse)
+			}
+			if !tc.supports {
+				rec.readFail = errors.New("counter read failed")
+				if got := cause(t, del(2)); got == ie.CauseRequestAccepted || len(rec.txns) != txs {
+					t.Fatalf("failed legacy read: deletion cause=%d, erase transactions=%d", got, len(rec.txns)-txs)
+				}
+				rec.readFail = nil
+			}
+			reads := len(rec.calls)
+			out := del(3)
+			if got := cause(t, out); got != ie.CauseRequestAccepted {
+				t.Fatalf("deletion answered cause %d", got)
+			}
+			got := terminationWindows(t, out)
+			want := Usage{Packets: 9, Octets: 2052}
+			if len(got) != 2 || got[7] != want || got[8] != want {
+				t.Fatalf("termination windows %v, want %v for URRs 7 and 8", got, want)
+			}
+			if got := len(rec.calls) - reads; got != tc.reads {
+				t.Errorf("counter reads=%d, want %d", got, tc.reads)
+			}
+			if got := len(rec.txns) - txs; got != 1 || rec.observed != tc.observed {
+				t.Errorf("erase transactions=%d (%d observed), want 1 (%d observed)", got, rec.observed, tc.observed)
+			}
+		})
+	}
 }
 
 // sessionEntry is the transaction's one "upf/sessions" change, and fails when

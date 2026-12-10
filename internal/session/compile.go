@@ -1078,9 +1078,21 @@ func (c *Compiler) delete(req *message.SessionDeletionRequest) message.Message {
 	// erase reports the same reading when the daemon does (BESS D-210), so the
 	// deletion then waits for one round trip, not two.
 	var usage []*ie.IE
-	fromErase := !c.restoring && counted && c.erasesWithCounts()
-	if !c.restoring && counted && !fromErase {
-		usage = c.terminationReports(context.Background(), s, time.Now())
+	var observer bess.ObservedApplier
+	if !c.restoring && counted {
+		observer = c.countedErase()
+		if observer == nil {
+			var err error
+			usage, err = c.terminationReports(context.Background(), s, time.Now())
+			if err != nil {
+				c.log.Warn("session: no termination usage report", "seid", seid, "error", err)
+				// On a session-major peer without counted erase this is the
+				// only chance to read the counters before they are lost.
+				if _, native := c.target.(sessionTarget); native {
+					return deleteResponse(req, hdr, causeOf(err))
+				}
+			}
+		}
 	}
 	// A QER that asked for its packet-rate status on release (RCSR) is read
 	// before the erase takes its quota records: the answer carries what the
@@ -1097,7 +1109,7 @@ func (c *Compiler) delete(req *message.SessionDeletionRequest) message.Message {
 			}
 		}
 	}
-	usageFromErase, err := c.removeWithUsage(context.Background(), s, fromErase)
+	usageFromErase, err := c.removeWithUsage(context.Background(), s, observer)
 	if err != nil {
 		c.log.Warn("session: the dataplane refused the deletion", "seid", seid, "error", err)
 		return deleteResponse(req, hdr, causeOf(err))
