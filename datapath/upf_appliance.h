@@ -69,7 +69,6 @@ struct FrameState {
   Lane lane = Lane::kDrop;
   uint8_t qfi = 0xff, direction = 0, repass = 0;
   uint32_t packet_rate_id = 0;
-  uint32_t tunnel_id = 0;  // action-major: ATSSS override, else use action_id
   const Interface *interface = nullptr;
   uint32_t endpoint_id = 0, fteid_context = 0;
   uint32_t route_domain = 0, transport_route_domain = 0;

@@ -445,10 +445,12 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
       CountUsage(ctx, batch, states, n, counters_ul_, false);
       CountUsage(ctx, batch, states, n, counters_dl_, false);
     }
+    // tunnel_ids[k]: action-major ATSSS tunnel override (0: the action's own).
     route::NextHopId ids[kBurst]; const route::NextHop *hops[kBurst];
-    uint8_t positions[kBurst]; size_t count = 0;
+    uint8_t positions[kBurst]; uint32_t tunnel_ids[kBurst]; size_t count = 0;
     for (size_t i = 0; i < n; ++i) {
       auto &s = states[i]; if (!Active(s)) continue;
+      uint32_t tunnel_id = 0;
       if (s.direction == 1) {
         const auto selected = upf::atsss::Steer(s.policy_id,
             [&](uint32_t id) { return policies_->Lookup(Id(id)); },
@@ -460,11 +462,11 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
           if (const uint32_t id = selected.access->tunnel_id; id != 0) {
             // Session-major uses a 1-based action position in this version.
             if (session_layout_) s.tunnel_action_index = static_cast<uint8_t>(id - 1);
-            else s.tunnel_id = id;
+            else tunnel_id = id;
           }
         }
       }
-      positions[count] = i; ids[count++] = route::NextHopId(s.next_hop_id);
+      positions[count] = i; tunnel_ids[count] = tunnel_id; ids[count++] = route::NextHopId(s.next_hop_id);
     }
     const uint64_t found = count ? router_->LookupNextHops(std::span(ids, count), std::span(hops, count)) : 0;
     bool reinject = false;
@@ -499,7 +501,7 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
           Tunnel local;
           const Tunnel *t = nullptr;
           if (!session_layout_) {
-            t = tunnels_->Lookup(Id(s.tunnel_id ? s.tunnel_id : s.action_id));
+            t = tunnels_->Lookup(Id(tunnel_ids[k] ? tunnel_ids[k] : s.action_id));
           } else if (s.tunnel_action_index < sessions_->limits().max_actions) {
             const auto &c = sessions_->Config(s.session_id, s.version, s.tunnel_action_index);
             if (c.action_id != 0 && c.has_tunnel()) { local = c.tunnel(); t = &local; }
@@ -513,7 +515,6 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
           else {
             ++s.repass;
             s.fteid_context = 0;
-            s.tunnel_id = 0;
             s.qfi = 0xff;
             s.lane = Lane::kDl; s.direction = 1; reinject = true;
           }
