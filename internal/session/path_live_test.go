@@ -971,18 +971,13 @@ func TestLiveTwoInstancesRouteIndependently(t *testing.T) {
 	}
 }
 
-// TestLivePacketRateStopsTheTraffic is the packet-rate arm on a real daemon: a
-// QER's Packet Rate is programmed into the graph's module, the source's packets
-// spend the allowance, and the quota then drops the rest while the classifier
-// still receives them. The Query Packet Rate Status and the release report read
-// the same zero back (5.4.15.2, 7.5.4.22, 7.5.5.4, 7.5.7.1-2).
+// TestLivePacketRateStopsTheTraffic exercises two independent QER directions,
+// including the seed, primary and additional windows. The forwarding and URR
+// stages both stop when each direction spends its own allowance.
 func TestLivePacketRateStopsTheTraffic(t *testing.T) {
 	target := os.Getenv("UPF_BESS_TARGET")
 	if target == "" {
 		t.Skip("set UPF_BESS_TARGET (ci/session-path.sh does) to run against a live bessd")
-	}
-	if liveAppliance() {
-		t.Skip("the appliance target carries no PacketRate module")
 	}
 	ctx := context.Background()
 	client, err := bess.Dial(ctx, target)
@@ -993,12 +988,25 @@ func TestLivePacketRateStopsTheTraffic(t *testing.T) {
 	if err := client.Refresh(ctx); err != nil {
 		t.Fatalf("reading the daemon's schema: %v", err)
 	}
-	c := New(liveConfig(), client, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
-
-	// Twenty packets in the hour: the source spends them at once, and the
-	// window cannot roll over during the measurement.
-	const allowed = 20
-	resp := c.Establish(pathEstablishmentWithQER(0x6666, "10.45.0.2",
+	cfg := liveConfig()
+	if liveAppliance() {
+		graph, err := client.AppliedGraph(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bound, _, err := ConfigFromGraph(graph)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.NativePacketRateCapacity = bound.NativePacketRateCapacity
+	}
+	c := New(cfg, client, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	const wantUL, wantDL = 20 + 3 + 5 + 2, 13 + 2 + 7 + 1
+	forwarded := func() (float64, float64) {
+		return gatePackets(t, ctx, client, "rt"), gatePackets(t, ctx, client, "enc")
+	}
+	ulBefore, dlBefore := forwarded()
+	req := pathEstablishmentWithQER(0x6666, "10.45.0.2",
 		"permit out udp from any to assigned 53",
 		ie.NewCreateFAR(
 			ie.NewFARID(2),
@@ -1011,55 +1019,46 @@ func TestLivePacketRateStopsTheTraffic(t *testing.T) {
 		ie.NewCreateQER(
 			ie.NewQERID(1),
 			ie.NewGateStatus(ie.GateStatusOpen, ie.GateStatusOpen),
-			packetRateIE(0x01, 2, allowed, 0, 0, 0, 0, 0, 0),
+			packetRateIE(0x07, 2, 20, 2, 13, 2, 3, 2, 2),
+			ie.NewPacketRateStatus(0x07, 5, 2, 7, 1, time.Now().Add(time.Hour)),
 			ie.NewQERControlIndications(0, 0, 1),
 		),
-	)).(*message.SessionEstablishmentResponse)
+		ie.NewCreateURR(ie.NewURRID(7), ie.NewMeasurementMethod(0, 1, 0),
+			ie.NewReportingTriggers(0x02, 0x00), ie.NewVolumeThreshold(0x01, 1<<40, 0, 0)),
+	)
+	for i, pdr := range req.CreatePDR {
+		children, err := pdr.CreatePDR()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 { // The shared fixture only attaches QER 1 to the uplink.
+			children = append(children, ie.NewQERID(1))
+		}
+		req.CreatePDR[i] = ie.NewCreatePDR(append(children, ie.NewURRID(7))...)
+	}
+	resp := c.Establish(req).(*message.SessionEstablishmentResponse)
 	if got := cause(t, resp); got != ie.CauseRequestAccepted {
 		t.Fatalf("the daemon refused the establishment with cause %d", got)
 	}
 	seid := upFSEID(t, resp)
 
-	// The module's own reading is the evidence the allowance is spent.
 	waitUntil(t, func() bool {
-		statuses, err := client.PacketRateStatuses(ctx, "pr_ul")
-		if err != nil {
-			t.Fatalf("reading pr_ul: %v", err)
-		}
-		for _, status := range statuses {
-			if status.Remaining == 0 && status.ValidityUnixNS != 0 {
-				return true
-			}
-		}
-		return false
-	}, func() string { return "the source did not spend the packet-rate allowance" })
-
-	// Wait for the module's output to settle: the packets allowed before the
-	// last one passed may still be in a worker's batch.
-	last := gatePackets(t, ctx, client, "pr_ul")
-	waitUntil(t, func() bool {
-		time.Sleep(10 * time.Millisecond)
-		now := gatePackets(t, ctx, client, "pr_ul")
-		settled := now == last
-		last = now
-		return settled
-	}, func() string { return "pr_ul's output never settled after the allowance was spent" })
-	beforeIn := gatePackets(t, ctx, client, "pdr_ul")
-	beforeOut := last
-	// The counter measures after the packet rate (5.2.2.3.1: usage "after any
-	// QoS enforcement"), so the packets the spent quota drops are not usage.
-	beforeCounted := gatePackets(t, ctx, client, "cnt_ul")
+		ul, dl := forwarded()
+		return ul-ulBefore >= wantUL && dl-dlBefore >= wantDL
+	}, func() string { return "both directional allowances did not reach egress" })
 	waitForSource(t, ctx, client, "src_up")
-	if got := gatePackets(t, ctx, client, "pdr_ul") - beforeIn; got < sourceWindow/2 {
-		t.Errorf("the classifier saw %v of the source's %d packets; the arm proves nothing without its input",
-			got, sourceWindow)
+	waitForSource(t, ctx, client, "src_dn")
+	if ul, dl := forwarded(); ul-ulBefore != wantUL || dl-dlBefore != wantDL {
+		t.Errorf("egress forwarded UL/DL %v/%v, want %d/%d", ul-ulBefore, dl-dlBefore, wantUL, wantDL)
 	}
-	if got := gatePackets(t, ctx, client, "pr_ul"); got != beforeOut {
-		t.Errorf("the spent quota passed %v more packets (from %v to %v)", got-beforeOut, beforeOut, got)
-	}
-	if got := gatePackets(t, ctx, client, "cnt_ul"); got != beforeCounted {
-		t.Errorf("the counter took %v packets the spent quota dropped (from %v to %v)",
-			got-beforeCounted, beforeCounted, got)
+	for module, want := range map[string]uint64{"cnt_ul": wantUL, "cnt_dl": wantDL} {
+		var packets uint64
+		for _, count := range countersOf(t, ctx, client, module) {
+			packets += count[0]
+		}
+		if packets != want {
+			t.Errorf("%s counted %d, want %d packets that passed policing", module, packets, want)
+		}
 	}
 
 	// The query reads the module back into the Modification Response.
@@ -1077,8 +1076,9 @@ func TestLivePacketRateStopsTheTraffic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !fields.HasUL() || fields.NumberOfRemainingUplinkPacketsAllowed != 0 {
-		t.Errorf("the query reports %d uplink packets left, want 0", fields.NumberOfRemainingUplinkPacketsAllowed)
+	if !fields.HasUL() || !fields.HasDL() || fields.NumberOfRemainingUplinkPacketsAllowed != 0 ||
+		fields.NumberOfRemainingDownlinkPacketsAllowed != 0 {
+		t.Errorf("the query did not report both allowances spent: %+v", fields)
 	}
 	if fields.RateControlStatusValidityTime.IsZero() {
 		t.Error("the query reports no validity time")
@@ -1098,7 +1098,8 @@ func TestLivePacketRateStopsTheTraffic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !onRelease.HasUL() || onRelease.NumberOfRemainingUplinkPacketsAllowed != 0 {
-		t.Errorf("the release report says %d uplink packets left, want 0", onRelease.NumberOfRemainingUplinkPacketsAllowed)
+	if !onRelease.HasUL() || !onRelease.HasDL() || onRelease.NumberOfRemainingUplinkPacketsAllowed != 0 ||
+		onRelease.NumberOfRemainingDownlinkPacketsAllowed != 0 || onRelease.RateControlStatusValidityTime.IsZero() {
+		t.Errorf("the release did not report both allowances spent: %+v", onRelease)
 	}
 }

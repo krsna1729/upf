@@ -100,6 +100,7 @@ struct Tunnel {
 struct alignas(RTE_CACHE_LINE_SIZE) ActionConfig {
   static constexpr uint16_t kSharedMeter = 0x8000;  // meter[]: slot holds a SharedRef
   static constexpr uint8_t kCellSlot = 0x1f, kCount = 0x20, kHasTunnel = 0x40;
+  static constexpr uint8_t kHasRate = 0x80;
   static constexpr uint8_t kQfi = 0x3f, kHasQfi = 0x40, kIpv6 = 0x80;
   uint32_t action_id = 0;  // 0: no action at this position
   uint32_t next_hop_id = 0, route_domain = 0, policy_id = 0;
@@ -167,6 +168,7 @@ struct SessionValue {
   };
   struct Action {
     uint32_t action_id = 0, next_hop_id = 0, route_domain = 0, policy_id = 0;
+    uint32_t packet_rate_id = 0;
     std::array<uint8_t, 2> qer{};  // per level: 1-based QER position, 0 none
     bool count = false;
     std::optional<Tunnel> tunnel;
@@ -209,6 +211,7 @@ class SessionResource final : public bess::dataplane::Resource {
   // the action index spans and the buffering branch's tables span too.
   struct Limits {
     size_t capacity = 0, max_actions = 0, max_qers = 0, max_action_id = 0;
+    bool packet_rates = false;
   };
   static size_t Stride(const Limits &l) noexcept {
     return 2 * l.max_actions * (sizeof(ActionConfig) + sizeof(SessionCells)) +
@@ -223,7 +226,7 @@ class SessionResource final : public bess::dataplane::Resource {
   // shared_meter_id references.
   SessionResource(std::string name, std::string next_hops, std::string meters, Limits limits,
                   Table &ul, Table &dl, upf::datapath::FteidResource &fteids,
-                  bess::rcu::RcuDomain &domain);
+                  bess::rcu::RcuDomain &domain, std::string packet_rates = {});
   ~SessionResource() override;
 
   // -- packet path -------------------------------------------------------------
@@ -236,6 +239,9 @@ class SessionResource final : public bess::dataplane::Resource {
   const ActionConfig &Config(uint32_t session, uint8_t version, uint8_t index) const noexcept {
     return *std::launder(reinterpret_cast<const ActionConfig *>(
         Stride(session) + (version * limits_.max_actions + index) * sizeof(ActionConfig)));
+  }
+  uint32_t Rate(uint32_t session, uint8_t version, uint8_t index) const noexcept {
+    return rate_ids_[RateIndex(session, version, index)];
   }
   SessionCells &Cells(uint32_t session, uint8_t slot) const noexcept {
     return *std::launder(reinterpret_cast<SessionCells *>(
@@ -381,7 +387,7 @@ class SessionResource final : public bess::dataplane::Resource {
 
   const Limits limits_;
   const size_t stride_, cells_at_, meters_at_;
-  const std::string next_hops_, meters_;
+  const std::string next_hops_, meters_, packet_rates_;
   Table &ul_, &dl_;
   upf::datapath::FteidResource &fteids_;
   bess::rcu::RcuDomain &domain_;
@@ -389,6 +395,11 @@ class SessionResource final : public bess::dataplane::Resource {
     std::byte bytes[RTE_CACHE_LINE_SIZE];
   };
   bess::utils::DpdkArray<Line> storage_;
+  // Same lifetime and version as ActionConfig; not loaded for uncapped actions.
+  size_t RateIndex(uint32_t session, uint8_t version, uint8_t index) const noexcept {
+    return (2 * size_t{session - 1} + version) * limits_.max_actions + index;
+  }
+  bess::utils::DpdkArray<uint32_t> rate_ids_;
   bess::utils::DpdkArray<std::atomic<uint8_t>> active_;
   std::byte *base_ = nullptr;
   bess::utils::MemoryGrowth *growth_ = nullptr;

@@ -45,18 +45,14 @@ const Commands PacketRate::cmds = {
      "upf.pb.PacketRateCommandGetStatusResponse"},
 };
 
-CommandResponse PacketRate::Init(const upf::pb::PacketRateArg &arg) {
-  capacity_ = arg.capacity() == 0 ? kDefaultCapacity : arg.capacity();
-  // Every allocation below is admitted first (D-198): a refusal throws
-  // utils::MemoryRefused, Init answers RESOURCE_EXHAUSTED, and the module's
-  // destruction frees and releases what was already made.
-  auto &memory = init_context().memory();
-  entries_ =
-      memory.Create<dataplane::SlotTable<PacketRateId, Entry>>("rates",
-                                                                capacity_);
-  resource_ = std::make_unique<QuotaResource>(name() + "/rates", *entries_);
+bess::dataplane::Resource *PacketRateStore::Init(const bess::framework::ModuleInitContext &ctx,
+    std::string name, uint32_t capacity, bool observe_erase) {
+  capacity_ = capacity;
+  auto &memory = ctx.memory();
+  entries_ = memory.Create<dataplane::SlotTable<PacketRateId, Entry>>("rates", capacity_);
+  resource_ = std::make_unique<QuotaResource>(std::move(name), *this, observe_erase);
 
-  binding_ = init_context().codecs().Bind(
+  binding_ = ctx.codecs().Bind(
       *resource_,
       std::make_shared<
           bess::framework::TypedCodec<upf::pb::PacketRateKey,
@@ -105,13 +101,6 @@ CommandResponse PacketRate::Init(const upf::pb::PacketRateArg &arg) {
               visit(key, value);
             }
           }));
-  if (auto registered = init_context().resources().Register(resource_.get());
-      !registered) {
-    binding_.Reset();
-    resource_.reset();
-    return CommandFailure(EEXIST, "%s", registered.error().c_str());
-  }
-
   // One quota state per id, nothing per worker: the windows are the quota's
   // own, and workers share them under the quota's flag (packet_rate_quota.h).
   states_lease_ = memory.Lease(
@@ -121,15 +110,30 @@ CommandResponse PacketRate::Init(const upf::pb::PacketRateArg &arg) {
   states_ = bess::utils::DpdkArray<upf::datapath::PacketRateQuota>(
       capacity_, memory.socket());
   states_lease_.Track(states_);
+  return resource_.get();
+}
+
+void PacketRateStore::Reset() {
+  binding_.Reset();
+  resource_.reset();
+  states_ = {};
+  states_lease_.reset();
+  entries_.reset();
+  capacity_ = 0;
+}
+
+CommandResponse PacketRate::Init(const upf::pb::PacketRateArg &arg) {
+  auto *resource = store_.Init(init_context(), name() + "/rates",
+      arg.capacity() == 0 ? kDefaultCapacity : arg.capacity(), false);
+  if (auto registered = init_context().resources().Register(resource); !registered)
+    return CommandFailure(EEXIST, "%s", registered.error().c_str());
+  registered_ = true;
 
   using AccessMode = bess::metadata::Attribute::AccessMode;
   rate_attr_ =
       AddMetadataAttr("packet_rate_id", sizeof(be32_t), AccessMode::kRead);
   if (rate_attr_ < 0) {
-    const std::string name = resource_->name();
-    CHECK(init_context().resources().Unregister(name));
-    binding_.Reset();
-    resource_.reset();
+    DeInit();
     return CommandFailure(-rate_attr_, "add_metadata_attr() failed");
   }
 
@@ -137,20 +141,28 @@ CommandResponse PacketRate::Init(const upf::pb::PacketRateArg &arg) {
 }
 
 void PacketRate::DeInit() {
-  if (resource_ == nullptr) {
-    return;
+  if (registered_) {
+    auto unregistered = init_context().resources().Unregister(name() + "/rates");
+    CHECK(unregistered) << unregistered.error();
+    registered_ = false;
   }
-  binding_.Reset();
-  const std::string name = resource_->name();
-  auto unregistered = init_context().resources().Unregister(name);
-  CHECK(unregistered) << unregistered.error();
-  resource_.reset();
+  store_.Reset();
 }
 
-auto PacketRate::QuotaResource::Reserve(const dataplane::Op &op)
+auto PacketRateStore::QuotaResource::Reserve(const dataplane::Op &op)
     -> std::expected<Reservation, std::string> {
   if (op.kind != dataplane::OpKind::kUpsert) {
-    return SlotResource::Reserve(op);
+    auto reserved = SlotResource::Reserve(op);
+    if (reserved && observe_erase_ && op.kind == dataplane::OpKind::kErase) {
+      PacketRateId id;
+      CHECK(dataplane::DecodeKey(op.key, &id));
+      if (!owner_.ReadOne(id).SerializeToString(&reserved->staged->observed))
+        return std::unexpected("packet-rate erase status cannot be serialized");
+    }
+    return reserved;
+  }
+  if (owner_.capacity() == 0) {
+    return std::unexpected("packet rates are disabled (packet_rate_capacity 0)");
   }
   const Entry *value = std::any_cast<Entry>(&op.value);
   PacketRateId id;
@@ -186,16 +198,7 @@ void PacketRate::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     const uint32_t id = raw.value();
     // A packet whose QER carries no packet rate names no quota: the common
     // case, and the only work it costs.
-    if (id == 0 || id > capacity_) {
-      continue;
-    }
-    const PacketRateId rid(static_cast<PacketRateId::rep_type>(id));
-    const auto verdict = states_[id - 1].Check(now_ns, [&] {
-      const Entry *entry = entries_->Lookup(rid);
-      return entry == nullptr ? nullptr : &entry->config;
-    });
-    if (verdict ==
-        upf::datapath::PacketRateQuota::Verdict::kDrop) {
+    if (id && !store_.Allows(id, now_ns, /*allow_missing=*/true)) {
       ogates[i] = DROP_GATE;
     }
   }
@@ -203,8 +206,24 @@ void PacketRate::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   EmitBatch(ctx, batch, ogates);
 }
 
-CommandResponse PacketRate::CommandGetStatus(
-    const upf::pb::PacketRateCommandGetStatusArg &arg) {
+bool PacketRateStore::Allows(uint32_t id, uint64_t now_ns, bool allow_missing) {
+  if (id > capacity_) return allow_missing;
+  const Entry *entry = nullptr;
+  const auto verdict = states_[id - 1].Check(now_ns, [&] {
+    entry = entries_->Lookup(PacketRateId(id));
+    return entry == nullptr ? nullptr : &entry->config;
+  });
+  return (entry != nullptr || allow_missing) && verdict != upf::datapath::PacketRateQuota::Verdict::kDrop;
+}
+
+upf::pb::PacketRateCommandGetStatusResponse PacketRateStore::ReadOne(PacketRateId id) const {
+  upf::pb::PacketRateCommandGetStatusArg arg;
+  arg.add_ids(id.value());
+  return Read(arg);
+}
+
+upf::pb::PacketRateCommandGetStatusResponse PacketRateStore::Read(
+    const upf::pb::PacketRateCommandGetStatusArg &arg) const {
   upf::pb::PacketRateCommandGetStatusResponse response;
   // The reading's clock: the controller places the remaining validity on the
   // absolute clock a PFCP timestamp carries.
@@ -244,15 +263,21 @@ CommandResponse PacketRate::CommandGetStatus(
         report(static_cast<uint32_t>(i));
       }
     }
-    return CommandSuccess(response);
+    return response;
   }
   for (uint32_t id : arg.ids()) {
     report(id);
   }
-  return CommandSuccess(response);
+  return response;
 }
 
-std::string PacketRate::GetDesc() const {
+CommandResponse PacketRate::CommandGetStatus(const upf::pb::PacketRateCommandGetStatusArg &arg) {
+  return CommandSuccess(store_.Read(arg));
+}
+
+std::string PacketRate::GetDesc() const { return store_.Describe(); }
+
+std::string PacketRateStore::Describe() const {
   return std::format("{} quotas of {}", entries_ ? entries_->size() : 0,
                      capacity_);
 }

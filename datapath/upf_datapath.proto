@@ -528,6 +528,9 @@ message UpfApplianceArg {
   // meter.capacity sizes shared meters ("upf/meters"); encap.max_tunnels must be 0.
   UpfApplianceSessionArg session = 16;
   bool track_echo_responses = 17;
+  // IDs 1..capacity in "<module>/packet_rates", shared capacity for UL/DL.
+  // Zero disables native packet-rate enforcement and its memory reservation.
+  uint32 packet_rate_capacity = 18;
 }
 
 // UpfSessionAppliance's session store. Session id s owns one fixed stride of a
@@ -592,6 +595,7 @@ message UpfSessionAction {
   uint32 session_qer = 6;         // second meter level, 1-based QER; 0: none
   bool count = 7;                 // URR: counted in counters_ul or counters_dl
   TunnelEntry tunnel = 8;         // absent: no encap tunnel
+  uint32 packet_rate_id = 9;      // directional quota in "<module>/packet_rates"; 0: none
 }
 // A range on one PDR key field, as WildcardMatchRuleKey's.
 message UpfSessionRange {

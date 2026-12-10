@@ -19,6 +19,7 @@ modules:
 - name: upf
   mclass: UpfAppliance
   arg:
+    packet_rate_capacity: 1024
     interfaces:
     - ingress_gate: 0
       output_gate: 1

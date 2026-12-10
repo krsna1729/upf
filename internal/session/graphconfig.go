@@ -266,8 +266,18 @@ func bindAppliance(g bess.Graph, m bess.GraphModule) (Config, Binding, error) {
 	for _, d := range []*Direction{&cfg.Up, &cfg.Down} {
 		d.PDRTable, d.Meters, d.Counters, d.Tunnels = m.Name, m.Name, m.Name, m.Name
 	}
+	rates := argUint(m.Arg, "packet_rate_capacity")
+	if rates > 1<<20 {
+		return Config{}, b, fmt.Errorf("graph: %s packet_rate_capacity %d exceeds 1048576", m.Name, rates)
+	}
+	cfg.NativePacketRateCapacity = uint32(rates)
 	cfg.Buffering = &Buffering{Store: m.Name, Counter: m.Name, Gate: ApplianceBufferGate}
 	b.Roles = append(b.Roles, BoundRole{Role: "appliance", Module: m.Name})
+	if rates != 0 {
+		b.Roles = append(b.Roles, BoundRole{Role: "packet_rates", Module: m.Name})
+	} else {
+		b.Roles = append(b.Roles, BoundRole{Role: "packet_rates", Off: "packet-rate QERs are refused"})
+	}
 	if argBool(m.Arg, "track_echo_responses") {
 		b.Echo = m.Name
 		b.Roles = append(b.Roles, BoundRole{Role: "track_echo_responses", Module: m.Name})
@@ -452,6 +462,9 @@ func digest(cfg Config, b Binding) string {
 	fmt.Fprintf(h, "%s|%q|%d|%d|%d|%d|%q|%q|%q|%v|%v\n", b.Target, cfg.Appliance, cfg.RouteMode, b.MaxDomains,
 		cfg.MaxActions, cfg.MaxMeters, cfg.GTPUErrors, cfg.GTPUEndMarkers, cfg.Atsss, cfg.Up, cfg.Down)
 	fmt.Fprintf(h, "%d|%v|%v\n", cfg.MaxTEIDs, cfg.Buffering, cfg.Sessions)
+	if cfg.NativePacketRateCapacity != 0 {
+		fmt.Fprintf(h, "%d\n", cfg.NativePacketRateCapacity)
+	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 

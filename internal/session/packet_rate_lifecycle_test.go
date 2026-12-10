@@ -4,12 +4,15 @@ package session
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/krsna1729/upf/internal/bess"
 	"github.com/wmnsk/go-pfcp/ie"
 	"github.com/wmnsk/go-pfcp/message"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 // packetRateConfig is the graph target with both PacketRate modules.
@@ -149,6 +152,194 @@ func TestPacketRateQuotaExhaustionRefuses(t *testing.T) {
 	}
 	if !c.rates.queued(1) {
 		t.Error("the refused establishment kept the quota id it took")
+	}
+}
+
+func TestNativePacketRateCapacityAndLifecycle(t *testing.T) {
+	for _, target := range []string{"appliance", "session-major"} {
+		t.Run(target, func(t *testing.T) {
+			cfg := testConfig()
+			cfg.Appliance = "upf"
+			if target == "session-major" {
+				cfg.Sessions = &SessionLayout{MaxSessions: 8, Actions: 4, QERs: 4}
+			}
+			cfg.NativePacketRateCapacity = 1
+			rec := &recorder{}
+			c := New(cfg, rec, quietLogger())
+			req := establishment(0x7a11, "10.45.0.9")
+			dlPDR, err := req.CreatePDR[1].CreatePDR()
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.CreatePDR[1] = ie.NewCreatePDR(append(dlPDR, ie.NewQERID(1))...)
+			req.CreateQER = []*ie.IE{bothDirectionsQER()}
+			if got := cause(t, c.Establish(req)); got != ie.CauseNoResourcesAvailable || len(rec.txns) != 0 {
+				t.Fatalf("two quotas in one slot: cause %d, transactions %d", got, len(rec.txns))
+			}
+			now := time.Now().Add(c.cfg.IDReuseDelay + time.Second)
+			c.rates.now = func() time.Time { return now }
+			req.CreateQER = []*ie.IE{packetRateQER(1)}
+			if got := cause(t, c.Establish(req)); got != ie.CauseRequestAccepted {
+				t.Fatalf("sole slot was not reusable after refusal: cause %d", got)
+			}
+
+			cfg.NativePacketRateCapacity = 2
+			rec = &recorder{}
+			c = New(cfg, rec, quietLogger())
+			req.CreateQER = []*ie.IE{bothDirectionsQER()}
+			resp := c.Establish(req).(*message.SessionEstablishmentResponse)
+			if got := cause(t, resp); got != ie.CauseRequestAccepted {
+				t.Fatalf("two directional quotas: cause %d", got)
+			}
+			const rates = "upf/packet_rates"
+			rateID := func(changes []bess.Change, down bool) uint32 {
+				if target == "session-major" {
+					return entryAction(t, sessionEntry(t, changes).Value, down).PacketRateID
+				}
+				for _, ch := range changesFor(changes, c.res(pdrTable(down))) {
+					if ch.Value != nil {
+						return (rule{change: ch}).packetRateID()
+					}
+				}
+				t.Fatalf("no downlink=%v rule", down)
+				return 0
+			}
+			changes := rec.last()
+			ul, dl := rateID(changes, false), rateID(changes, true)
+			if ul == 0 || dl == 0 || ul == dl {
+				t.Fatalf("invalid directional references: UL %d DL %d", ul, dl)
+			}
+			if a, b := payload[PacketRateEntry](find(t, changes, rates, "id", ul).Value),
+				payload[PacketRateEntry](find(t, changes, rates, "id", dl).Value); a.Allowed != 100 || b.Allowed != 200 {
+				t.Fatalf("wrong directional profiles: UL %+v DL %+v", a, b)
+			}
+			seid := upFSEID(t, resp)
+			if got := cause(t, c.Modify(message.NewSessionModificationRequest(0, 0, seid, 2, 0,
+				ie.NewUpdateQER(ie.NewQERID(1), packetRateIE(0x01, 1, 100, 0, 0, 0, 0, 0, 0))))); got != ie.CauseRequestAccepted {
+				t.Fatalf("remove DL cap: cause %d", got)
+			}
+			changes = rec.last()
+			if got := rateID(changes, true); got != 0 {
+				t.Fatalf("DL now references retired quota %d", got)
+			}
+			if gone := find(t, changes, rates, "id", dl); gone.Value != nil {
+				t.Fatal("replacing the profile did not erase the removed direction")
+			}
+			owner := c.res(PDRDownlink)
+			if target == "session-major" {
+				owner = "upf/sessions"
+			}
+			ownerAt := slices.IndexFunc(changes, func(ch bess.Change) bool { return ch.Resource == owner })
+			eraseAt := slices.IndexFunc(changes, func(ch bess.Change) bool { return ch.Resource == rates && ch.Value == nil })
+			if ownerAt < 0 || eraseAt <= ownerAt {
+				t.Fatal("the DL rule must stop naming the quota before the erase")
+			}
+			if got := cause(t, c.Delete(message.NewSessionDeletionRequest(0, 0, seid, 3, 0))); got != ie.CauseRequestAccepted {
+				t.Fatalf("delete: cause %d", got)
+			}
+			erases := changesFor(rec.last(), rates)
+			if len(erases) != 1 || erases[0].Value != nil || keyFieldValue(erases[0].Key, "id") != ul {
+				t.Fatalf("delete must erase only the surviving UL quota, got %v", erases)
+			}
+		})
+	}
+}
+
+// rateEraseRecorder is a daemon that may return operation bytes: when it
+// does, each native quota erase carries the status the record held.
+type rateEraseRecorder struct {
+	recorder
+	supported bool
+	observed  int
+}
+
+func (r *rateEraseRecorder) SupportsCountedErase() bool { return r.supported }
+
+func (r *rateEraseRecorder) ApplyObserved(ctx context.Context, changes ...bess.Change) ([]bess.Observed, error) {
+	r.observed++
+	var out []bess.Observed
+	for _, ch := range changes {
+		if ch.Resource != "upf/packet_rates" || ch.Value != nil {
+			continue
+		}
+		for _, s := range r.rates["upf"] {
+			if keyFieldValue(ch.Key, "id") == s.ID {
+				var st []byte
+				st = protowire.AppendVarint(protowire.AppendTag(st, 1, protowire.VarintType), uint64(s.ID))
+				st = protowire.AppendVarint(protowire.AppendTag(st, 2, protowire.VarintType), uint64(s.Remaining))
+				st = protowire.AppendVarint(protowire.AppendTag(st, 4, protowire.VarintType), s.ValidityUnixNS)
+				out = append(out, bess.Observed{Resource: ch.Resource,
+					Bytes: protowire.AppendBytes(protowire.AppendTag(nil, 3, protowire.BytesType), st)})
+			}
+		}
+	}
+	return out, r.recorder.Apply(ctx, changes...)
+}
+
+// TestNativeReleaseReportFollowsTheDaemonsReceipts: an RCSR QER's release
+// status comes from the quota erase only when the daemon returns operation
+// bytes; a daemon without them gets the get_status read before the erase, so
+// the Session Deletion Response carries the status either way.
+func TestNativeReleaseReportFollowsTheDaemonsReceipts(t *testing.T) {
+	for _, target := range []string{"appliance", "session-major"} {
+		for _, supported := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/observed=%v", target, supported), func(t *testing.T) {
+				cfg := testConfig()
+				cfg.Appliance = "upf"
+				if target == "session-major" {
+					cfg.Sessions = &SessionLayout{MaxSessions: 8, Actions: 4, QERs: 4}
+				}
+				cfg.NativePacketRateCapacity = 2
+				rec := &rateEraseRecorder{supported: supported}
+				rec.rates = map[string][]bess.PacketRateStatus{}
+				c := New(cfg, rec, quietLogger())
+				req := establishment(0x7a12, "10.45.0.9")
+				dlPDR, err := req.CreatePDR[1].CreatePDR()
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.CreatePDR[1] = ie.NewCreatePDR(append(dlPDR, ie.NewQERID(1))...)
+				req.CreateQER = []*ie.IE{ie.NewCreateQER(ie.NewQERID(1),
+					ie.NewGateStatus(ie.GateStatusOpen, ie.GateStatusOpen),
+					packetRateIE(0x03, 0, 10, 0, 20, 0, 0, 0, 0),
+					ie.NewQERControlIndications(0, 0, 1))}
+				resp := c.Establish(req).(*message.SessionEstablishmentResponse)
+				if got := cause(t, resp); got != ie.CauseRequestAccepted {
+					t.Fatalf("establishment answered cause %d", got)
+				}
+				validity := uint64(time.Unix(2000000100, 0).UnixNano())
+				for _, ch := range changesFor(rec.last(), "upf/packet_rates") {
+					id, _ := keyFieldValue(ch.Key, "id").(uint32)
+					remaining := uint32(3)
+					if payload[PacketRateEntry](ch.Value).Allowed == 20 {
+						remaining = 4
+					}
+					rec.rates["upf"] = append(rec.rates["upf"], bess.PacketRateStatus{ID: id, Remaining: remaining, ValidityUnixNS: validity})
+				}
+				if len(rec.rates["upf"]) != 2 {
+					t.Fatalf("seeded %d quota records, want 2", len(rec.rates["upf"]))
+				}
+				answer := c.Delete(message.NewSessionDeletionRequest(0, 0, upFSEID(t, resp), 2, 0)).(*message.SessionDeletionResponse)
+				if got := cause(t, answer); got != ie.CauseRequestAccepted {
+					t.Fatalf("deletion answered cause %d", got)
+				}
+				if reads := rec.ops.Count("upf"); (reads == 0) != supported || (rec.observed == 0) == supported {
+					t.Fatalf("observed=%v: get_status reads %d, observed applies %d", supported, reads, rec.observed)
+				}
+				children, err := packetRateReport(t, answer.IEs, ie.PacketRateStatusReport).PacketRateStatusReport()
+				if err != nil || len(children) != 2 {
+					t.Fatalf("release report %v, %d IEs", err, len(children))
+				}
+				fields, err := children[1].PacketRateStatus()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if fields.NumberOfRemainingUplinkPacketsAllowed != 3 || fields.NumberOfRemainingDownlinkPacketsAllowed != 4 {
+					t.Errorf("release report reads %d/%d, want 3/4",
+						fields.NumberOfRemainingUplinkPacketsAllowed, fields.NumberOfRemainingDownlinkPacketsAllowed)
+				}
+			})
+		}
 	}
 }
 

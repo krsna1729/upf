@@ -242,6 +242,7 @@ std::expected<SessionValue, std::string> DecodeSession(const upf::pb::UpfSession
     if (a.pdr_qer() > 255 || a.session_qer() > 255) return std::unexpected("QER position out of range");
     SessionValue::Action out{.action_id = a.action_id(), .next_hop_id = a.next_hop_id(),
                              .route_domain = a.route_domain(), .policy_id = a.steering_policy_id(),
+                             .packet_rate_id = a.packet_rate_id(),
                              .qer = {static_cast<uint8_t>(a.pdr_qer()), static_cast<uint8_t>(a.session_qer())},
                              .count = a.count()};
     if (a.has_tunnel()) {
@@ -263,25 +264,29 @@ std::expected<SessionValue, std::string> DecodeSession(const upf::pb::UpfSession
 
 size_t SessionResource::Bytes(const Limits &l) noexcept {
   return l.capacity * (Stride(l) + sizeof(std::atomic<uint8_t>) + sizeof(Mirror) +
-                       SlotsSize(l) * sizeof(uint32_t)) +
+                       (SlotsSize(l) + (l.packet_rates ? 2 * l.max_actions : 0)) * sizeof(uint32_t)) +
          (l.max_action_id + 1) * sizeof(uint32_t);
 }
 
 SessionResource::SessionResource(std::string name, std::string next_hops, std::string meters,
                                  Limits limits, Table &ul, Table &dl,
-                                 upf::datapath::FteidResource &fteids, bess::rcu::RcuDomain &domain)
-    : Resource(std::move(name), {next_hops, meters}),
+                                 upf::datapath::FteidResource &fteids, bess::rcu::RcuDomain &domain,
+                                 std::string packet_rates)
+    : Resource(std::move(name), packet_rates.empty() ? std::vector<std::string>{next_hops, meters}
+                                                     : std::vector<std::string>{next_hops, meters, packet_rates}),
       limits_(limits),
       stride_(Stride(limits)),
       cells_at_(2 * limits.max_actions * sizeof(ActionConfig)),
       meters_at_(cells_at_ + 2 * limits.max_actions * sizeof(SessionCells)),
       next_hops_(std::move(next_hops)),
       meters_(std::move(meters)),
+      packet_rates_(std::move(packet_rates)),
       ul_(ul),
       dl_(dl),
       fteids_(fteids),
       domain_(domain),
       storage_(limits.capacity * Stride(limits) / sizeof(Line)),
+      rate_ids_(limits.packet_rates ? limits.capacity * 2 * limits.max_actions : 0),
       active_(limits.capacity),
       mirrors_(limits.capacity),
       slot_owners_(limits.capacity * SlotsSize(limits)),
@@ -373,11 +378,12 @@ std::expected<std::vector<uint8_t>, std::string> SessionResource::Validate(const
     d = p.dl;
   }
   for (size_t i = 0; i < directions.size(); ++i) {
+    if (v.actions[i].packet_rate_id && !limits_.packet_rates)
+      return std::unexpected("packet rates are disabled");
     if (directions[i] != kUnused) continue;
     const auto &a = v.actions[i];
-    if (!a.tunnel || a.count || a.qer[0] != 0 || a.qer[1] != 0)
-      return std::unexpected(std::format(
-          "action {} has no PDR: it must be tunnel-only (tunnel, no count, no QERs)", a.action_id));
+    if (!a.tunnel || a.count || a.qer[0] != 0 || a.qer[1] != 0 || a.packet_rate_id != 0)
+      return std::unexpected(std::format("action {} has no PDR: it must be tunnel-only", a.action_id));
     directions[i] = 1;
   }
   std::set<upf::datapath::FteidId> fteids;
@@ -392,9 +398,12 @@ std::expected<std::vector<uint8_t>, std::string> SessionResource::Validate(const
 std::vector<dp::Reference> SessionResource::References(uint32_t session) const {
   const Mirror &m = mirrors_[session - 1];
   std::vector<dp::Reference> refs;
-  for (uint8_t i = 0; i < m.actions; ++i)
-    if (const uint32_t hop = Config(session, m.active, i).next_hop_id)
-      refs.push_back({next_hops_, dp::EncodeKey(dp::ActionId(hop))});
+  for (uint8_t i = 0; i < m.actions; ++i) {
+    const auto &action = Config(session, m.active, i);
+    if (action.next_hop_id) refs.push_back({next_hops_, dp::EncodeKey(dp::ActionId(action.next_hop_id))});
+    if (action.cell & ActionConfig::kHasRate)
+      refs.push_back({packet_rates_, dp::EncodeKey(Rate(session, m.active, i))});
+  }
   for (uint8_t q = 0; q < m.qers; ++q) {
     const uint32_t ref = Slots(session)[2 * limits_.max_actions + 2 * limits_.max_qers + q];
     if (SharedRef(ref)) refs.push_back({meters_, dp::EncodeKey(Meter(session, SlotOf(ref)).shared())});
@@ -404,8 +413,10 @@ std::vector<dp::Reference> SessionResource::References(uint32_t session) const {
 
 std::vector<dp::Reference> SessionResource::References(const SessionValue &v) const {
   std::vector<dp::Reference> refs;
-  for (const auto &a : v.actions)
+  for (const auto &a : v.actions) {
     if (a.next_hop_id) refs.push_back({next_hops_, dp::EncodeKey(dp::ActionId(a.next_hop_id))});
+    if (a.packet_rate_id) refs.push_back({packet_rates_, dp::EncodeKey(a.packet_rate_id)});
+  }
   for (const auto &q : v.qers)
     if (!q.spec) refs.push_back({meters_, dp::EncodeKey(q.shared)});
   return refs;
@@ -821,6 +832,10 @@ std::expected<dp::Resource::Reservation, std::string> SessionResource::Reserve(c
     }
     // Unreachable: no rule carries `version` (insert: no rule at all), and
     // the last packet that read it has passed a quiescent state.
+    if (a.packet_rate_id) {
+      c.cell |= ActionConfig::kHasRate;
+      rate_ids_[RateIndex(session, version, static_cast<uint8_t>(i))] = a.packet_rate_id;
+    }
     const_cast<ActionConfig &>(Config(session, version, static_cast<uint8_t>(i))) = c;
   }
   for (size_t i = v->actions.size(); i < limits_.max_actions; ++i)
@@ -953,6 +968,7 @@ upf::pb::UpfSession SessionResource::Read(uint32_t session) const {
       level == 0 ? o->set_pdr_qer(position) : o->set_session_qer(position);
     }
     o->set_count(a.cell & ActionConfig::kCount);
+    if (a.cell & ActionConfig::kHasRate) o->set_packet_rate_id(Rate(session, m.active, i));
     if (a.has_tunnel()) *o->mutable_tunnel() = EncodeTunnel(a.tunnel());
   }
   for (const Rule &rule : m.rules) {

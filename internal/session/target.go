@@ -154,10 +154,11 @@ func newTarget(cfg Config) Target {
 		}
 		a.names[t] = cfg.Appliance + "/" + name
 	}
-	// The appliance's store carries no packet-rate quota: a Session
-	// Modification whose QER names a Packet Rate is refused at resolve rather
-	// than written to a resource the module does not have.
 	a.names[PacketRatesUplink], a.names[PacketRatesDownlink] = "", ""
+	if cfg.NativePacketRateCapacity != 0 {
+		name := cfg.Appliance + "/packet_rates"
+		a.names[PacketRatesUplink], a.names[PacketRatesDownlink] = name, name
+	}
 	if cfg.Sessions != nil {
 		return sessionTarget{a}
 	}
@@ -371,7 +372,7 @@ func sweepResources(target Target, cfg Config) []string {
 	}{{cfg.Up, false}, {cfg.Down, true}} {
 		add(pdrTable(d.down), d.PDRTable != "")
 		add(meterTable(d.down), d.Meters != "")
-		add(rateTable(d.down), d.PacketRates != "")
+		add(rateTable(d.down), d.PacketRates != "" || cfg.NativePacketRateCapacity != 0)
 		add(counterTable(d.down), d.Counters != "")
 	}
 	add(Policies, cfg.Atsss != "")

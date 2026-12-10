@@ -449,6 +449,10 @@ type Config struct {
 	MaxMeters  uint32
 	MaxTEIDs   uint32
 
+	// NativePacketRateCapacity enables the appliance's shared directional ID
+	// space. Zero means the native appliance has no packet-rate resource.
+	NativePacketRateCapacity uint32
+
 	// MaxPDRs bounds the PDRs one session may hold (UG-R10). A drop PDR takes
 	// no action id, so the action space does not bound it; a peer could
 	// otherwise make each session's compile and snapshot copy linear in a
@@ -774,6 +778,10 @@ func New(cfg Config, ap Applier, log *slog.Logger) *Compiler {
 			cfg.MaxSessions = 1 << 16
 		}
 	}
+	rateLimit := cfg.MaxMeters // the graph's existing ID bound
+	if cfg.Appliance != "" {
+		rateLimit = cfg.NativePacketRateCapacity + 1
+	}
 	c := &Compiler{
 		cfg:      cfg,
 		target:   newTarget(cfg),
@@ -785,11 +793,8 @@ func New(cfg Config, ap Applier, log *slog.Logger) *Compiler {
 		actions:  newIDPool(cfg.MaxActions, cfg.IDReuseDelay),
 		policies: newIDPool(cfg.MaxActions, cfg.IDReuseDelay),
 		meters:   newIDPool(cfg.MaxMeters, cfg.IDReuseDelay),
-		// The quotas share the meter space: one id per policed QER direction,
-		// and the deployment's PacketRate modules are built with the same
-		// capacity as its Meter modules (-capacity).
-		rates: newIDPool(cfg.MaxMeters, cfg.IDReuseDelay),
-		teids: newIDPool(cfg.MaxTEIDs, teidReuseDelay),
+		rates:    newIDPool(rateLimit, cfg.IDReuseDelay),
+		teids:    newIDPool(cfg.MaxTEIDs, teidReuseDelay),
 		// A context never reaches the wire (GtpuDecap writes it, the PDR key
 		// matches it), so it may be reused at once -- and over a 2^31 space a
 		// grace would hold every release until a walk that never ends.
@@ -2304,18 +2309,20 @@ func (c *Compiler) contextOf(s *Session, down bool, endpointID, teid uint32) (ct
 // record whose resources are gone (the engine's own reference checks are the
 // backstop, docs/design.md).
 func (c *Compiler) remove(ctx context.Context, s *Session) error {
-	_, err := c.removeWithUsage(ctx, s, nil)
+	_, _, err := c.removeWithReports(ctx, s, nil, false, nil)
 	return err
 }
 
-// removeWithUsage is remove; a non-nil observer also collects the session's
-// termination usage from the erase receipt.
-func (c *Compiler) removeWithUsage(ctx context.Context, s *Session, observer bess.ObservedApplier) ([]*ie.IE, error) {
+// removeWithReports is remove; a non-nil observer applies the erase through
+// ApplyObserved, and the reports it asked for (usage, the rateQERs' release
+// statuses) are built from the receipt while the model still owns the URR
+// windows and the QER IDs.
+func (c *Compiler) removeWithReports(ctx context.Context, s *Session, observer bess.ObservedApplier,
+	usageReport bool, rateQERs []uint32) (usage, rates []*ie.IE, err error) {
 	changes, err := c.removal(s)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var usage []*ie.IE
 	if len(changes) != 0 {
 		var observed []bess.Observed
 		if observer != nil {
@@ -2324,26 +2331,40 @@ func (c *Compiler) removeWithUsage(ctx context.Context, s *Session, observer bes
 			err = c.ap.Apply(ctx, changes...)
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if observer != nil {
+		if usageReport {
 			// The session is still in the model: the same windows a reading
 			// before the erase would have produced (BESS D-210).
 			usage = c.terminationReportsFrom(s, time.Now(), observed,
 				c.cfg.Appliance+"/sessions")
 		}
+		if len(rateQERs) != 0 {
+			var statuses []bess.PacketRateStatus
+			for _, o := range observed {
+				if o.Resource != c.res(PacketRatesUplink) {
+					continue
+				}
+				decoded, err := bess.AppendPacketRateStatuses(statuses, o.Bytes)
+				if err != nil {
+					c.log.Warn("session: invalid packet-rate erase status", "seid", s.LocalSEID, "error", err)
+					continue
+				}
+				statuses = decoded
+			}
+			rates, _ = c.packetRateReportsUsing(s, rateQERs, ie.NewPacketRateStatusReport,
+				func(string, []uint32) ([]bess.PacketRateStatus, error) { return statuses, nil })
+		}
 	}
 	c.forget(s)
-	return usage, nil
+	return usage, rates, nil
 }
 
-// countedErase returns the observer if this layout and the connected daemon
-// can return the session's counters in the erase receipt.
-func (c *Compiler) countedErase() bess.ObservedApplier {
-	if _, native := c.target.(sessionTarget); native {
-		if ap, ok := c.ap.(bess.ObservedApplier); ok && ap.SupportsCountedErase() {
-			return ap
-		}
+// observedErase returns the applier when the connected daemon reports what
+// each operation returned; nil sends reads before the erase instead.
+func (c *Compiler) observedErase() bess.ObservedApplier {
+	if ap, ok := c.ap.(bess.ObservedApplier); ok && ap.SupportsCountedErase() {
+		return ap
 	}
 	return nil
 }
@@ -2505,31 +2526,28 @@ func (c *Compiler) removal(s *Session) ([]bess.Change, error) {
 			changes = append(changes, bess.Change{Resource: c.cfg.Appliance + "/sessions",
 				Key: bess.Fields(SessionKey{SessionID: s.sessionID})})
 		}
-	} else {
-		// Meters and packet-rate quotas belong to QERs, not to PDRs. Include
-		// removed QERs whose records can still exist after a refused
-		// modification.
-		var qbuf [4]*qer
-		for _, q := range s.removedQERList(s.QERs().appendTo(qbuf[:0])) {
-			pol := c.policy(q)
-			if pol.hasRate {
-				if q.meterUL != 0 {
-					add(bess.Change{Resource: c.res(MetersUplink), Key: bess.Fields(IDKey{ID: q.meterUL})})
-				}
-				if q.meterDL != 0 {
-					add(bess.Change{Resource: c.res(MetersDownlink), Key: bess.Fields(IDKey{ID: q.meterDL})})
-				}
+	}
+	// Quotas are independent of the folded session. Meters are independent
+	// only in the other targets. Include records pending a refused removal.
+	var qbuf [4]*qer
+	for _, q := range s.removedQERList(s.QERs().appendTo(qbuf[:0])) {
+		if !native && c.policy(q).hasRate {
+			if q.meterUL != 0 {
+				add(bess.Change{Resource: c.res(MetersUplink), Key: bess.Fields(IDKey{ID: q.meterUL})})
 			}
-			if q.rateUL != 0 {
-				add(bess.Change{Resource: c.res(PacketRatesUplink), Key: bess.Fields(IDKey{ID: q.rateUL})})
-			}
-			if q.rateDL != 0 {
-				add(bess.Change{Resource: c.res(PacketRatesDownlink), Key: bess.Fields(IDKey{ID: q.rateDL})})
+			if q.meterDL != 0 {
+				add(bess.Change{Resource: c.res(MetersDownlink), Key: bess.Fields(IDKey{ID: q.meterDL})})
 			}
 		}
-		for _, r := range s.pending.retiredQuotas() {
-			add(bess.Change{Resource: c.res(rateTable(r.down)), Key: bess.Fields(IDKey{ID: r.id})})
+		if q.rateUL != 0 {
+			add(bess.Change{Resource: c.res(PacketRatesUplink), Key: bess.Fields(IDKey{ID: q.rateUL})})
 		}
+		if q.rateDL != 0 {
+			add(bess.Change{Resource: c.res(PacketRatesDownlink), Key: bess.Fields(IDKey{ID: q.rateDL})})
+		}
+	}
+	for _, r := range s.pending.retiredQuotas() {
+		add(bess.Change{Resource: c.res(rateTable(r.down)), Key: bess.Fields(IDKey{ID: r.id})})
 	}
 	return changes, nil
 }
