@@ -482,16 +482,15 @@ type Config struct {
 	IDReuseDelay time.Duration
 
 	// Appliance is the one module that runs the whole user plane
-	// (UpfAppliance, upfd's -target appliance): every table is that module's
-	// (target.go), and the module fields above say only which of them this
+	// (UpfAppliance or UpfSessionAppliance): its resources belong to that
+	// module (target.go); the module fields above say which roles this
 	// deployment uses. Empty is the module graph, whose tables are
 	// "<module>/<table>" of the modules those fields name.
 	Appliance string
 
-	// Sessions is the appliance's session-major layout (UpfSessionAppliance,
-	// upfd's -target session-major), with Appliance naming the module: each
-	// session is one "<module>/sessions" entry (sessionmajor.go). Nil is the
-	// appliance's masked layout, or the graph.
+	// Sessions describes the layout bound from UpfSessionAppliance, with
+	// Appliance naming the module. Each session is one "<module>/sessions"
+	// entry (sessionmajor.go). Nil is the masked appliance layout or the graph.
 	Sessions *SessionLayout
 
 	// Admit, when set, is asked before a new session is established: false
@@ -889,10 +888,9 @@ type Session struct {
 	// the ones a transaction gave up, and releaseSession frees what is left.
 	refs uint32
 
-	// sessionID is the session's "<module>/sessions" key under
-	// -target session-major (sessionmajor.go), 0 before its first write;
-	// sessionLive says that entry may be in the dataplane, so the deletion
-	// erases it.
+	// sessionID is the session's "<module>/sessions" key for UpfSessionAppliance
+	// (sessionmajor.go), 0 before its first write. sessionLive says that entry
+	// may be in the dataplane, so deletion erases it.
 	sessionID   uint32
 	sessionLive bool
 

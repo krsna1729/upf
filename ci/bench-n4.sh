@@ -101,7 +101,7 @@ echo "uptime: $(uptime | sed 's/.*load average/load average/')"
 echo "== build the two tools"
 # mise resolves the toolchain from this directory; ask it once for the binary
 # and call that, so a shim without a configured version cannot be reached.
-GO=$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} mise which go 2>/dev/null || echo go)
+GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
 (cd "$ROOT" && "$GO" build -o "$WORK/n4bench" ./cmd/n4bench && \
   "$GO" build -o "$WORK/upfd" ./cmd/upfd)
 echo "n4bench: $WORK/n4bench, upfd: $WORK/upfd"

@@ -31,16 +31,14 @@ case "$TARGET" in
   graph) DEFAULT_GRAPH=$ROOT/deploy/session-path.yaml ;;
   appliance) DEFAULT_GRAPH=$ROOT/deploy/session-path-appliance.yaml ;;
   session-major) DEFAULT_GRAPH=$ROOT/deploy/session-path-session-major.yaml ;;
-  *) echo "TARGET must be graph, appliance or session-major" >&2; exit 2 ;;
+  *) echo "UPF_TARGET must be graph, appliance or session-major" >&2; exit 2 ;;
 esac
 GRAPH=${GRAPH:-$DEFAULT_GRAPH}
 export TMPDIR=${TMPDIR:-$ROOT/build/run}
 mkdir -p "$TMPDIR"
 export GLOG_log_dir=${GLOG_log_dir:-$TMPDIR/glog}
 mkdir -p "$GLOG_log_dir"
-GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} mise which go 2>/dev/null || echo go)}
-
-BESSCTL=$STAGE/bin/bessctl
+GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
 
 # The values the graph's frames carry, and so the values the session must name:
 # the F-TEID the SMF pins (the graph's G-PDU header), the UE address and port
@@ -114,8 +112,11 @@ FAIL=0
 # The Dump half, per dump: the helper is shared with ci/session-path.sh and its
 # header says why a dump is scoped (the graphs' frames share their openings).
 . "$ROOT/ci/dumphex.sh"
-UP_HEX=$(dump_hex dump_u "$LOG")
-if [ "$TARGET" != graph ]; then UP_HEX=$(dump_hex dump_n6 "$LOG"); fi
+if [ "$TARGET" = graph ]; then
+  UP_HEX=$(dump_hex dump_u "$LOG")
+else
+  UP_HEX=$(dump_hex dump_n6 "$LOG")
+fi
 DOWN_HEX=$(dump_hex dump_d "$LOG")
 check() { # check <description> <the dump's hex> <fixed string it must contain>
   if printf '%s\n' "$2" | grep -Fq -- "$3"; then

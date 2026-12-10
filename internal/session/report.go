@@ -599,10 +599,8 @@ func (c *Compiler) EvaluateAll(ctx context.Context, now time.Time) []Report {
 // one transaction, the same way a modification writes them.
 //
 // This is the single-session reading: it asks the counting modules for exactly
-// the rules this session measures, so it is the call a caller that has one
-// session to judge makes. A caller that owns the clock judges every session
-// with EvaluateAll, which reads each counter module once for the whole tick
-// instead of once per session.
+// the rules this session measures. EvaluateAll instead reads selected work in
+// bounded batches shared by multiple sessions.
 //
 // The counters are read before the model is judged, so a session the SMF
 // modified or deleted while the reading was on the wire is checked again after
@@ -656,8 +654,7 @@ func (c *Compiler) Evaluate(ctx context.Context, seid uint64, now time.Time) ([]
 // its traffic. It does not apply it: Evaluate applies one session's
 // enforcement at once, and EvaluateAll applies a tick's compiled enforcements
 // in bounded transactions (UG-R9). The read is the caller's: Evaluate reads
-// one session's rules, EvaluateAll reads each counter module once for every
-// session of the tick.
+// one session's rules, EvaluateAll batches reads across selected sessions.
 func (c *Compiler) judge(seid uint64, s *Session, counts readings, markers map[endMarkerKey]bool, now time.Time) (out []Report, pending *enforcement, result error) {
 	// Do not wait here: a tick can already own other sessions awaiting
 	// its batch. Leave this session queued for a fresh read next tick.

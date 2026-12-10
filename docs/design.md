@@ -925,7 +925,9 @@ following paths now select or clear work without that population walk:
    - **Clocks select a session.** A typed heap holds one deadline per session:
      the earliest of its periods and, when the backend gives no packet stamps,
      its time threshold/quota. Packet-stamped time limits advance only with
-     traffic, so an idle session needs no timer for them.
+     traffic, so an idle session needs no timer for them. A deadline already
+     due at the current poll goes straight to the pending set rather than
+     extending that poll's bounded heap walk.
    - **Failures remain pending.** A counter read that fails re-queues the
      session; quota enforcement that the dataplane refuses is retried on later
      ticks without new packets.

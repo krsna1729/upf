@@ -76,7 +76,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 . "$ROOT/ci/bess-env.sh"
 PLUG=${PLUG:-$ROOT/datapath/build}
 GRAPH=${GRAPH:-$ROOT/deploy/iface-path.yaml}
-GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} mise which go 2>/dev/null || echo go)}
+GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
 
 BESSCTL=$STAGE/bin/bessctl
 mkdir -p "$ROOT/build/run"
@@ -143,7 +143,7 @@ slice_more() { # slice_more <file>: append the log written since the last slice
 
 (
   cd "$ROOT"
-  MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.1} GOWORK=off \
+  MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} GOWORK=off \
     $GO run ./ci/ifacepath -target "$SERVER" -handshake "$WORK" -sockets "$WORK/"
 ) >"$WORK/driver.log" 2>&1 &
 DRIVER=$!

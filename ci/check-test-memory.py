@@ -10,7 +10,7 @@ Reads ci/test-memory.tsv and fails when:
     `meson <name>` row, or does not pass test_memory_mb.get('<name>', 0) as
     UPF_TEST_MEM_MB; with --build-dir, a built test whose UPF_TEST_MEM_MB is
     missing or zero (meson-info/intro-tests.json);
-  * a lane CI runs -- the GATING_LANES and CORE_LANES of
+  * a lane CI runs -- the GATING_LANES, CORE_LANES and N4_LANES of
     .github/workflows/ci.yml, and the lanes docs/claims.json cites that
     ci/verify.sh does not skip -- has no `lane <name>` row, or starts its
     daemon without ci/bess-env.sh's bessd_launcher, or never checks it
@@ -109,7 +109,7 @@ def meson_tests(text):
 def ci_lanes(workflow, claims, verify):
     """The lanes CI runs: the workflow's lists and the cited lanes verify.sh runs."""
     lanes = set()
-    for key in ('GATING_LANES', 'CORE_LANES'):
+    for key in ('GATING_LANES', 'CORE_LANES', 'N4_LANES'):
         m = re.search(rf'(?m)^\s*{key}:\s*>-\n((?:\s{{4,}}\S.*\n)+)', workflow)
         if m:
             lanes |= set(re.findall(r'ci/[\w./-]+\.sh', m.group(1)))
@@ -276,7 +276,8 @@ def self_test():
     failures = [f'{"missing" if expected else "unexpected"}: {needle}'
                 for needle, expected in want.items()
                 if any(p.startswith(needle) for p in problems) != expected]
-    workflow = 'env:\n  GATING_LANES: >-\n    ci/a.sh ci/b.sh\n  CORE_LANES: >-\n    ci/c.sh\njobs:\n'
+    workflow = ('env:\n  GATING_LANES: >-\n    ci/a.sh ci/b.sh\n  CORE_LANES: >-\n    ci/c.sh\n'
+                '  N4_LANES: >-\n    ci/n4.sh\njobs:\n')
     verify = "    case \"$l\" in\n      ci/interop/*|ci/x.sh)\n        printf 'skip\\t%s\\tneeds containers'\n"
     claims = {'claims': [{'evidence': ['ci/d.sh', 'ci/x.sh', 'ci/interop/run.sh', 'TestX']}]}
     alone = '\n'.join([
@@ -298,7 +299,7 @@ def self_test():
         if any(p.startswith(needle) for p in problems) != expected:
             failures.append(f'{"missing" if expected else "unexpected"}: {needle}: {problems}')
     got = ci_lanes(workflow, claims, verify)
-    if got != ['ci/a.sh', 'ci/b.sh', 'ci/c.sh', 'ci/d.sh']:
+    if got != ['ci/a.sh', 'ci/b.sh', 'ci/c.sh', 'ci/d.sh', 'ci/n4.sh']:
         failures.append(f'ci_lanes: {got}')
     if [declaration(p) for p in (1.0, 36.2, 1200.0)] != [8, 48, 1504]:
         failures.append('declaration: not peak x 1.25 rounded up to 8 MiB')
