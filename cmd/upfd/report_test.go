@@ -228,13 +228,12 @@ func (d *reportedErrorDataplane) DrainErrors(_ context.Context, _ string) ([]uin
 	return teids, 0, nil
 }
 
-// TestEventDrainsAreRateLimited: a peer that keeps sending Error Indications
-// (or a ring that keeps losing events) must not turn each wakeup into a walk
-// of every session: within one gap, repeated wakeups cost one drain, and
-// repeated losses one reconcile.
-func TestEventDrainsAreRateLimited(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
+// drainLoop runs reportLoop over one established session whose GTP-U error
+// log counts its drains, fed by the returned event channel.
+func drainLoop(t *testing.T, every time.Duration) (*reportedErrorDataplane, chan<- *pb.Event) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := reportConfig()
 	cfg.GTPUErrors = "echo0"
@@ -245,24 +244,52 @@ func TestEventDrainsAreRateLimited(t *testing.T) {
 		t.Fatalf("establish: cause %d, error %v", cause, err)
 	}
 	events := make(chan *pb.Event)
-	go reportLoop(ctx, compiler, make(receivedReports, 4), time.Hour, &reportStats{}, log,
+	go reportLoop(ctx, compiler, make(receivedReports, 64), every, &reportStats{}, log,
 		reportWatch{sources: reportEventSources{errors: "echo0"}, events: events})
-	settle := func(phase string, event *pb.Event, want int32) {
+	return dp, events
+}
+
+// TestEventDrainsAreRateLimited: a peer that keeps sending Error Indications
+// (or a ring that keeps losing events) must not turn each wakeup into a walk
+// of every session. 350 ms of wakeups, one a millisecond, drain at 0, 100,
+// 200 and 300 ms and once more for what was owed: at most five, at least two.
+func TestEventDrainsAreRateLimited(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		event *pb.Event
+	}{
+		{"wakeups", &pb.Event{Type: gtpuReadyEvent, Source: "echo0"}},
+		{"losses", &pb.Event{Type: "bess.events_lost"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dp, events := drainLoop(t, time.Hour)
+			for start := time.Now(); time.Since(start) < 350*time.Millisecond; {
+				events <- tc.event
+				time.Sleep(time.Millisecond)
+			}
+			time.Sleep(150 * time.Millisecond)
+			if got := dp.drains.Load(); got < 2 || got > 5 {
+				t.Fatalf("%d drains for 350 ms of %s, want 2..5", got, tc.name)
+			}
+		})
+	}
+}
+
+// TestAWakeupDrainsRightAfterAPeriodicReconcile: the periodic reconcile does
+// not hold back the next wakeup's drain until the following tick.
+func TestAWakeupDrainsRightAfterAPeriodicReconcile(t *testing.T) {
+	dp, events := drainLoop(t, 200*time.Millisecond) // reconcile every 1s
+	wait := func(want int32, within time.Duration) {
 		t.Helper()
-		for range 20 {
-			events <- event
-		}
-		for dp.drains.Load() < want && ctx.Err() == nil {
-			time.Sleep(time.Millisecond)
-		}
-		time.Sleep(50 * time.Millisecond)
-		if got := dp.drains.Load(); got != want {
-			t.Fatalf("%s: %d drains after 20 events, want %d", phase, got, want)
+		for start := time.Now(); dp.drains.Load() < want; time.Sleep(time.Millisecond) {
+			if time.Since(start) > within {
+				t.Fatalf("drain %d did not come within %s", want, within)
+			}
 		}
 	}
-	settle("wakeups", &pb.Event{Type: gtpuReadyEvent, Source: "echo0"}, 1)
-	// The first loss reconciles (and drains) at once; the rest wait a gap.
-	settle("losses", &pb.Event{Type: "bess.events_lost"}, 2)
+	wait(1, 2*time.Second) // the first periodic reconcile
+	events <- &pb.Event{Type: gtpuReadyEvent, Source: "echo0"}
+	wait(2, 500*time.Millisecond) // the next periodic one is ~1s away
 }
 
 type receivedReports chan []*ie.IE

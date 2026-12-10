@@ -100,7 +100,9 @@ The graph and appliance publish bounded wakeups through BESS `WatchEvents`
 ([BESS D-211](https://github.com/krsna1729/bess/blob/9aca28f7a204ca877d907f47ceef7c53b205a742/docs/decisions.md#d-211-g14-closes-on-the-shipped-stats-and-event-surfaces)). The stream is not the report ledger: repeated wakeups find either
 an already acknowledged buffering episode or empty responder logs. On
 `bess.gap` or `bess.events_lost`, `upfd` reconciles the counters and responder
-logs immediately. It also reconciles every `max(1s, -urr-interval)` because a
+logs immediately. Event-triggered drains and reconciles run at most once per
+100 ms each, so a peer that keeps sending Error Indications cannot turn every
+wakeup into a walk of every session. It also reconciles every `max(1s, -urr-interval)` because a
 worker may not post again to announce the loss, and a live subscription may
 start after a wakeup. This also retries unsent DDNs. Overflow of the responder
 log itself discards the underlying indication or marker; only its loss count

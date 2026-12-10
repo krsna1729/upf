@@ -741,12 +741,13 @@ func reportLoop(ctx context.Context, sessions *session.Compiler, sender reportSe
 		reconcileTimer = reconcile.C
 	}
 	// A GTP-U drain walks every session and a loss reconcile walks every
-	// buffering one: event-triggered ones run at most once per gap, and a
-	// wakeup inside the gap is owed to a one-shot timer. The datapath keeps
-	// coalescing until the drain re-arms it.
-	gap := max(time.Second, every)
+	// buffering one, so event-triggered ones run at most once per gap each,
+	// on clocks the periodic reconcile does not reset; a wakeup inside the gap
+	// is owed to a one-shot timer. The datapath keeps coalescing until the
+	// drain re-arms it.
+	const gap = 100 * time.Millisecond
 	var owedErrors, owedMarkers, owedReconcile bool
-	var lastDrain, lastReconcile time.Time
+	var lastDrain, lastReconcile time.Time // event-triggered passes only
 	var owed <-chan time.Time
 	armOwed := func(now time.Time) {
 		var at time.Time
@@ -812,11 +813,11 @@ func reportLoop(ctx context.Context, sessions *session.Compiler, sender reportSe
 		owedReconcile = owedReconcile || hints.lost
 		owedErrors = owedErrors || hints.errors
 		owedMarkers = owedMarkers || hints.markers
-		if owedReconcile && !now.Before(lastReconcile.Add(gap)) {
-			reconcile = true
-		}
+		eventReconcile := owedReconcile && !now.Before(lastReconcile.Add(gap))
+		reconcile = reconcile || eventReconcile
 		drainErrors, drainMarkers := reconcile, reconcile
-		if !now.Before(lastDrain.Add(gap)) {
+		eventDrain := (owedErrors || owedMarkers) && !now.Before(lastDrain.Add(gap))
+		if eventDrain {
 			drainErrors, drainMarkers = drainErrors || owedErrors, drainMarkers || owedMarkers
 		}
 		if !usage && !reconcile && len(hints.actions) == 0 && !drainErrors && !drainMarkers {
@@ -830,16 +831,21 @@ func reportLoop(ctx context.Context, sessions *session.Compiler, sender reportSe
 		case usage:
 			// Owed drains stay owed: the timer below runs them next.
 			decided = sessions.EvaluateUsage(ctx, now)
-			drainErrors, drainMarkers = false, false
+			drainErrors, drainMarkers, eventDrain = false, false, false
 		case drainErrors || drainMarkers:
 			decided = sessions.EvaluateReportWakeups(ctx, now, drainErrors, drainMarkers)
 		}
 		if reconcile {
-			owedReconcile, lastReconcile = false, now
+			owedReconcile = false
+			if eventReconcile {
+				lastReconcile = now
+			}
 		}
 		if drainErrors || drainMarkers {
 			owedErrors, owedMarkers = owedErrors && !drainErrors, owedMarkers && !drainMarkers
-			lastDrain = now
+			if eventDrain {
+				lastDrain = now
+			}
 		}
 		armOwed(now)
 		for _, report := range decided {
