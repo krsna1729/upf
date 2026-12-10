@@ -173,9 +173,22 @@ func TestLiveUsageReportReachesTheSMF(t *testing.T) {
 		t.Fatalf("the response's UP F-SEID: %v", err)
 	}
 	sendMsg(t, conn, message.NewSessionDeletionRequest(0, 0, up.SEID, 3, 0))
-	del, ok := recvMsg(t, conn, 5*time.Second).(*message.SessionDeletionResponse)
-	if !ok {
-		t.Fatal("the deletion was not answered")
+	// An Error Indication report may still be in flight; acknowledge it as
+	// the wait above does.
+	var del *message.SessionDeletionResponse
+	for del == nil {
+		switch m := recvMsg(t, conn, 5*time.Second).(type) {
+		case *message.SessionDeletionResponse:
+			del = m
+		case *message.SessionReportRequest:
+			if m.ReportType == nil || !m.ReportType.HasERIR() {
+				t.Fatalf("unexpected report while waiting for the deletion: %+v", m.ReportType)
+			}
+			sendMsg(t, conn, message.NewSessionReportResponse(0, 0, m.SEID(), m.Sequence(), 0,
+				ie.NewCause(ie.CauseRequestAccepted)))
+		default:
+			t.Fatalf("the UP function sent a %s, want the Session Deletion Response", m.MessageTypeName())
+		}
 	}
 	if cause, err := del.Cause.Cause(); err != nil || cause != ie.CauseRequestAccepted {
 		t.Fatalf("the deletion was not accepted: cause=%d err=%v", cause, err)
