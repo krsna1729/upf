@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -216,13 +217,52 @@ func periodicEstablishment(seq uint32, cpSEID uint64, period time.Duration) *mes
 
 type reportedErrorDataplane struct {
 	fakeDataplane
-	teids []uint32
+	teids  []uint32
+	drains atomic.Int32
 }
 
 func (d *reportedErrorDataplane) DrainErrors(_ context.Context, _ string) ([]uint32, uint64, error) {
+	d.drains.Add(1)
 	teids := d.teids
 	d.teids = nil
 	return teids, 0, nil
+}
+
+// TestEventDrainsAreRateLimited: a peer that keeps sending Error Indications
+// (or a ring that keeps losing events) must not turn each wakeup into a walk
+// of every session: within one gap, repeated wakeups cost one drain, and
+// repeated losses one reconcile.
+func TestEventDrainsAreRateLimited(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg := reportConfig()
+	cfg.GTPUErrors = "echo0"
+	dp := &reportedErrorDataplane{teids: []uint32{0x55667788}}
+	compiler := session.New(cfg, dp, log)
+	resp := compiler.Establish(reportLoopEstablishment(1, 0x9001)).(*message.SessionEstablishmentResponse)
+	if cause, err := resp.Cause.Cause(); err != nil || cause != ie.CauseRequestAccepted {
+		t.Fatalf("establish: cause %d, error %v", cause, err)
+	}
+	events := make(chan *pb.Event)
+	go reportLoop(ctx, compiler, make(receivedReports, 4), time.Hour, &reportStats{}, log,
+		reportWatch{sources: reportEventSources{errors: "echo0"}, events: events})
+	settle := func(phase string, event *pb.Event, want int32) {
+		t.Helper()
+		for range 20 {
+			events <- event
+		}
+		for dp.drains.Load() < want && ctx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if got := dp.drains.Load(); got != want {
+			t.Fatalf("%s: %d drains after 20 events, want %d", phase, got, want)
+		}
+	}
+	settle("wakeups", &pb.Event{Type: gtpuReadyEvent, Source: "echo0"}, 1)
+	// The first loss reconciles (and drains) at once; the rest wait a gap.
+	settle("losses", &pb.Event{Type: "bess.events_lost"}, 2)
 }
 
 type receivedReports chan []*ie.IE

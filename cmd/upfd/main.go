@@ -740,6 +740,26 @@ func reportLoop(ctx context.Context, sessions *session.Compiler, sender reportSe
 		defer reconcile.Stop()
 		reconcileTimer = reconcile.C
 	}
+	// A GTP-U drain walks every session and a loss reconcile walks every
+	// buffering one: event-triggered ones run at most once per gap, and a
+	// wakeup inside the gap is owed to a one-shot timer. The datapath keeps
+	// coalescing until the drain re-arms it.
+	gap := max(time.Second, every)
+	var owedErrors, owedMarkers, owedReconcile bool
+	var lastDrain, lastReconcile time.Time
+	var owed <-chan time.Time
+	armOwed := func(now time.Time) {
+		var at time.Time
+		if owedErrors || owedMarkers {
+			at = lastDrain.Add(gap)
+		}
+		if owedReconcile && (at.IsZero() || lastReconcile.Add(gap).Before(at)) {
+			at = lastReconcile.Add(gap)
+		}
+		if owed == nil && !at.IsZero() {
+			owed = time.After(at.Sub(now))
+		}
+	}
 	var hints reportHints
 	queue := newReportQueue()
 	acknowledge := func(r session.Report, detail string, attrs ...any) {
@@ -759,6 +779,8 @@ func reportLoop(ctx context.Context, sessions *session.Compiler, sender reportSe
 			reconcile = reconcileTimer == nil
 		case <-reconcileTimer:
 			reconcile = true
+		case <-owed:
+			owed = nil
 		case e, ok := <-watch.events:
 			if !ok {
 				watch.events = nil
@@ -782,24 +804,44 @@ func reportLoop(ctx context.Context, sessions *session.Compiler, sender reportSe
 					break batch
 				}
 			}
-			if hints.lost {
+			if hints.lost && !owedReconcile {
 				log.Warn("BESS report wakeups lost; reconciling")
-				reconcile = true
-			}
-			if !reconcile && len(hints.actions) == 0 && !hints.errors && !hints.markers {
-				continue
 			}
 		}
-		var decided []session.Report
 		now := time.Now()
+		owedReconcile = owedReconcile || hints.lost
+		owedErrors = owedErrors || hints.errors
+		owedMarkers = owedMarkers || hints.markers
+		if owedReconcile && !now.Before(lastReconcile.Add(gap)) {
+			reconcile = true
+		}
+		drainErrors, drainMarkers := reconcile, reconcile
+		if !now.Before(lastDrain.Add(gap)) {
+			drainErrors, drainMarkers = drainErrors || owedErrors, drainMarkers || owedMarkers
+		}
+		if !usage && !reconcile && len(hints.actions) == 0 && !drainErrors && !drainMarkers {
+			armOwed(now)
+			continue
+		}
+		var decided []session.Report
 		switch {
 		case usage && reconcile:
 			decided = sessions.EvaluateAll(ctx, now)
 		case usage:
+			// Owed drains stay owed: the timer below runs them next.
 			decided = sessions.EvaluateUsage(ctx, now)
-		case reconcile || hints.errors || hints.markers:
-			decided = sessions.EvaluateReportWakeups(ctx, now, reconcile || hints.errors, reconcile || hints.markers)
+			drainErrors, drainMarkers = false, false
+		case drainErrors || drainMarkers:
+			decided = sessions.EvaluateReportWakeups(ctx, now, drainErrors, drainMarkers)
 		}
+		if reconcile {
+			owedReconcile, lastReconcile = false, now
+		}
+		if drainErrors || drainMarkers {
+			owedErrors, owedMarkers = owedErrors && !drainErrors, owedMarkers && !drainMarkers
+			lastDrain = now
+		}
+		armOwed(now)
 		for _, report := range decided {
 			if refused := queue.add(report); refused != nil {
 				// The usage stays owed: the decision goes back to the session
