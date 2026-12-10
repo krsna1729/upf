@@ -111,7 +111,13 @@ func (r *recorder) DropFlow(_ context.Context, module string, id uint32) error {
 // counting modules, the meters and the packet-rate quotas.
 func modelledResource(res string) bool {
 	return strings.Contains(res, "counters") || strings.HasSuffix(res, "/meters") ||
-		strings.HasSuffix(res, "/rates")
+		quotaResource(res)
+}
+
+// quotaResource names a packet-rate quota table: a PacketRate module's or the
+// appliance's shared one.
+func quotaResource(res string) bool {
+	return strings.HasSuffix(res, "/rates") || strings.HasSuffix(res, "/packet_rates")
 }
 
 func (r *recorder) Apply(_ context.Context, changes ...bess.Change) error {
@@ -159,7 +165,7 @@ func (r *recorder) Apply(_ context.Context, changes ...bess.Change) error {
 	// after the erase answers nothing, which is what makes the deletion's
 	// report-before-erase order observable.
 	for _, ch := range changes {
-		if !strings.HasSuffix(ch.Resource, "/rates") || ch.Value != nil || r.rates == nil {
+		if !quotaResource(ch.Resource) || ch.Value != nil || r.rates == nil {
 			continue
 		}
 		module, _, _ := strings.Cut(ch.Resource, "/")

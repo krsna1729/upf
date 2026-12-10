@@ -161,6 +161,9 @@ auto PacketRateStore::QuotaResource::Reserve(const dataplane::Op &op)
     }
     return reserved;
   }
+  if (owner_.capacity() == 0) {
+    return std::unexpected("packet rates are disabled (packet_rate_capacity 0)");
+  }
   const Entry *value = std::any_cast<Entry>(&op.value);
   PacketRateId id;
   if (value == nullptr || !dataplane::DecodeKey(op.key, &id) ||

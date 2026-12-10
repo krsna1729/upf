@@ -249,11 +249,13 @@ CommandResponse UpfAppliance::InitResources(const upf::pb::UpfApplianceArg &arg)
     return CommandFailure(EEXIST, "%s", r.error().c_str());
   if (arg.packet_rate_capacity() > (1u << 20))
     return CommandFailure(EINVAL, "packet_rate_capacity exceeds 1048576");
-  const std::string rates = arg.packet_rate_capacity() ? name() + "/packet_rates" : "";
-  if (!rates.empty()) {
-    auto *resource = packet_rates_.Init(init_context(), rates, arg.packet_rate_capacity(), true);
-    if (auto r = enroll(resource); !r) return CommandFailure(EEXIST, "%s", r.error().c_str());
-  }
+  // Both classes declare the table, and BESS refuses a module that registers
+  // fewer tables than its class declares, so it is always registered;
+  // capacity 0 (the default) refuses every quota.
+  const std::string rates = name() + "/packet_rates";
+  const bool rate_enabled = arg.packet_rate_capacity() != 0;
+  if (auto r = enroll(packet_rates_.Init(init_context(), rates, arg.packet_rate_capacity(), true)); !r)
+    return CommandFailure(EEXIST, "%s", r.error().c_str());
   auto init_pdr = [&](Pdr &pdr, const char *table_name, bool dl, size_t tuples)
       -> std::expected<void, std::string> {
     using Table = bess::classifier::ConcurrentMaskedTable;
@@ -277,7 +279,6 @@ CommandResponse UpfAppliance::InitResources(const upf::pb::UpfApplianceArg &arg)
           std::make_unique<bess::classifier::RecordArena>(record_size, init_context().rcu())));
     auto *records_raw = records_owner->get();
     pdr.records = std::shared_ptr<bess::classifier::RecordArena>(std::move(records_owner), records_raw);
-    const bool rate_enabled = !rates.empty();
     auto check = [record_size, rate_enabled](const Resource::Value &v) -> Resource::Result {
       if (!bess::IsValidGateValue(v.gate)) return std::unexpected("invalid gate");
       if (v.result.size() > record_size) return std::unexpected("PDR result too large");

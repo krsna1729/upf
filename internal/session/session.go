@@ -2360,15 +2360,6 @@ func (c *Compiler) removeWithReports(ctx context.Context, s *Session, observer b
 	return usage, rates, nil
 }
 
-// countedErase returns the observer if this layout and the connected daemon
-// can return the session's counters in the erase receipt.
-func (c *Compiler) countedErase() bess.ObservedApplier {
-	if _, native := c.target.(sessionTarget); native {
-		return c.observedErase()
-	}
-	return nil
-}
-
 // observedErase returns the applier when the connected daemon reports what
 // each operation returned; nil sends reads before the erase instead.
 func (c *Compiler) observedErase() bess.ObservedApplier {

@@ -1077,10 +1077,14 @@ func (c *Compiler) delete(req *message.SessionDeletionRequest) message.Message {
 	// (5.2.2.3.1): read now, while the rules that count it still exist. The
 	// erase reports the same reading when the daemon does (BESS D-210), so the
 	// deletion then waits for one round trip, not two.
+	// One reading of the daemon's receipt support for the whole deletion: a
+	// Refresh between two readings must not ask for counts it then cannot get.
+	observer := c.observedErase()
+	_, native := c.target.(sessionTarget)
 	var usage []*ie.IE
 	countedUsage := false
 	if !c.restoring && counted {
-		countedUsage = c.countedErase() != nil
+		countedUsage = native && observer != nil
 		if !countedUsage {
 			var err error
 			usage, err = c.terminationReports(context.Background(), s, time.Now())
@@ -1088,7 +1092,7 @@ func (c *Compiler) delete(req *message.SessionDeletionRequest) message.Message {
 				c.log.Warn("session: no termination usage report", "seid", seid, "error", err)
 				// On a session-major peer without counted erase this is the
 				// only chance to read the counters before they are lost.
-				if _, native := c.target.(sessionTarget); native {
+				if native {
 					return deleteResponse(req, hdr, causeOf(err))
 				}
 			}
@@ -1101,7 +1105,7 @@ func (c *Compiler) delete(req *message.SessionDeletionRequest) message.Message {
 	var ratesFromErase []uint32
 	if !c.restoring {
 		if qids := c.releaseReports(s); len(qids) != 0 {
-			if c.cfg.NativePacketRateCapacity != 0 && c.observedErase() != nil {
+			if c.cfg.NativePacketRateCapacity != 0 && observer != nil {
 				ratesFromErase = qids
 			} else {
 				var err error
@@ -1112,9 +1116,8 @@ func (c *Compiler) delete(req *message.SessionDeletionRequest) message.Message {
 			}
 		}
 	}
-	var observer bess.ObservedApplier
-	if countedUsage || len(ratesFromErase) != 0 {
-		observer = c.observedErase()
+	if !countedUsage && len(ratesFromErase) == 0 {
+		observer = nil
 	}
 	usageFromErase, observedRates, err := c.removeWithReports(context.Background(), s, observer, countedUsage, ratesFromErase)
 	if err != nil {
