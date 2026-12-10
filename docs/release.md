@@ -13,6 +13,8 @@ On `krsna1729/upf`'s `main`, dispatch **Prepare signed UPF release** with a
 candidate version such as `v0.1.0`. It builds and imports the OCI archive,
 checks the embedded version and starts the packaged `bessd` and `upfd` against
 a portless graph. That is a startup and linkage check, not a real-SMF run.
+A pull request that changes the release inputs runs the same build and check,
+unsigned and without uploading anything.
 The isolated signing job uses GitHub OIDC and Cosign, with no stored private
 key. Download `signed-upf-<version>` from the successful workflow run. The
 workflow creates neither a Git tag nor a GitHub Release and pushes nothing to
@@ -46,10 +48,12 @@ SIGNER=https://github.com/krsna1729/upf/.github/workflows/release.yml@refs/heads
 ISSUER=https://token.actions.githubusercontent.com
 for f in SHA256SUMS "$BASE.tar.gz" "$BASE.oci.tar"; do
   cosign verify-blob --certificate-identity "$SIGNER" --certificate-oidc-issuer "$ISSUER" \
-    --bundle "$f.sigstore.json" "$f" || exit
+    --bundle "$f.sigstore.json" "$f" && echo "verified $f"
 done
-sha256sum -c SHA256SUMS || exit
+sha256sum -c SHA256SUMS
 ```
+
+Continue only if all three files verified and every checksum is `OK`.
 
 For native installation, use an Ubuntu 24.04 lab host with no conflicting BESS
 installation. Keep the bundle directory together; install its pinned BESS

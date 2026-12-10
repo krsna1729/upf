@@ -16,8 +16,16 @@ image="upf-release:$version"
 out="$PWD/build/release/$version"
 mkdir -p "${out%/*}"
 mkdir "$out"
-work=$(mktemp -d "$out/.context.XXXXXXXX")
-trap 'rm -rf -- "$work"' EXIT
+scratch=${TMPDIR:-$PWD/build/run}
+mkdir -p "$scratch"
+work=$(mktemp -d "$scratch/release-context.XXXXXXXX")
+cleanup() {
+  local rc=$?
+  [ -z "${smoke:-}" ] || docker image rm "$smoke" >/dev/null || :
+  rm -rf -- "$work"
+  [ "$rc" = 0 ] || echo "release: failed; remove $out before retrying" >&2
+}
+trap cleanup EXIT
 git archive "$revision" | tar -x -C "$work"
 pin=$(cat "$work/.github/bess.sha")
 args=(--platform linux/amd64 --build-arg "VERSION=$version" --build-arg "REVISION=$revision")
@@ -29,10 +37,11 @@ docker buildx build "${args[@]}" --target runtime --tag "$image" \
 # per-run ephemeral tag so smoke never overwrites a local release image.
 smoke="upf-release-smoke:${revision:0:12}-$$"
 skopeo copy "oci-archive:$out/$base.oci.tar" "docker-daemon:$smoke"
-trap 'docker image rm "$smoke" >/dev/null; rm -rf -- "$work"' EXIT
 expected="upfd $version (commit $revision, BESS $pin)"
-[ "$(docker run --rm --network none -e UPFD_CONFIG=/missing "$smoke" -version)" = "$expected" ]
-[ "$(tar -xzOf "$out/$base.tar.gz" ./bess.sha)" = "$pin" ]
+got=$(docker run --rm --network none -e UPFD_CONFIG=/missing "$smoke" -version)
+[ "$got" = "$expected" ] || { echo "release: -version printed '$got', want '$expected'" >&2; exit 1; }
+got=$(tar -xzOf "$out/$base.tar.gz" ./bess.sha)
+[ "$got" = "$pin" ] || { echo "release: bundle bess.sha is '$got', want '$pin'" >&2; exit 1; }
 docker run --rm --network none --entrypoint /bin/bash "$smoke" -euc '
   bessd -f --mem_backing=normal --buffers=32768 --skip_root_check \
     --modules=/usr/local/lib/upf/bess/modules -i /run/bessd.pid > /run/bessd.log 2>&1 &

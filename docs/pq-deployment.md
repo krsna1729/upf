@@ -56,7 +56,8 @@ upfd -bess 127.0.0.1:10514 -bess-tls-ca "$BESS_TLS_CA" \
   -n4 "$N4_IP:8805" -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=$N3_IP"
 ```
 
-Test that `bessctl status` without the client PEMs fails and that an otherwise
+Test that `env -u BESS_TLS_CERT -u BESS_TLS_KEY bessctl -s 127.0.0.1:10514 status`
+fails (no client certificate) and that an otherwise
 valid `openssl s_client -tls1_2` handshake is rejected. The group probe proves
 listener capability; if a rollout **requires** hybrid negotiation, verify
 normal `upfd` handshakes too (e.g. the ServerHello group in a short `lo`

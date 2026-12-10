@@ -18,11 +18,12 @@ RUN go build -mod=readonly -trimpath -buildvcs=false \
       -ldflags "-X main.version=$VERSION -X main.revision=$REVISION -X main.bessRevision=$(cat /bess.sha)" \
       -o /payload/bin/upfd ./cmd/upfd \
  && install -D /usr/local/go/LICENSE /payload/licenses/Go \
+ && install -D /usr/local/go/PATENTS /payload/licenses/Go.PATENTS \
  && go list -mod=readonly -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' ./cmd/upfd > /modules \
  && sort -u /modules | while read -r module dir; do \
       [ -n "$dir" ] || continue; \
       dst="/payload/licenses/modules/$module"; mkdir -p "$dst"; \
-      find "$dir" -maxdepth 1 -type f \( -iname 'license*' -o -iname 'copying*' -o -iname 'notice*' \) \
+      find "$dir" -maxdepth 1 -type f \( -iname 'license*' -o -iname 'copying*' -o -iname 'notice*' -o -iname 'patents*' \) \
         -exec cp -t "$dst" {} +; \
     done
 
@@ -65,7 +66,22 @@ RUN set -eu; \
     cp /bess-debs/bess_*.deb /payload/deps/; \
     cp /src/bess/COPYING /payload/licenses/BESS; \
     cp -a "${dpdk_lib%/*/*}/license" /payload/licenses/DPDK; \
-    cp /usr/local/share/bess/build-info.json /payload/bess-build-info.json
+    cp /usr/local/share/bess/build-info.json /payload/bess-build-info.json; \
+    # bessd links its distribution libraries statically: ship the Debian
+    # copyright file of each package that provides one of them.
+    python3 -c 'import json; [print(d["name"]) for d in json.load(open("/usr/local/share/bess/build-info.json"))["dependencies"] if d["name"] != "libdpdk"]' \
+      | while read -r dep; do pkg-config --static --libs-only-l "$dep" 2>/dev/null || :; done \
+      | tr ' ' '\n' | sed -n 's/^-l//p' | sort -u \
+      | while read -r lib; do \
+          f=$(gcc-14 -print-file-name="lib$lib.a"); [ -e "$f" ] || f=$(gcc-14 -print-file-name="lib$lib.so"); \
+          [ -e "$f" ] && dpkg -S "$(readlink -f "$f")" 2>/dev/null || :; \
+        done \
+      | cut -d: -f1 | sort -u > /debian-packages; \
+    test -s /debian-packages; \
+    while read -r pkg; do \
+      if [ -f "/usr/share/doc/$pkg/copyright" ]; then install -D -m 0644 "/usr/share/doc/$pkg/copyright" "/payload/licenses/debian/$pkg"; fi; \
+    done < /debian-packages; \
+    test -n "$(ls /payload/licenses/debian)"
 COPY --from=controller /payload /payload
 COPY LICENSE /payload/LICENSE
 COPY .github/bess.sha /payload/bess.sha
