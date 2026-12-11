@@ -163,16 +163,22 @@ func (c *Compiler) ownUsage(s *Session) {
 		if _, ok := c.countedModule(p); !ok {
 			continue
 		}
-		page := int(p.actionID / counterOwnerPage)
-		if page >= len(c.usage.owners) {
-			c.usage.owners = slices.Grow(c.usage.owners, page+1-len(c.usage.owners))
-			c.usage.owners = c.usage.owners[:page+1]
-		}
-		if c.usage.owners[page] == nil {
-			c.usage.owners[page] = new(counterOwnerBlock)
-		}
-		c.usage.owners[page].seids[p.actionID%counterOwnerPage] = s.LocalSEID
+		c.ownReportAction(p.actionID, s.LocalSEID)
 	}
+}
+
+// ownReportAction indexes live usage counters and BUFF/NOCP actions. Callers
+// hold mu; readers still validate the rule before using a stale owner entry.
+func (c *Compiler) ownReportAction(id uint32, seid uint64) {
+	page := int(id / counterOwnerPage)
+	if page >= len(c.usage.owners) {
+		c.usage.owners = slices.Grow(c.usage.owners, page+1-len(c.usage.owners))
+		c.usage.owners = c.usage.owners[:page+1]
+	}
+	if c.usage.owners[page] == nil {
+		c.usage.owners[page] = new(counterOwnerBlock)
+	}
+	c.usage.owners[page].seids[id%counterOwnerPage] = seid
 }
 
 func (u *usageWork) counterIndex(id uint32) *uint32 {

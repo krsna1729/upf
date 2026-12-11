@@ -1362,7 +1362,7 @@
    },
    "clause": "5.10",
    "part": "procedures",
-   "title": "**fixed**: `upfd` binds the responder on `decap0` gate 2 that sets `track_errors`. The reporting tick drains its per-worker event rings with `drain_errors`: each indication naming a session's tunnel becomes a Session Report Request with the ERIR bit and an Error Indication Report carrying the FAR's remote F-TEID. Table 8.2.25-1 defines no feature bit for Error Indication reporting.",
+   "title": "a responder wakeup leads upfd to drain peer Error Indications and send ERIR with the affected FAR's remote F-TEID",
    "declared": "",
    "spec": "TS 29.244",
    "messages": [
@@ -1370,7 +1370,7 @@
    ],
    "message": "Error Indication and its report",
    "statement": "5.10, 7.5.8.4 and 8.2.21's third bit (ERIR): on receipt of a GTP-U Error Indication the UP shall send a Session Report Request with an **Error Indication Report** (Report Type ERIR) carrying the remote F-TEID",
-   "detail": "**fixed**: `upfd` binds the responder on `decap0` gate 2 that sets `track_errors`. The reporting tick drains its per-worker event rings with `drain_errors`: each indication naming a session's tunnel becomes a Session Report Request with the ERIR bit and an Error Indication Report carrying the FAR's remote F-TEID. Table 8.2.25-1 defines no feature bit for Error Indication reporting.",
+   "detail": "upfd binds the responder on decap gate 2 that sets track_errors. WatchEvents wakes upfd to drain the responder log with drain_errors. Periodic reconciliation covers missed wakeups. An indication naming a session's tunnel becomes a Session Report Request with ERIR and the FAR's remote F-TEID. Table 8.2.25-1 defines no feature bit for Error Indication reporting.",
    "effect": "the SMF learns a gNB-side tunnel is gone while the session is still up, which is what lets it move the session instead of sending into a dead tunnel",
    "extra": [
     {
@@ -1420,7 +1420,7 @@
    },
    "clause": "8.2.41",
    "part": "procedures",
-   "title": "**fixed**: `upfd` binds the responder on `decap0` gate 2 that sets `track_end_markers`. It records each received End Marker (TS 29.281 7.3.2) as an (endpoint_id, local TEID) event in a per-worker ring. Each tick drains it with `drain_end_markers`; a REEMR URR measuring a PDR on that endpoint-scoped F-TEID is reported with EMRRE. REEMR URRs are refused without a bound End Marker log or with the tick disabled. A full ring drops and counts events, and the tick logs the loss.",
+   "title": "a responder wakeup leads upfd to drain received End Markers and send EMRRE for matching REEMR URRs",
    "declared": "",
    "spec": "TS 29.244",
    "messages": [
@@ -1428,7 +1428,7 @@
    ],
    "message": "End Marker and its reception report",
    "statement": "8.2.19 REEMR and 8.2.41 octet 7 bit 5: \"EMRRE (End Marker Reception REport): this indicates that the UP function has received End Marker from the old I-UPF\"",
-   "detail": "**fixed**: `upfd` binds the responder on `decap0` gate 2 that sets `track_end_markers`. It records each received End Marker (TS 29.281 7.3.2) as an (endpoint_id, local TEID) event in a per-worker ring. Each tick drains it with `drain_end_markers`; a REEMR URR measuring a PDR on that endpoint-scoped F-TEID is reported with EMRRE. REEMR URRs are refused without a bound End Marker log or with the tick disabled. A full ring drops and counts events, and the tick logs the loss.",
+   "detail": "The responder records each received End Marker (TS 29.281 7.3.2) as an (endpoint_id, local TEID) event. WatchEvents wakes upfd to drain the log with drain_end_markers; periodic reconciliation covers missed wakeups. A REEMR URR measuring a PDR on the endpoint-scoped F-TEID is reported with EMRRE. REEMR URRs are refused without a bound End Marker log or when reporting is disabled. Overflow discards and counts events, and upfd logs the loss.",
    "effect": "the SMF learns the old I-UPF's stream has ended on this UPF's tunnel, which is when it can release the old path's forwarding resources",
    "extra": [
     {

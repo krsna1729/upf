@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // The indication arrives on N3/N9 and is logged by the GTP-U responder on
 // `GtpuDecap` gate 2 (datapath/gtpu_responder.cc, "drain_errors"). This side
-// drains that log once per tick (Config.GTPUErrors) and reports each indication
+// drains that log on a responder wakeup or reconciliation and reports each indication
 // as the remote F-TEID the FAR sends with.
 package session
 

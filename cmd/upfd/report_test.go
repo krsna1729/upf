@@ -13,9 +13,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	pb "github.com/krsna1729/bess/sdk/go/controlv2"
 	"github.com/wmnsk/go-pfcp/ie"
 	"github.com/wmnsk/go-pfcp/message"
 
@@ -213,6 +215,140 @@ func periodicEstablishment(seq uint32, cpSEID uint64, period time.Duration) *mes
 	return est
 }
 
+type reportedErrorDataplane struct {
+	fakeDataplane
+	teids  []uint32
+	drains atomic.Int32
+}
+
+func (d *reportedErrorDataplane) DrainErrors(_ context.Context, _ string) ([]uint32, uint64, error) {
+	d.drains.Add(1)
+	teids := d.teids
+	d.teids = nil
+	return teids, 0, nil
+}
+
+// drainLoop runs reportLoop over one established session whose GTP-U error
+// log counts its drains, fed by the returned event channel.
+func drainLoop(t *testing.T, every time.Duration) (*reportedErrorDataplane, chan<- *pb.Event) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg := reportConfig()
+	cfg.GTPUErrors = "echo0"
+	dp := &reportedErrorDataplane{teids: []uint32{0x55667788}}
+	compiler := session.New(cfg, dp, log)
+	resp := compiler.Establish(reportLoopEstablishment(1, 0x9001)).(*message.SessionEstablishmentResponse)
+	if cause, err := resp.Cause.Cause(); err != nil || cause != ie.CauseRequestAccepted {
+		t.Fatalf("establish: cause %d, error %v", cause, err)
+	}
+	events := make(chan *pb.Event)
+	go reportLoop(ctx, compiler, make(receivedReports, 64), every, &reportStats{}, log,
+		reportWatch{sources: reportEventSources{errors: "echo0"}, events: events})
+	return dp, events
+}
+
+// TestEventDrainsAreRateLimited: a peer that keeps sending Error Indications
+// (or a ring that keeps losing events) must not turn each wakeup into a walk
+// of every session. 350 ms of wakeups, one a millisecond, drain at 0, 100,
+// 200 and 300 ms and once more for what was owed: at most five, at least two.
+func TestEventDrainsAreRateLimited(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		event *pb.Event
+	}{
+		{"wakeups", &pb.Event{Type: gtpuReadyEvent, Source: "echo0"}},
+		{"losses", &pb.Event{Type: "bess.events_lost"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dp, events := drainLoop(t, time.Hour)
+			for start := time.Now(); time.Since(start) < 350*time.Millisecond; {
+				events <- tc.event
+				time.Sleep(time.Millisecond)
+			}
+			time.Sleep(150 * time.Millisecond)
+			if got := dp.drains.Load(); got < 2 || got > 5 {
+				t.Fatalf("%d drains for 350 ms of %s, want 2..5", got, tc.name)
+			}
+		})
+	}
+}
+
+// TestAWakeupDrainsRightAfterAPeriodicReconcile: the periodic reconcile does
+// not hold back the next wakeup's drain until the following tick.
+func TestAWakeupDrainsRightAfterAPeriodicReconcile(t *testing.T) {
+	dp, events := drainLoop(t, 200*time.Millisecond) // reconcile every 1s
+	wait := func(want int32, within time.Duration) {
+		t.Helper()
+		for start := time.Now(); dp.drains.Load() < want; time.Sleep(time.Millisecond) {
+			if time.Since(start) > within {
+				t.Fatalf("drain %d did not come within %s", want, within)
+			}
+		}
+	}
+	wait(1, 2*time.Second) // the first periodic reconcile
+	events <- &pb.Event{Type: gtpuReadyEvent, Source: "echo0"}
+	wait(2, 500*time.Millisecond) // the next periodic one is ~1s away
+}
+
+type receivedReports chan []*ie.IE
+
+func (s receivedReports) Report(ctx context.Context, _ uint64, ies ...*ie.IE) (n4.ReportAnswer, error) {
+	select {
+	case s <- ies:
+		return n4.ReportAnswer{Cause: ie.CauseRequestAccepted}, nil
+	case <-ctx.Done():
+		return n4.ReportAnswer{}, ctx.Err()
+	}
+}
+
+func TestReportWakeupAndLossRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		event *pb.Event
+	}{
+		{"wakeup", &pb.Event{Type: gtpuReadyEvent, Source: "echo0"}},
+		{"gap", &pb.Event{Type: "bess.gap", Source: "bessd", GapFrom: 1, GapTo: 3}},
+		{"worker loss notification", &pb.Event{Type: "bess.events_lost"}},
+		{"silent worker loss", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			log := slog.New(slog.NewTextHandler(io.Discard, nil))
+			cfg := reportConfig()
+			cfg.GTPUErrors = "echo0"
+			dp := &reportedErrorDataplane{teids: []uint32{0x55667788}}
+			compiler := session.New(cfg, dp, log)
+			resp := compiler.Establish(reportLoopEstablishment(1, 0x9001)).(*message.SessionEstablishmentResponse)
+			if cause, err := resp.Cause.Cause(); err != nil || cause != ie.CauseRequestAccepted {
+				t.Fatalf("establish: cause %d, error %v", cause, err)
+			}
+			sender := make(receivedReports, 1)
+			events := make(chan *pb.Event, 1)
+			// Explicit signals must report before any timer fires. Silent
+			// loss must be recovered even with an open, idle stream.
+			interval := time.Hour
+			if tc.event != nil {
+				events <- tc.event
+			} else {
+				interval = 100 * time.Millisecond
+			}
+			go reportLoop(ctx, compiler, sender, interval, &reportStats{}, log,
+				reportWatch{sources: reportEventSources{errors: "echo0"}, events: events})
+			select {
+			case ies := <-sender:
+				if len(ies) != 2 || !ies[0].HasERIR() || ies[1].Type != ie.ErrorIndicationReport {
+					t.Fatalf("expected the drained indication as ERIR, got %v", ies)
+				}
+			case <-ctx.Done():
+				t.Fatal("the loop did not recover the pending indication")
+			}
+		})
+	}
+}
+
 // sentReport is one report the loop asked to send, as the SMF would read it.
 type sentReport struct {
 	urrID uint32
@@ -345,7 +481,7 @@ func TestAnUnansweredReportIsSentAgainBeforeTheNextOne(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go reportLoop(ctx, compiler, sender, 20*time.Millisecond, &reportStats{},
-		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})), reportWatch{})
 
 	waitFor(t, 5*time.Second, func() bool { return len(sender.snapshot()) >= 2 },
 		"the loop sent its first two reports", logs.log)
@@ -376,7 +512,7 @@ func TestARefusedReportIsNotRetried(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go reportLoop(ctx, compiler, sender, 20*time.Millisecond, &reportStats{},
-		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})), reportWatch{})
 
 	waitFor(t, 5*time.Second, func() bool { return logs.contains("usage report refused") },
 		"the loop logged the refusal", logs.log)
@@ -413,7 +549,7 @@ func TestAReportForASessionTheSMFDeletedIsNotSent(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go reportLoop(ctx, compiler, sender, 20*time.Millisecond, stats,
-		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})), reportWatch{})
 
 	waitFor(t, 5*time.Second, func() bool { return len(sender.snapshot()) >= 1 },
 		"the loop sent its first report", logs.log)
@@ -450,7 +586,7 @@ func TestAHeldReportIsRetriedWithBackoff(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go reportLoop(ctx, compiler, sender, 5*time.Millisecond, &reportStats{},
-		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})), reportWatch{})
 
 	// The first report is due a period in (1s), so this window holds ~1s of
 	// retries: without a backoff that is ~200 sends at a 5ms tick to a peer that
@@ -490,7 +626,7 @@ func TestATickStopsDrainingAfterATransportFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go reportLoop(ctx, compiler, sender, 20*time.Millisecond, &reportStats{},
-		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo})), reportWatch{})
 
 	// The reports are due a period in (1s), so this holds about a second of a
 	// silent peer with two sessions stuck behind it.
@@ -542,8 +678,32 @@ func TestTheReportQueueIsBoundedPerSession(t *testing.T) {
 	// The sessions with reports waiting are visited in SEID order, so a session
 	// that keeps failing delays only itself.
 	q.add(session.Report{SEID: 2, URRID: 7})
-	if got := q.seids(); len(got) != 2 || got[0] != 1 || got[1] != 2 {
+	if got := q.candidates(true, nil); len(got) != 2 || got[0] != 1 || got[1] != 2 {
 		t.Errorf("the queue's sessions are %v, want [1 2]", got)
+	}
+}
+
+func TestReportWakeupVisitsOnlyAffectedQueueHeads(t *testing.T) {
+	now := time.Unix(1, 0)
+	for _, held := range []uint64{64, 8000} {
+		q := newReportQueue()
+		for seid := uint64(1); seid <= held; seid++ {
+			q.add(session.Report{SEID: seid, URRID: 7})
+			q.sent(seid, now, time.Hour)
+		}
+		if got := q.candidates(false, nil); len(got) != 0 {
+			t.Fatalf("%d held sessions: a DDN-only pass visited %d usage heads", held, len(got))
+		}
+		decided := []session.Report{{SEID: held + 1, URRID: 7}, {SEID: held + 1, URRID: 8}}
+		for _, r := range decided {
+			q.add(r)
+		}
+		if got := q.candidates(false, decided); !slices.Equal(got, []uint64{held + 1}) {
+			t.Fatalf("%d held sessions: an event deciding two reports for one session visited %d heads, want one", held, len(got))
+		}
+		if got := q.candidates(true, nil); uint64(len(got)) != held+1 {
+			t.Fatalf("%d held sessions: usage tick visited %d heads, want %d", held, len(got), held+1)
+		}
 	}
 }
 
@@ -609,7 +769,7 @@ func TestATickSendsEveryDueReportPipelined(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go reportLoop(ctx, compiler, sender, 20*time.Millisecond, stats,
-		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn})), reportWatch{})
 
 	// Every session's first window ends on the same tick: each is answered,
 	// or dropped by a queue with no room for it.
@@ -741,7 +901,7 @@ func TestReportLoopSendsAReportTheSMFAcknowledges(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go reportLoop(ctx, compiler, srv, 20*time.Millisecond, &reportStats{}, log)
+	go reportLoop(ctx, compiler, srv, 20*time.Millisecond, &reportStats{}, log, reportWatch{})
 
 	// The first tick is the window's baseline and reports nothing: a datagram
 	// arriving now would be a report for traffic that has not happened.

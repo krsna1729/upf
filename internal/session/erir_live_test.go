@@ -20,11 +20,10 @@ import (
 // TestLiveErrorIndicationBecomesAnERIRReport is finding 15 with nothing faked.
 // The lane's graph carries the same error arm as the smoke graph -- a Source
 // injecting the peer's GTP-U Error Indication, ingress gate 2 delivering it to
-// a responder whose track_errors is on -- and this test drives
-// the control plane against that daemon: the tick's live drain of the
-// module's Error Indication log (drain_errors, the same command bessctl answers), and the
-// Error Indication Report that comes out of it for the session whose downlink
-// FAR sends into the tunnel the frame names.
+// a responder whose track_errors is on -- and this test consumes the
+// responder's BESS WatchEvents wakeup before draining its Error Indication log.
+// The resulting report is for the session whose downlink FAR sends into the
+// tunnel the frame names.
 //
 // ci/session-path.sh starts the daemon with the plugin and applies the graph;
 // the frame's TEID IE names pathDownTEID, which is the F-TEID the session's
@@ -61,26 +60,16 @@ func TestLiveErrorIndicationBecomesAnERIRReport(t *testing.T) {
 	}
 	seid := upFSEID(t, resp)
 
-	// The graph's Source has been injecting the Indication since the daemon
-	// applied the graph, so the count is already there -- but the graph is
-	// applied before this test runs, so the loop tolerates the reading landing
-	// between two injections rather than assuming a fixed count.
-	deadline := time.Now().Add(10 * time.Second)
 	var report Report
-	for len(report.Errors) == 0 {
-		for _, r := range c.EvaluateAll(ctx, time.Now()) {
+	waitForLiveReportWakeup(t, client, func(ctx context.Context) bool {
+		for _, r := range c.EvaluateReportWakeups(ctx, time.Now(), true, false) {
 			if r.SEID == seid && len(r.Errors) > 0 {
 				report = r
+				return true
 			}
 		}
-		if len(report.Errors) > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("no Error Indication Report for the session whose FAR sends into the tunnel the graph's frames name")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return false
+	})
 
 	if len(report.Errors) != 1 || report.Errors[0].TEID != pathDownTEID {
 		t.Fatalf("the report carries %v, want the session's own remote F-TEID %#x", report.Errors, pathDownTEID)
@@ -113,4 +102,22 @@ func TestLiveErrorIndicationBecomesAnERIRReport(t *testing.T) {
 	if got := cause(t, c.Delete(message.NewSessionDeletionRequest(0, 0, seid, 2, 0))); got != ie.CauseRequestAccepted {
 		t.Fatalf("the deletion answered cause %d", got)
 	}
+}
+
+// The continuously injecting live source may have filled its responder log
+// before the watch began. Replay the bounded event log; on a retention gap,
+// a drain may re-arm the responder but cannot satisfy this test.
+func waitForLiveReportWakeup(t *testing.T, client *bess.Client, report func(context.Context) bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	events, errs := client.SDK().WatchEvents(ctx, 1, client.Epoch(), "upf.gtpu_report_ready")
+	for event := range events {
+		if event.GetType() == "bess.gap" {
+			report(ctx)
+		} else if event.GetType() == "upf.gtpu_report_ready" && event.GetSource() == "echo_err" && report(ctx) {
+			return
+		}
+	}
+	t.Fatalf("no report from the live echo_err wakeup: watch error %v, context %v", <-errs, ctx.Err())
 }

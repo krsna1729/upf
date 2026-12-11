@@ -56,6 +56,9 @@ uint64_t Octets(bess::PacketRef pkt) {
 }  // namespace
 
 CommandResponse UrrCount::Init(const upf::pb::UrrCountArg &arg) {
+  // The graph binder reserves cnt_buf for the counter on the BUFF branch.
+  const bool buffer = name() == "cnt_buf";
+  if (buffer) buffer_wakeup_.Init(init_context().events(), name(), true);
   capacity_ = arg.capacity() == 0 ? kDefaultCapacity : arg.capacity();
   const size_t planes = arg.worker_planes() == 0 ? bess::dataplane::kMaxWorkers
                                                  : arg.worker_planes();
@@ -193,7 +196,9 @@ void UrrCount::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     for (size_t j = 0; j < counted_n; j++) {
       Stamps &s = stamps_[counted[j].value() - 1];
       if (s.first_ns.load(std::memory_order_relaxed) == 0) {
-        s.first_ns.store(now_ns, std::memory_order_relaxed);
+        uint64_t empty = 0;
+        if (s.first_ns.compare_exchange_strong(empty, now_ns, std::memory_order_relaxed))
+          buffer_wakeup_.Post(ctx->wid, counted[j].value());
       }
       s.last_ns.store(now_ns, std::memory_order_relaxed);
       changed.Mark(counted[j].value());

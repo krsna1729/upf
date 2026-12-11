@@ -36,6 +36,7 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   for (const auto &m : marker_inputs_) if (m.ingress_gate() == ingress) { marker = &m; break; }
   bool known_input = marker != nullptr;
   for (const auto &iface : interfaces_) known_input |= iface.ingress_gate == ingress;
+  bool report_ready = false;
   for (size_t i = 0; i < n; ++i) {
     auto &s = states[i];
     if (!known_input) { Drop(s, Reason::kUnknownInput); continue; }
@@ -83,13 +84,14 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
           keys[i] = parsed[i].key;
           markers |= uint64_t{1} << i;
         }
-        ControlGtpu(ctx, p, s); break;
+        report_ready |= ControlGtpu(ctx, p, s); break;
       case gtpu::GtpuParseKind::kGpdu:
         keys[i] = parsed[i].key;
         candidates |= uint64_t{1} << i;
         break;
     }
   }
+  if (report_ready) gtpu_wakeup_.PostControl(ctx->wid);
   // Exactly one F-TEID bulk admission for this ingress burst, pending entries
   // included in the unknown-tunnel control path rather than admitted.
   const uint64_t hits = (candidates | markers) ? fteids_->LookupBatch(
@@ -171,12 +173,12 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   if (out.cnt() != 0) flush();
 }
 
-void UpfAppliance::ControlGtpu(Context *ctx, bess::PacketRef p, State &s) {
+bool UpfAppliance::ControlGtpu(Context *ctx, bess::PacketRef p, State &s) {
   const gtpu::GtpuControlContext c{.port = port_, .recovery_time_stamp = stamp_,
       .errors = errors_.get(), .end_markers = end_markers_.get(), .worker = ctx->wid.value(),
       .echo_responses = echo_responses_.get(), .echo_worker = 0};
   const auto v = gtpu::AnswerGtpuControl(p, c, [&] { return s.endpoint_id; });
-  if (gtpu::IsGtpuReply(v)) { s.lane = Lane::kTransport; return; }
+  if (gtpu::IsGtpuReply(v)) { s.lane = Lane::kTransport; return false; }
   // Verdict order is stable in the shared helper; every consumed/drop reason
   // is distinct, and drain_errors/drain_end_markers expose the detailed events.
   switch (v) {
@@ -192,6 +194,8 @@ void UpfAppliance::ControlGtpu(Context *ctx, bess::PacketRef p, State &s) {
     case gtpu::GtpuControlVerdict::kNoRoom: Drop(s, Reason::kControlNoRoom); break;
     default: break;
   }
+  return v == gtpu::GtpuControlVerdict::kPeerErrorIndication ||
+         v == gtpu::GtpuControlVerdict::kEndMarker;
 }
 
 void UpfAppliance::ClassifyPdr(bess::PacketBatch *batch, State *states, size_t n, bool dl) {
@@ -352,8 +356,10 @@ void UpfAppliance::CountUsage(Context *ctx, bess::PacketBatch *batch, State *sta
     }
     for (size_t j = 0; j < count; ++j) {
       auto &stamp = bank.pages->Stamp(counted[j]);
-      if (stamp.first.load(std::memory_order_relaxed) == 0)
-        stamp.first.store(ctx->current_ns, std::memory_order_relaxed);
+      uint64_t empty = 0;
+      if (stamp.first.load(std::memory_order_relaxed) == 0 &&
+          stamp.first.compare_exchange_strong(empty, ctx->current_ns, std::memory_order_relaxed))
+        buffer_wakeup_.Post(ctx->wid, counted[j]);
       stamp.last.store(ctx->current_ns, std::memory_order_relaxed);
     }
     return;

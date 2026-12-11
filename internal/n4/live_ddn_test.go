@@ -56,13 +56,13 @@ func bufferedReportEstablishment(seq uint32, cpSEID uint64) *message.SessionEsta
 // deploy/buffer-path.yaml and upfd with the buffering flags, and the test
 // establishes a session whose downlink FAR asks for the packets to be held. The
 // graph's own source keeps sending downlink packets, so a real daemon holds a
-// real flow's first packet; upfd's tick reads the branch's counters (the
-// trigger is a poll, docs/design.md) and owes the SMF a Session Report Request
+// real flow's first packet. A BESS wakeup or reconciliation makes upfd read
+// the branch's first-packet stamp and owe the SMF a Session Report Request
 // with a Downlink Data Report naming the PDR. What is checked is what an SMF
 // sees: the Report Type, the PDR the report names, and that the report is
 // addressed to the SMF's own F-SEID. The acknowledgement this test sends back is
-// what makes the report delivered -- and what stops the next tick from offering
-// it again (5.2.4.1's "the first buffered DL packet").
+// what makes the report delivered, so later wakeups or reconciliation do not
+// report the same buffering episode again (5.2.4.1).
 func TestLiveDownlinkReportReachesTheSMF(t *testing.T) {
 	target := os.Getenv("UPF_N4_TARGET")
 	if target == "" {

@@ -399,17 +399,36 @@ func usageReportIE(typ ie.IEType, urrID, seqn uint32, trigger Trigger, endMarker
 // Reports retain low-SEID-first order; only the output, not the population, is
 // sorted. Counter failures retain pending work and never become zero usage.
 func (c *Compiler) EvaluateAll(ctx context.Context, now time.Time) []Report {
-	c.collectUsageChanges(ctx)
-	work := c.takeUsageWork(now)
-	defer func() {
-		work.clear()
-		c.mu.Lock()
-		c.usage.spare = work
-		c.mu.Unlock()
-	}()
+	return c.evaluateReports(ctx, now, true, true, true)
+}
+
+// EvaluateReportWakeups drains the nominated responder logs without polling
+// traffic changes or taking the periodic usage work.
+func (c *Compiler) EvaluateReportWakeups(ctx context.Context, now time.Time, errors, markers bool) []Report {
+	return c.evaluateReports(ctx, now, false, errors, markers)
+}
+
+// EvaluateUsage evaluates periodic and traffic-driven URR work independently
+// of the GTP-U responder logs.
+func (c *Compiler) EvaluateUsage(ctx context.Context, now time.Time) []Report {
+	return c.evaluateReports(ctx, now, true, false, false)
+}
+
+func (c *Compiler) evaluateReports(ctx context.Context, now time.Time, usage, drainErrors, drainMarkers bool) []Report {
+	var work sessionSet
+	if usage {
+		c.collectUsageChanges(ctx)
+		work = c.takeUsageWork(now)
+		defer func() {
+			work.clear()
+			c.mu.Lock()
+			c.usage.spare = work
+			c.mu.Unlock()
+		}()
+	}
 
 	var indications map[uint32]bool
-	if c.cfg.GTPUErrors != "" {
+	if drainErrors && c.cfg.GTPUErrors != "" {
 		if reader, ok := c.counters.(ErrorReader); ok {
 			read, dropped, err := reader.DrainErrors(ctx, c.target.Errors())
 			if err != nil {
@@ -432,7 +451,7 @@ func (c *Compiler) EvaluateAll(ctx context.Context, now time.Time) []Report {
 		}
 	}
 	var markers map[endMarkerKey]bool
-	if c.cfg.GTPUEndMarkers != "" {
+	if drainMarkers && c.cfg.GTPUEndMarkers != "" {
 		if reader, ok := c.counters.(EndMarkerReader); ok {
 			read, dropped, err := reader.DrainEndMarkers(ctx, c.target.EndMarkers())
 			if err != nil {
