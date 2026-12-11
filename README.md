@@ -186,7 +186,7 @@ Run the lane that proves the path you touched:
 | `ci/n4-path.sh` | PFCP message → compiler → one transaction → packets; restart and checkpoint replay |
 | `ci/session-report.sh` | URR reports — period, threshold, quota — over PFCP |
 | `ci/buffer-path.sh` | BAR buffering, DDN, and the duration's expiry |
-| `ci/graph-bindings.sh` | startup bindings for shipped and generated graphs, including all nine veth layouts; no dataplane ports opened and no packets sent |
+| `ci/graph-bindings.sh` | startup bindings for shipped and generated graphs, including all nine veth layouts; no dataplane ports opened and no packets sent; a refused apply that tears down a PacketRate before the rules naming it leaves the daemon and its graph |
 | `ci/iface-path.sh` | every Source/Destination Interface value and the exit it names; a ULCL session's two uplink PDRs take the data network's hop and an N9 tunnel, and its remote PSA's downlink arrives on N9; Mode 4's N9 transit, N19 through a group-level session, and Mode 6's indirect forwarding step by step, End Markers relayed through its tunnels and Mode 4's; Modes 1 to 6 and N19 live together with every stream at once, each session's bytes at its own exit |
 | `ci/veth-port.sh` | one PMD port split into N3/N6/N9; the post-encap Router resolves its outer next hop on the veth (needs root) |
 | `ci/veth-transport.sh` | the outer transport Router on a veth, byte-checked on the peer: ARP and ND resolution, outer TTL/hop limit decremented once and the inner TTL only by the inner hop (IPv4 and IPv6 tunnels), routed End Markers, a neighbor MAC change followed, an unreachable gateway failing closed (needs root) |

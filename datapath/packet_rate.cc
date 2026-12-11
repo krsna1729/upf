@@ -5,6 +5,7 @@
 #include <sys/time.h>
 
 #include <format>
+#include <span>
 #include <string>
 
 // Before every other BESS header: glog must win over protobuf's absl logging
@@ -142,8 +143,14 @@ CommandResponse PacketRate::Init(const upf::pb::PacketRateArg &arg) {
 
 void PacketRate::DeInit() {
   if (registered_) {
-    auto unregistered = init_context().resources().Unregister(name() + "/rates");
-    CHECK(unregistered) << unregistered.error();
+    // Quotas are referenced by the PDR rules' packet_rate_id, so they leave
+    // with those references still declared (BESS D-021's teardown release, as
+    // Meter does): an aborted apply destroys the modules it created in
+    // reverse, this one before the rules naming it.
+    const std::string rates = name() + "/rates";
+    auto released = init_context().resources().ReleaseForTeardown(
+        std::span<const std::string>(&rates, 1));
+    CHECK(released) << released.error();
     registered_ = false;
   }
   store_.Reset();
