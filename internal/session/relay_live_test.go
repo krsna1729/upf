@@ -336,12 +336,8 @@ func TestLivePduSessionContainerType(t *testing.T) {
 	// A more specific PDR sends the same flow through the shared MAR access
 	// tunnel, not through a tunnel keyed by the PDR's own action. MARs do
 	// not support a per-PDR QFI; the selected tunnel writes no container.
-	// Only the appliances: the graph target selects a MAR tunnel through
-	// AtsssSteer and GtpuEncap's tunnel_attr, which deploy/upf.yaml does not
-	// wire, so a fixture that did would prove only itself.
-	if cfg.Appliance == "" {
-		return
-	}
+	// The graph target selects it through AtsssSteer's and GtpuEncap's
+	// shared tunnel_attr (deploy/session-path.yaml, as deploy/upf.yaml).
 	create(0x7462,
 		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(50),
 			ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceCore),
@@ -354,6 +350,14 @@ func TestLivePduSessionContainerType(t *testing.T) {
 			ie.NewTGPPAccessForwardingActionInformation(ie.NewFARID(1), ie.NewPriority(ie.PriorityActive))))
 	previousTEID = 0x77000062 // frames already queued before the new rule
 	check("downlink selected the MAR access tunnel", modesN3, []byte{0x30, 0xff, 0, 0x25, 0x77, 0, 0, 0x63, 0x45})
+
+	// An uplink tunnel packet after steered downlink ones: the uplink
+	// reaches the same encap without passing AtsssSteer, so its own action's
+	// tunnel must still be the one it leaves through, not the MAR access
+	// tunnel the downlink packets selected.
+	previousTEID = 0x77000063
+	send()
+	check("indirect forwarding after a steered downlink", modesN3, want)
 }
 
 // relayGPDU is the burst's i-th G-PDU on the relay F-TEID: from the RAN

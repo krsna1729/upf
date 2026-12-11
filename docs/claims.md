@@ -34,7 +34,7 @@ The reference texts are in `docs/spec/`, with their official source URLs.
 - **status-35** · TS 29.244 V16.9.1 §7.5.2.2 — several QERs' rates are enforced together, not one of them · lane
 - **status-24** · TS 29.244 V16.9.1 §7.5.2.3 — FAR options: Forwarding Policy is held; L7 actions are refused (cause 73) · test ×3
 - **status-41** · TS 29.244 V16.9.1 §7.5.2.3 — post-encap transport routes both outer families by resolved neighbor and never invents a MAC · lane
-- **status-38** · TS 29.244 V16.9.1 §7.5.2.8 — a MAR's two access actions are compiled to one steering policy and selected by health · test ×7 · lane
+- **status-38** · TS 29.244 V16.9.1 §7.5.2.8 — a MAR's two access actions are compiled to one steering policy and selected by health · test ×7 · live test · lane ×2
 
 ### Session Modification · TS 29.244 V16.9.1 §7.5.4 · 7 claims (7 ok)
 

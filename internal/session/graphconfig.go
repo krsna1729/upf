@@ -178,7 +178,8 @@ func bindGraph(g bess.Graph, modules map[string]bess.GraphModule) (Config, Bindi
 			return Config{}, b, err
 		}
 	}
-	if _, err := required(roleTunnels, "GtpuEncap"); err != nil {
+	enc, err := required(roleTunnels, "GtpuEncap")
+	if err != nil {
 		return Config{}, b, err
 	}
 	rt, err := required(roleRouter, "Router")
@@ -192,6 +193,17 @@ func bindGraph(g bess.Graph, modules map[string]bess.GraphModule) (Config, Bindi
 	}
 	if cfg.Atsss, err = optional(roleAtsss, "AtsssSteer", "ATSSS: a MAR is refused"); err != nil {
 		return Config{}, b, err
+	}
+	// The compiler writes each MAR access's own tunnel record; the steered
+	// packet reaches it only when AtsssSteer writes the record's id into the
+	// attribute GtpuEncap reads. Without that, enc keys by action_id and a
+	// MAR PDR's packets leave through no tunnel.
+	if cfg.Atsss != "" {
+		steer, encap := argString(modules[roleAtsss].Arg, "tunnel_attr"), argString(enc.Arg, "tunnel_attr")
+		if steer == "" || steer != encap {
+			return Config{}, b, fmt.Errorf("graph: %s tunnel_attr %q and %s tunnel_attr %q must name one attribute: a MAR access's tunnel is selected through it",
+				roleAtsss, steer, roleTunnels, encap)
+		}
 	}
 	store, err := optional(roleStore, "PacketStore", "buffering: a BUFF rule drops")
 	if err != nil {

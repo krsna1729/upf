@@ -9,6 +9,9 @@
 # this graph makes the resources real and their references resolvable, so the
 # test can program and remove a whole session through the control plane.
 #
+# atsss and enc share tunnel_attr "tunnel_id", and tag_n3 writes it 0 for the
+# uplink, which reaches enc without passing atsss (deploy/upf.yaml).
+#
 # Metadata attributes are laid out in module registration order, so the module
 # whose attribute the test inspects is listed first.
 modules:
@@ -91,14 +94,14 @@ modules:
     arg: {capacity: 65536}
   - name: atsss
     mclass: AtsssSteer
-    arg: {policy_attr: steering_policy_id, next_hop_attr: next_hop_id}
+    arg: {policy_attr: steering_policy_id, next_hop_attr: next_hop_id, tunnel_attr: tunnel_id}
   # The hop count is the Router's, as in deploy/upf.yaml. No packets cross
   # this graph; the modules are here so the chain's shape is the deployment's.
   - name: rt
     mclass: Router
   - name: enc
     mclass: GtpuEncap
-    arg: {max_tunnels: 65536}
+    arg: {max_tunnels: 65536, tunnel_attr: tunnel_id}
   - name: mt_transport
     mclass: MetadataTest
     arg: {read: {transport_route_domain: 4}}
@@ -114,6 +117,7 @@ modules:
       attrs:
         - {name: endpoint_id, size: 4, value_int: 1}
         - {name: route_domain, size: 4, value_int: 0}
+        - {name: tunnel_id, size: 4, value_int: 0}
   - name: sink
     mclass: Sink
 

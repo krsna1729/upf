@@ -487,9 +487,13 @@ func graphFor(cfg layout, eps []endpoint, p plan, ifaces []string) (map[string]a
 				{"name": "route_domain", "size": 4, "value_int": ep.domain},
 			}
 			if ep.id != 0 {
+				// tunnel_id 0: the uplink reaches rt -> enc without passing
+				// atsss, and enc's read needs a writer on every path into it
+				// (deploy/upf.yaml's tag_n3/tag_n9).
 				attrs = append(attrs,
 					map[string]any{"name": "endpoint_id", "size": 4, "value_int": ep.id},
-					map[string]any{"name": "transport_route_domain", "size": 4, "value_int": ep.id})
+					map[string]any{"name": "transport_route_domain", "size": 4, "value_int": ep.id},
+					map[string]any{"name": "tunnel_id", "size": 4, "value_int": 0})
 			} else {
 				// A plain N6 packet carries no tunnel: context 0 and QFI 0xff
 				// match the N6 rules and never an F-TEID rule; the ARP branch
@@ -510,6 +514,17 @@ func graphFor(cfg layout, eps []endpoint, p plan, ifaces []string) (map[string]a
 			resources[eth+"/rules"] = []map[string]any{rule([][]byte{be16(0x0806)}, 0)}
 			resources[op+"/rules"] = []map[string]any{rule([][]byte{be16(2)}, 1)}
 			resources[sender+"/rules"] = []map[string]any{rule([][]byte{ip}, 0)}
+			// An N6 attachment's ARP replies feed rt's resolver, a path into
+			// enc that passes no atsss: deploy/upf.yaml's tag_nbr_n6 writes
+			// tunnel_id 0 there, off the N6 IP path.
+			resolver := ep.router
+			if ep.router == "rt" {
+				resolver = "nbr_" + key
+				modules = append(modules, module(resolver, "SetMetadata", map[string]any{"attrs": []map[string]any{
+					{"name": "tunnel_id", "size": 4, "value_int": 0},
+				}}))
+				connections = append(connections, wire(resolver, ep.router, nil))
+			}
 
 			// The attachment's way out: its port, tagged when it is.
 			egress := out
@@ -532,7 +547,7 @@ func graphFor(cfg layout, eps []endpoint, p plan, ifaces []string) (map[string]a
 				wire(op, "sink_other", gate(0)),
 				wire(op, sender, gate(1)),
 				wire(sender, egress, gate(0)),
-				wire(sender, ep.router, gate(1)),
+				wire(sender, resolver, gate(1)),
 				wire(ep.router, egress, gate(ep.egress)),
 			)
 			iface := map[string]any{
@@ -597,7 +612,7 @@ func graphFor(cfg layout, eps []endpoint, p plan, ifaces []string) (map[string]a
 		module("cnt_ul", "UrrCount", map[string]any{"capacity": 65536}),
 		module("mt_dl", "Meter", map[string]any{"capacity": 65536, "levels": 2}),
 		module("cnt_dl", "UrrCount", map[string]any{"capacity": 65536}),
-		module("atsss", "AtsssSteer", map[string]any{"policy_attr": "steering_policy_id", "next_hop_attr": "next_hop_id"}),
+		module("atsss", "AtsssSteer", map[string]any{"policy_attr": "steering_policy_id", "next_hop_attr": "next_hop_id", "tunnel_attr": "tunnel_id"}),
 		module("rt", "Router", map[string]any{
 			"interfaces":                     rtIfaces,
 			"neighbor_reachable_lifetime_ms": 0,
@@ -607,7 +622,7 @@ func graphFor(cfg layout, eps []endpoint, p plan, ifaces []string) (map[string]a
 		module("tag_vn", "SetMetadata", map[string]any{"attrs": []map[string]any{
 			{"name": "fteid_context", "size": 4, "value_int": 0},
 		}}),
-		module("enc", "GtpuEncap", map[string]any{"max_tunnels": 65536}),
+		module("enc", "GtpuEncap", map[string]any{"max_tunnels": 65536, "tunnel_attr": "tunnel_id"}),
 		module("rt_transport", "Router", map[string]any{
 			"mode":                           "ROUTE_MODE_DESTINATION",
 			"max_domains":                    3,
