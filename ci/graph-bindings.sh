@@ -1,6 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-3-Clause
-# Bind the shipped and rendered graphs without applying them or opening ports.
+# Bind the shipped and rendered graphs without applying them or opening ports,
+# then check that a refused apply leaves the daemon and its graph as they were.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -110,5 +111,68 @@ for graph in "$WORK/json/"*.json; do validate "$graph"; done
 
 UPF_BESS_TARGET=$SERVER UPF_GRAPH_BINDINGS_DIR=$WORK/json \
   "$GO" test "${GO_TEST_EXEC[@]}" ./internal/session -run '^TestGraphBindings$' -count=1 -v
+
+# A refused apply leaves the daemon and the graph it would have replaced. The
+# apply below creates pdr_new, pr_new and set_broken in that order (the plan
+# is checked), and set_broken's Init refuses it (a SetMetadata without
+# attrs). The abort destroys them in reverse: pr_new while pdr_new's rules
+# still name its quotas, where a strict unregister once took the daemon down.
+mkdir "$WORK/refused"
+rate_modules() { # rate_modules <suffix>: a rule table naming a PacketRate's quotas
+  cat <<EOF
+  - name: pdr_$1
+    mclass: WildcardMatch
+    arg:
+      fields: [{offset: 26, num_bytes: 4}]
+      result_fields:
+        - {attr_name: packet_rate_id, value_offset: 0, num_bytes: 4, reference: pr_$1/rates, reference_key: BE32}
+  - name: pr_$1
+    mclass: PacketRate
+    arg: {capacity: 64}
+EOF
+}
+{
+  echo "modules:"
+  rate_modules old
+  cat <<'EOF'
+connections:
+  - {upstream: pdr_old, downstream: pr_old}
+resources:
+  pr_old/rates:
+    - {key: {id: 1}, value: {allowed: 10, period_seconds: 60, epoch: 1}}
+  pdr_old/rules:
+    - key: {values: [{value_bin: "CgAAAQ=="}], masks: [{value_bin: "/////w=="}]}
+      value: {priority: 1, gate: 0, result: "AAAAAQ=="}
+EOF
+} >"$WORK/refused/old.yaml"
+{
+  echo "modules:"
+  rate_modules old
+  rate_modules new
+  cat <<'EOF'
+  - name: set_broken
+    mclass: SetMetadata
+connections:
+  - {upstream: pdr_old, downstream: pr_old}
+  - {upstream: pdr_new, downstream: pr_new}
+  - {upstream: pr_new, downstream: set_broken}
+EOF
+} >"$WORK/refused/broken.yaml"
+refused() { echo "graph-bindings: refused apply: $*" >&2; exit 1; }
+"$BESSCTL" -s "$SERVER" apply "$WORK/refused/old.yaml" >/dev/null
+"$BESSCTL" -s "$SERVER" get -o yaml >"$WORK/refused/before.yaml" 2>/dev/null
+created=$("$BESSCTL" -s "$SERVER" plan "$WORK/refused/broken.yaml" |
+  awk '$2 == "create_module" { printf "%s ", $4 }')
+[ "$created" = "pdr_new pr_new set_broken " ] ||
+  refused "the plan creates '$created', not pr_new between its rules and set_broken"
+if "$BESSCTL" -s "$SERVER" apply "$WORK/refused/broken.yaml" >"$WORK/refused/apply.log" 2>&1; then
+  refused "a SetMetadata without attrs was applied"
+fi
+grep -q "'attrs' must be specified" "$WORK/refused/apply.log" ||
+  refused "not refused by set_broken's Init: $(cat "$WORK/refused/apply.log")"
+"$BESSCTL" -s "$SERVER" status >/dev/null 2>&1 || refused "the daemon did not survive the abort"
+"$BESSCTL" -s "$SERVER" get -o yaml 2>/dev/null | diff "$WORK/refused/before.yaml" - ||
+  refused "the active graph changed"
+echo "graph-bindings: ok: a refused apply left the daemon and its graph"
 check_clean_shutdown "$BESSD_PID"
 BESSD_PID=
