@@ -47,8 +47,9 @@ FROM bess AS payload
 WORKDIR /src/upf
 COPY datapath ./datapath
 COPY ci/test-memory.tsv ci/run_capped.py ./ci/
-# bessd links DPDK statically; bess-dev.pc still uses shared DPDK for plugins.
-# Stage only the plugin's DPDK dependency closure, not a second set of PMDs.
+# bessd links DPDK statically and exports its symbols, and bess-dev.pc names
+# no DPDK library for a static bessd: the plugin takes DPDK from bessd. Loading
+# DPDK's shared libraries as well would run their constructors a second time.
 RUN set -eu; \
     pc=$(dpkg -L bess-dev | grep '/bess-dev\.pc$'); \
     CC=gcc-14 CXX=g++-14 PKG_CONFIG_PATH="${pc%/*}" \
@@ -56,13 +57,15 @@ RUN set -eu; \
     meson compile -C /plugin upf_datapath; \
     meson install --no-rebuild -C /plugin --destdir /payload; \
     test -s /payload/lib/bess/modules/upf_datapath.desc; \
+    plugin=/payload/lib/bess/modules/libupf_datapath.so; \
+    if readelf -d "$plugin" | grep -F librte_; then echo 'the plugin links DPDK shared libraries' >&2; exit 1; fi; \
+    nm -D --undefined-only "$plugin" | awk '{print $2}' | sed 's/@.*//' | grep -E '^(rte_|per_lcore_)' | sort -u > /plugin.dpdk; \
+    nm -D --defined-only /usr/local/bin/bessd | awk '{print $3}' | sed 's/@.*//' | sort -u > /bessd.symbols; \
+    missing=$(comm -23 /plugin.dpdk /bessd.symbols); \
+    if [ -n "$missing" ]; then echo "bessd does not export: $missing" >&2; exit 1; fi; \
     dpdk_pc=$(python3 /src/bess/tools/bootstrap_dpdk.py --variant standalone --print-pkg-config-path); \
     dpdk_lib=${dpdk_pc%/pkgconfig}; \
-    mkdir -p /payload/lib/dpdk /payload/deps /payload/licenses; \
-    LD_LIBRARY_PATH="$dpdk_lib" ldd /payload/lib/bess/modules/libupf_datapath.so > /plugin.libs; \
-    if grep 'not found' /plugin.libs; then exit 1; fi; \
-    awk -v prefix="$dpdk_lib/" '$2 == "=>" && index($3,prefix)==1 {print $3}' /plugin.libs \
-      | xargs -r -I '{}' cp -L '{}' /payload/lib/dpdk/; \
+    mkdir -p /payload/deps /payload/licenses; \
     cp /bess-debs/bess_*.deb /payload/deps/; \
     cp /src/bess/COPYING /payload/licenses/BESS; \
     cp -a "${dpdk_lib%/*/*}/license" /payload/licenses/DPDK; \
@@ -104,7 +107,6 @@ COPY --from=payload /payload/lib/ /usr/local/lib/upf/
 COPY --from=payload /payload/deploy/ /usr/local/share/upf/
 COPY --from=payload /payload/LICENSE /usr/local/share/upf/LICENSE
 COPY --from=payload /payload/licenses/ /usr/local/share/upf/licenses/
-ENV LD_LIBRARY_PATH=/usr/local/lib/upf/dpdk
 ARG VERSION
 ARG REVISION
 LABEL org.opencontainers.image.title="UPF on BESS" \

@@ -70,8 +70,8 @@ sudo apt-get install "$BUNDLE"/deps/bess_*.deb libstdc++6 libprotobuf32t64 \
 ```
 
 The plugin and its descriptor are at `$BUNDLE/lib/bess/modules`. Run `bessd`
-with `LD_LIBRARY_PATH=$BUNDLE/lib/dpdk` and `--modules` pointing at that
-module directory. `bess-build-info.json` records the daemon's exact build.
+with `--modules` pointing at that module directory; the plugin takes DPDK from
+the statically linked `bessd`. `bess-build-info.json` records the daemon's exact build.
 The source checkout at the reported UPF commit has the
 [free5GC and Open5GS quickstart](quickstart.md).
 

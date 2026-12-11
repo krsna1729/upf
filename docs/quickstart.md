@@ -23,7 +23,7 @@ native bundle, export:
 
 ```sh
 export BUNDLE  # absolute path set when unpacking; do not use the archive filename
-export STAGE=/usr/local DPDK_LIB="$BUNDLE/lib/dpdk"
+export STAGE=/usr/local DPDK_LIB=  # the bundle's bessd links DPDK statically
 export PLUG="$BUNDLE/lib/bess/modules" UPFD_BIN="$BUNDLE/bin/upfd"
 ```
 
