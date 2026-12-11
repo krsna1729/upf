@@ -47,9 +47,10 @@ FROM bess AS payload
 WORKDIR /src/upf
 COPY datapath ./datapath
 COPY ci/test-memory.tsv ci/run_capped.py ./ci/
-# bessd links DPDK statically and exports its symbols, and bess-dev.pc names
-# no DPDK library for a static bessd: the plugin takes DPDK from bessd. Loading
-# DPDK's shared libraries as well would run their constructors a second time.
+# bessd links DPDK, protobuf and glog statically and exports their symbols, and
+# bess-dev.pc names none of them for such a bessd (BESS D-217): the plugin takes
+# them from bessd. A shared copy as well would run its registrations a second
+# time (DPDK's constructors panic; a second protobuf runtime aborts).
 RUN set -eu; \
     pc=$(dpkg -L bess-dev | grep '/bess-dev\.pc$'); \
     CC=gcc-14 CXX=g++-14 PKG_CONFIG_PATH="${pc%/*}" \
@@ -58,10 +59,12 @@ RUN set -eu; \
     meson install --no-rebuild -C /plugin --destdir /payload; \
     test -s /payload/lib/bess/modules/upf_datapath.desc; \
     plugin=/payload/lib/bess/modules/libupf_datapath.so; \
-    if readelf -d "$plugin" | grep -F librte_; then echo 'the plugin links DPDK shared libraries' >&2; exit 1; fi; \
-    nm -D --undefined-only "$plugin" | awk '{print $2}' | sed 's/@.*//' | grep -E '^(rte_|per_lcore_)' | sort -u > /plugin.dpdk; \
+    if readelf -d "$plugin" | grep -E 'NEEDED.*\[(librte_|libprotobuf|libglog|libabsl_|libgrpc|libutf8_)'; then \
+      echo 'the plugin links a library bessd contains' >&2; exit 1; fi; \
+    nm -D --undefined-only "$plugin" | awk '$1 == "U" {print $2}' | sed 's/@.*//' \
+      | grep -E '^(rte_|per_lcore_|_ZN6google|_ZNK6google|_ZN4absl|_ZNK4absl)' | sort -u > /plugin.imports; \
     nm -D --defined-only /usr/local/bin/bessd | awk '{print $3}' | sed 's/@.*//' | sort -u > /bessd.symbols; \
-    missing=$(comm -23 /plugin.dpdk /bessd.symbols); \
+    missing=$(comm -23 /plugin.imports /bessd.symbols); \
     if [ -n "$missing" ]; then echo "bessd does not export: $missing" >&2; exit 1; fi; \
     dpdk_pc=$(python3 /src/bess/tools/bootstrap_dpdk.py --variant standalone --print-pkg-config-path); \
     dpdk_lib=${dpdk_pc%/pkgconfig}; \
