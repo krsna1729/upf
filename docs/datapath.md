@@ -370,7 +370,7 @@ attachment); synthetic graphs dump it for byte checks.
 | graph | used by | what differs |
 |---|---|---|
 | `deploy/upf.yaml` | the deployment | N3/N6 PMD ports; N3/N9 Vif on the N3 port and N6 Vif on N6; endpoint-scoped decap; N6 ARP responder; inner and post-encap Routers; dynamic ARP/ND; domain-specific End Marker sockets; no buffering branch |
-| `deploy/session-path.yaml` | `ci/session-path.sh`, `ci/n4-path.sh`, `ci/session-report.sh` | packet and control-plane fixture with decap admission, PDR chains, N6 ARP/Vif, Dumps, and End Marker byte checks |
+| `deploy/session-path.yaml` | `ci/session-path.sh`, `ci/n4-path.sh`, `ci/session-report.sh`, `ci/pdu-session-type.sh` | packet and control-plane fixture with decap admission, PDR chains, N6 ARP/Vif, Dumps, and End Marker byte checks; the PDU Session Container lane renders in an N3 egress tap (`ci/pdu-type-graph.py`) |
 | `deploy/session-live.yaml` | `ci/session-live.sh` | session resources and transactions only; no packet sources |
 | `deploy/session-instances.yaml` | `ci/session-instances.sh` | multiple network instances in one compiler and graph |
 | `deploy/iface-path.yaml` | `ci/iface-path.sh` | interface and forwarding combinations, including ULCL, Mode 3's N9 arrival, Mode 4's N9 transit, N19, Mode 6's forwarding tunnels and End Marker relays, multiple egresses, and every scenario's stream at once |
@@ -514,13 +514,16 @@ packet that leaves with no outer header — an uplink FAR to N6, where the packe
 is the UE's own — has nothing for the clause to mark, and rewriting the
 subscriber's DSCP there would be a defect rather than a missing feature.
 
-A record with `qfi_present: true` gets an 8-byte PDU Session Container after
-the GTP-U header (TS 29.281 5.2.2.7; its content is TS 38.415's): the E flag is
-set, the optional tail names extension header 0x85, and one 4-byte container
-unit carries the downlink PDU Session Information and QFI in its low six bits.
-This includes QFI 0, which is valid in the 0..63 range (TS 38.415 5.5.3.3).
-`qfi_present` distinguishes it from no QFI; an absent QFI adds no extension
-header.
+A selected record with `qfi_present: true` adds the 4-byte GTP-U optional tail
+and a 4-byte PDU Session Container extension (TS 29.281 5.2.2.7). The tail
+names extension header `0x85`; the container encodes PDU Type in the high
+nibble of its first content octet and QFI in the low six bits of its second
+(TS 38.415 5.5.3.1–5.5.3.3). The compiler sets `pdu_session_uplink` for
+ordinary uplink G-PDUs, including toward N9. Downlink and indirect data
+forwarding use PDU Type 0, even when the forwarding PDR runs in the uplink
+chain (TS 38.415 5.4.1.1). An absent QFI adds no extension; explicit QFI 0
+is valid and adds one. The graph and both appliance layouts use the same
+encoding for the selected tunnel.
 
 ### `gtpu_responder` — gate 2 control and unknown G-PDUs
 

@@ -77,6 +77,7 @@
 #include "classifier/concurrent_masked.h"
 #include "dataplane/resource.h"
 #include "fteid_resource.h"
+#include "gtpu_tunnel.h"
 #include "meter/meter.h"
 #include "rcu/rcu_domain.h"
 #include "upf_pdr_key.h"
@@ -85,15 +86,7 @@
 
 namespace upf::appliance {
 
-struct Tunnel {
-  uint32_t teid = 0;
-  uint8_t family = 0;
-  uint8_t local[16]{}, peer[16]{};
-  uint32_t transport_route_domain = 0;
-  uint8_t qfi = 0;
-  uint16_t marking = 0;
-  bool has_qfi = false;
-};
+using upf::datapath::Tunnel;
 
 // One action of one session version: exactly one cache line, the FAR and its
 // tunnel together. IPv4 addresses sit in the last four bytes of local/peer.
@@ -101,15 +94,18 @@ struct alignas(RTE_CACHE_LINE_SIZE) ActionConfig {
   static constexpr uint16_t kSharedMeter = 0x8000;  // meter[]: slot holds a SharedRef
   static constexpr uint8_t kCellSlot = 0x1f, kCount = 0x20, kHasTunnel = 0x40;
   static constexpr uint8_t kHasRate = 0x80;
+  // transport_route_domain: route domains are below 2^24 (DecodeTunnel), so
+  // the top bit carries the tunnel's UL PDU Session Information type.
+  static constexpr uint32_t kPduUplink = 0x80000000;
   static constexpr uint8_t kQfi = 0x3f, kHasQfi = 0x40, kIpv6 = 0x80;
   uint32_t action_id = 0;  // 0: no action at this position
   uint32_t next_hop_id = 0, route_domain = 0, policy_id = 0;
-  uint32_t teid = 0, transport_route_domain = 0;
+  uint32_t teid = 0, transport_route_domain = 0;  // domain | kPduUplink
   // Per meter level: 0 none, else meter slot + 1, kSharedMeter if shared.
   std::array<uint16_t, 2> meter{};
   uint16_t marking = 0;
   uint8_t qfi = 0;   // kQfi | kHasQfi | kIpv6 (tunnel family)
-  uint8_t cell = 0;  // kCellSlot | kCount | kHasTunnel
+  uint8_t cell = 0;  // kCellSlot | kCount | kHasTunnel | kHasRate
   uint8_t local[16]{}, peer[16]{};
 
   bool has_tunnel() const noexcept { return cell & kHasTunnel; }
@@ -189,8 +185,6 @@ struct SessionValue {
 
 std::expected<upf::datapath::FteidId, std::string> DecodeFteidKey(const upf::pb::FteidKey &key);
 upf::pb::FteidKey EncodeFteidKey(const upf::datapath::FteidId &id);
-std::expected<Tunnel, std::string> DecodeTunnel(const upf::pb::TunnelEntry &value);
-upf::pb::TunnelEntry EncodeTunnel(const Tunnel &tunnel);
 // Each F-TEID entry decodes as GtpuDecap's does (fteid_codec.h), its End
 // Marker relays included: the packet path relays a received End Marker
 // through them, and an update that changes a kept F-TEID's relays replaces

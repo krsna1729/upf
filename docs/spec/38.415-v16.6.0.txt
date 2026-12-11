@@ -6,7 +6,19 @@ It is not the complete specification. Clause headings and body text are
 from the official archive converted to UTF-8; page breaks, tables of
 contents and uncited clauses are omitted.
 
-Clauses: 5.5.3.3
+Clauses: 5.4.1.1, 5.4.2.1, 5.5.3.1, 5.5.3.3
+
+5.4.1.1	Successful operation
+The purpose of the Transfer of DL PDU Session Information procedure is to send control information elements related to the PDU Session from UPF to NG-RAN. In the case of uplink and downlink data forwarding the DL PDU Session Information procedure shall be used to send control information elements related to the PDU Session from NG-RAN node to UPF, or from UPF to NG-RAN node, or between NG-RAN nodes.
+
+5.4.2.1	Successful operation
+The purpose of the Transfer of UL PDU Session Information procedure is to send control information elements related to the PDU Session from NG-RAN to UPF.
+If QoS monitoring with N3/N9 delay reporting has been requested for the included QFI field, the I-UPF may include in the UL PDU SESSION INFORMATION frame a N3/N9 Delay Ind. field, a N3/N9 Delay Result field and delay result for UL and DL if received from the RAN.
+
+5.5.3.1	PDU Type
+Description: The PDU Type indicates the structure of the PDU session UP frame. The field takes the value of the PDU Type it identifies; i.e. "0" for PDU Type 0. The PDU type is in bit 4 to bit 7 in the first octet of the frame.
+Value range: {0= DL PDU SESSION INFORMATION, 1=UL PDU SESSION INFORMATION, 2-15=reserved for future PDU type extensions}.
+Field length: 4 bits.
 
 5.5.3.3	QoS Flow Identifier (QFI)
 Description: When present this parameter indicates the QoS Flow Identifier of the QoS flow to which the transferred packet belongs.

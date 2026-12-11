@@ -103,6 +103,10 @@ const (
 	tgppInterfaceTypeN9ForDataForwarding uint8 = 23
 )
 
+func dataForwardingInterface(v uint8) bool {
+	return v == ie.TGPPInterfaceTypeN3ForDataForwarding || v == tgppInterfaceTypeN9ForDataForwarding
+}
+
 // pdrReferencePoint is the endpoint a PDR's local F-TEID belongs on: the one
 // its Source Interface Type names, else its Source Interface's own. An Access
 // PDR may name either (an uplink over N3, or one from an upstream UPF over

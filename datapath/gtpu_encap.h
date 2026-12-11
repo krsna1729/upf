@@ -8,6 +8,7 @@
 #include "dataplane/action_id.h"
 #include "dataplane/slot_resource.h"
 #include "dataplane/slot_table.h"
+#include "gtpu_tunnel.h"
 #include "framework/memory_scope.h"
 #include "framework/resource_bindings.h"
 #include "module.h"
@@ -23,16 +24,7 @@ class GtpuEncap final : public Module {
   using ActionId = bess::dataplane::ActionId;
   static const ResourceTables resource_tables;
 
-  struct Tunnel {
-    uint32_t teid;
-    uint8_t family;
-    uint8_t local[16];
-    uint8_t peer[16];
-    uint32_t transport_route_domain;
-    uint8_t qfi;
-    uint16_t marking;
-    bool has_qfi;
-  };
+  using Tunnel = upf::datapath::Tunnel;
 
   GtpuEncap() : Module() { max_allowed_workers_ = Worker::kMaxWorkers; }
   CommandResponse Init(const upf::pb::GtpuEncapArg &arg);

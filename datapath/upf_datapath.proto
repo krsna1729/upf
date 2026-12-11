@@ -448,6 +448,9 @@ message TunnelEntry {
   // Route domain consumed by the post-encap transport Router.
   uint32 transport_route_domain = 7;
   bool qfi_present = 8;
+  // PDU Session Container PDU Type: false = DL or data forwarding,
+  // true = UL. Used only when qfi_present is true (TS 38.415 5.4, 5.5.3.1).
+  bool pdu_session_uplink = 11;
 }
 
 // One logical attachment. Transport and N6 have independent resolver id spaces.

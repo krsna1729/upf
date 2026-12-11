@@ -47,13 +47,13 @@ env:
   GATING_LANES: >-
     ci/smoke-gtpu.sh ci/session-path.sh ci/route-path.sh ci/iface-path.sh
     ci/atsss-steer.sh
-    ci/subscriber-ipv6.sh ci/gtpu-path-echo.sh
+    ci/subscriber-ipv6.sh ci/gtpu-path-echo.sh ci/pdu-session-type.sh
     ci/graph-bindings.sh
   CORE_LANES: >-
     ci/smoke-gtpu.sh ci/session-path.sh ci/route-path.sh ci/iface-path.sh
     ci/session-instances.sh ci/session-live.sh
     ci/meter-compose.sh ci/buffer-path.sh ci/atsss-steer.sh
-    ci/subscriber-ipv6.sh ci/gtpu-path-echo.sh
+    ci/subscriber-ipv6.sh ci/gtpu-path-echo.sh ci/pdu-session-type.sh
   N4_LANES: >-
     ci/n4-path.sh ci/session-report.sh
 

@@ -291,6 +291,7 @@ The two `cmd/churnbench` rows were added on 2026-11-07, Go 1.27.2 at
 | `go internal/session:TestATickReadsEveryRuleUnderTheMessageBound` | 1736 | 1378.4 | 1387.5 |
 | `lane buffer-path` | 1392 | 1044.2 | 1107.5 |
 | `lane gtpu-path-echo` | 800 | 461.5 | 637.2 |
+| `lane pdu-session-type` | 800 | 486.6 | not measured (2026-12-10; declared as the Echo arm) |
 | `lane subscriber-ipv6` | 800 | 485.9 | 636.0 |
 | `lane veth-port` | 728 | 512.7 | 581.2 |
 | `lane veth-layouts` | 720 | 510.7 | 574.6 |

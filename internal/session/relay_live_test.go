@@ -3,6 +3,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/wmnsk/go-pfcp/message"
 
 	"github.com/krsna1729/upf/internal/bess"
+	"github.com/krsna1729/upf/internal/routing"
 )
 
 // The relay test's tunnel ends: the F-TEID the burst arrives on (endpoint 1,
@@ -190,6 +192,168 @@ func TestLiveEndMarkerIsRelayedBehindItsGPDUs(t *testing.T) {
 		t.Errorf("the End Markers name TEIDs %s, want one per tunnel the F-TEID forwards into: %s",
 			hexes(relayed), hexes(want))
 	}
+}
+
+// TestLivePduSessionContainerType captures whole datagrams from the same
+// egress after PFCP programming each of the three targets.
+func TestLivePduSessionContainerType(t *testing.T) {
+	target, tap := os.Getenv("UPF_BESS_TARGET"), os.Getenv("UPF_PDU_TYPE_SOCK")
+	if target == "" || tap == "" {
+		t.Skip("ci/session-path.sh sets UPF_BESS_TARGET and UPF_PDU_TYPE_SOCK")
+	}
+	ctx := context.Background()
+	client, err := bess.Dial(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Close() })
+	if err := client.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cfg := liveConfig()
+	cfg.Atsss = "atsss"
+	cfg.Instances, err = routing.New([]routing.Interface{{
+		Instance: "internet",
+		Hops: map[routing.Egress]uint32{
+			{DestIfc: ie.DstInterfaceCore, Tunnel: true}: cfg.Down.NextHop,
+		},
+	}}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.FTEIDEndpoints = append(cfg.FTEIDEndpoints, FTEIDEndpoint{
+		ID: 2, ReferencePoint: "n9", TransportRouteDomain: 1,
+		SourceInterface: ie.SrcInterfaceCore, IPv4: netip.MustParseAddr(modesN9),
+	})
+	c := New(cfg, client, quietLogger())
+	conn, err := net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: tap, Net: "unixpacket"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var buf [2048]byte
+	if n, err := conn.Read(buf[:]); err != nil || string(buf[:n]) != "yes\x00" {
+		t.Fatalf("the egress tap did not confirm the connection: %q, %v", buf[:n], err)
+	}
+
+	const inTEID, outTEID = 0x77000060, 0x77000061
+	create := func(id uint64, ies ...*ie.IE) uint64 {
+		t.Helper()
+		req := message.NewSessionEstablishmentRequest(0, 0, id, 1, 0,
+			append([]*ie.IE{ie.NewNodeID("", "", "smf"), ie.NewFSEID(id, nil, nil)}, ies...)...)
+		resp := c.Establish(req).(*message.SessionEstablishmentResponse)
+		if got := cause(t, resp); got != ie.CauseRequestAccepted {
+			t.Fatalf("establishing session %#x: cause %d", id, got)
+		}
+		seid := upFSEID(t, resp)
+		t.Cleanup(func() {
+			if got := cause(t, c.Delete(message.NewSessionDeletionRequest(0, 0, seid, 3, 0))); got != ie.CauseRequestAccepted {
+				t.Errorf("deleting session %#x: cause %d", id, got)
+			}
+		})
+		return seid
+	}
+	tunnel := func(teid uint32) *ie.IE {
+		return ie.NewOuterHeaderCreation(0x0100, teid, relayPeer, "", 0, 0, 0)
+	}
+	qer := func(qfi uint8) *ie.IE {
+		return ie.NewCreateQER(ie.NewQERID(1), ie.NewGateStatus(ie.GateStatusOpen, ie.GateStatusOpen), ie.NewQFI(qfi))
+	}
+	var previousTEID uint32
+	check := func(what, local string, wantGTP []byte) {
+		t.Helper()
+		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		var f []byte
+		for {
+			n, err := conn.Read(buf[:])
+			if err != nil {
+				t.Fatalf("%s: reading egress: %v", what, err)
+			}
+			f = buf[:n]
+			if previousTEID == 0 || n < 50 || binary.BigEndian.Uint32(f[46:50]) != previousTEID {
+				break
+			}
+		}
+		if len(f) < 42+len(wantGTP) || !bytes.Equal(f[12:14], []byte{0x08, 0x00}) ||
+			!bytes.Equal(f[26:30], netip.MustParseAddr(local).AsSlice()) ||
+			!bytes.Equal(f[30:34], netip.MustParseAddr(relayPeer).AsSlice()) ||
+			binary.BigEndian.Uint16(f[36:38]) != gtpuPort || !bytes.Equal(f[42:42+len(wantGTP)], wantGTP) {
+			t.Fatalf("%s: egress frame % x, want GTP-U prefix % x from %s to %s", what, f, wantGTP, local, relayPeer)
+		}
+	}
+	seid := create(0x7460,
+		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100),
+			ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceAccess),
+				ie.NewFTEID(0x01, inTEID, net.ParseIP(modesN3), nil, 0)),
+			ie.NewOuterHeaderRemoval(0, 0), ie.NewFARID(1), ie.NewQERID(1)),
+		forwardTo(1, ie.DstInterfaceCore, tunnel(outTEID), ie.NewTGPPInterfaceType(ie.TGPPInterfaceTypeN9)), qer(0))
+	in := relayGPDU(1)
+	binary.BigEndian.PutUint32(in[46:50], inTEID)
+	send := func() {
+		t.Helper()
+		if _, err := conn.Write(in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send()
+	want := []byte{0x34, 0xff, 0, 0x28, 0x77, 0, 0, 0x61, 0, 0, 0, 0x85, 1, 0x10, 0, 0}
+	check("uplink N9 with QFI zero", modesN9, want)
+
+	// Change only the 3GPP Interface Type: the ingress remains in the
+	// uplink chain, and the egress address, TEID, hop and QFI all stay put.
+	mod := message.NewSessionModificationRequest(0, 0, seid, 2, 0,
+		ie.NewUpdateFAR(ie.NewFARID(1),
+			ie.NewUpdateForwardingParameters(ie.NewTGPPInterfaceType(tgppInterfaceTypeN9ForDataForwarding))))
+	if got := cause(t, c.Modify(mod)); got != ie.CauseRequestAccepted {
+		t.Fatalf("marking the N9 leg for data forwarding: cause %d", got)
+	}
+	send()
+	want[13] = 0
+	check("N9 data forwarding after a type-only change", modesN9, want)
+
+	mod = message.NewSessionModificationRequest(0, 0, seid, 3, 0,
+		ie.NewUpdateFAR(ie.NewFARID(1), ie.NewUpdateForwardingParameters(
+			ie.NewDestinationInterface(ie.DstInterfaceAccess), ie.NewTGPPInterfaceType(ie.TGPPInterfaceTypeN33GPPAccess))))
+	if got := cause(t, c.Modify(mod)); got != ie.CauseRequestAccepted {
+		t.Fatalf("switching to Access-to-Access indirect forwarding: cause %d", got)
+	}
+	send()
+	check("Access-to-Access indirect forwarding", modesN3, want)
+
+	// The manifest's N6 source sends packets for this UE. Establish the
+	// downlink last so the stream cannot interfere with the injected legs.
+	dl := ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceCore), ie.NewUEIPAddress(0x06, "10.45.0.2", "", 0, 0))
+	create(0x7461,
+		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100), dl, ie.NewFARID(1), ie.NewQERID(1)),
+		forwardTo(1, ie.DstInterfaceAccess, tunnel(0x77000062)), qer(9))
+	check("downlink N3 with QFI 9", modesN3, []byte{0x34, 0xff, 0, 0x2d, 0x77, 0, 0, 0x62, 0, 0, 0, 0x85, 1, 0, 9, 0})
+
+	// A more specific PDR sends the same flow through the shared MAR access
+	// tunnel, not through a tunnel keyed by the PDR's own action. MARs do
+	// not support a per-PDR QFI; the selected tunnel writes no container.
+	// Only the appliances: the graph target selects a MAR tunnel through
+	// AtsssSteer and GtpuEncap's tunnel_attr, which deploy/upf.yaml does not
+	// wire, so a fixture that did would prove only itself.
+	if cfg.Appliance == "" {
+		return
+	}
+	create(0x7462,
+		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(50),
+			ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceCore),
+				ie.NewUEIPAddress(0x06, "10.45.0.2", "", 0, 0),
+				ie.NewSDFFilter("permit out udp from 8.8.8.8 to assigned 53", "", "", "", 0)),
+			ie.NewMARID(7)),
+		forwardTo(1, ie.DstInterfaceAccess, tunnel(0x77000063)),
+		ie.NewCreateMAR(ie.NewMARID(7), ie.NewSteeringFunctionality(ie.SteeringFunctionalityATSSSLL),
+			ie.NewSteeringMode(ie.SteeringModeActiveStandby),
+			ie.NewTGPPAccessForwardingActionInformation(ie.NewFARID(1), ie.NewPriority(ie.PriorityActive))))
+	previousTEID = 0x77000062 // frames already queued before the new rule
+	check("downlink selected the MAR access tunnel", modesN3, []byte{0x30, 0xff, 0, 0x25, 0x77, 0, 0, 0x63, 0x45})
 }
 
 // relayGPDU is the burst's i-th G-PDU on the relay F-TEID: from the RAN

@@ -13,6 +13,7 @@ package session
 import (
 	"bytes"
 	"encoding/binary"
+	"net"
 	"net/netip"
 	"strings"
 	"testing"
@@ -286,6 +287,72 @@ func TestPSABehindAnIUPFTakesItsN9UplinkAsAccess(t *testing.T) {
 	if local, domain, _ := tunnelLocal(t, changes, cfg, dl.actionID()); local.String() != modesN9 || domain != uint32(2) {
 		t.Errorf("the downlink toward the I-UPF is sourced from %s in transport domain %v, want %s in 2", local, domain, modesN9)
 	}
+}
+
+// TestTheUplinkPDUTypeFollowsTheInterfaces: an uplink tunnel with a QFI
+// writes the UL PDU Session Information type (TS 38.415 5.5.3.1) unless
+// either side names a data-forwarding leg (5.4.1.1): the PDI's 3GPP Interface
+// Type does, an Update PDR without a PDI keeps it, and the FAR's does too.
+func TestTheUplinkPDUTypeFollowsTheInterfaces(t *testing.T) {
+	cfg := modesConfig(t)
+	rec := &recorder{}
+	c := New(cfg, rec, quietLogger())
+	const ue = "10.45.3.9"
+	resp := c.Establish(message.NewSessionEstablishmentRequest(0, 0, 0x9341, 1, 0,
+		ie.NewFSEID(0x9341, nil, nil),
+		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100),
+			ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceAccess), ie.NewNetworkInstance("internet"),
+				chooseFTEID(), ie.NewUEIPAddress(0x02, ue, "", 0, 0)),
+			ie.NewOuterHeaderRemoval(0, 0), ie.NewFARID(1), ie.NewQERID(1)),
+		forwardTo(1, ie.DstInterfaceCore,
+			ie.NewOuterHeaderCreation(0x0100, 0x44000011, "198.51.100.7", "", 0, 0, 0),
+			ie.NewTGPPInterfaceType(ie.TGPPInterfaceTypeN9)),
+		ie.NewCreateQER(ie.NewQERID(1), ie.NewGateStatus(ie.GateStatusOpen, ie.GateStatusOpen), ie.NewQFI(5)),
+	)).(*message.SessionEstablishmentResponse)
+	if cause(t, resp) != ie.CauseRequestAccepted {
+		t.Fatalf("the I-UPF session was refused: %v", resp)
+	}
+	seid := upFSEID(t, resp)
+	teid, _ := createdFTEIDOf(t, resp.CreatedPDR, 1)
+	action := ruleCarrying(t, rec.last(), fieldSrcIP, []byte{10, 45, 3, 9}).actionID()
+	// changed: the type flips, so the tunnel record must be rewritten; an
+	// unchanged one may be left as it is.
+	uplink := func(what string, want, changed bool) {
+		t.Helper()
+		for _, ch := range rec.last() {
+			if ch.Resource == cfg.Down.Tunnels+"/tunnels" && ch.Value != nil &&
+				keyFieldValue(ch.Key, "action_id") == action {
+				if got := payload[TunnelEntry](ch.Value).PduSessionUplink; got != want {
+					t.Errorf("%s: pdu_session_uplink %v, want %v", what, got, want)
+				}
+				return
+			}
+		}
+		if changed {
+			t.Errorf("%s: the tunnel record was not rewritten", what)
+		}
+	}
+	uplink("ordinary uplink N9", true, true)
+	modify := func(what string, seq uint32, ies ...*ie.IE) {
+		t.Helper()
+		if got := cause(t, c.Modify(message.NewSessionModificationRequest(0, 0, seid, seq, 0, ies...))); got != ie.CauseRequestAccepted {
+			t.Fatalf("%s: cause %d", what, got)
+		}
+	}
+	modify("PDI names N3 for data forwarding", 2, ie.NewUpdatePDR(ie.NewPDRID(1),
+		ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceAccess), ie.NewNetworkInstance("internet"),
+			ie.NewFTEID(0x01, teid, net.ParseIP(modesN3), nil, 0), ie.NewUEIPAddress(0x02, ue, "", 0, 0),
+			ie.NewTGPPInterfaceType(ie.TGPPInterfaceTypeN3ForDataForwarding))))
+	uplink("PDI names N3 for data forwarding", false, true)
+	modify("Update PDR without a PDI", 3, ie.NewUpdatePDR(ie.NewPDRID(1), ie.NewPrecedence(90)))
+	uplink("Update PDR without a PDI", false, false)
+	modify("PDI back to N3", 4, ie.NewUpdatePDR(ie.NewPDRID(1),
+		ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceAccess), ie.NewNetworkInstance("internet"),
+			ie.NewFTEID(0x01, teid, net.ParseIP(modesN3), nil, 0), ie.NewUEIPAddress(0x02, ue, "", 0, 0))))
+	uplink("PDI back to N3", true, true)
+	modify("FAR names N9 for data forwarding", 5, ie.NewUpdateFAR(ie.NewFARID(1),
+		ie.NewUpdateForwardingParameters(ie.NewTGPPInterfaceType(tgppInterfaceTypeN9ForDataForwarding))))
+	uplink("FAR names N9 for data forwarding", false, true)
 }
 
 // vnMember is a 5G VN member session on this PSA (TS 23.501 5.8.2.13.1): its

@@ -27,6 +27,9 @@
 
 namespace upf {
 
+// TS 38.415 5.5.3.1: the high nibble of the container's first content octet.
+enum class PduSessionType : uint8_t { kDownlink = 0, kUplink = 1 };
+
 // The `qfi` attribute's value for a packet whose GTP-U chain carries no PDU
 // Session Container. Outside TS 38.415 5.5.3.3's 0..63 range on purpose.
 inline constexpr uint8_t kNoPduSessionQfi = 0xff;

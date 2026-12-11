@@ -6,7 +6,7 @@ It is not the complete specification. Clause headings and body text are
 from the official archive converted to UTF-8; page breaks, tables of
 contents and uncited clauses are omitted.
 
-Clauses: 5.2.1, 5.2.1A, 5.2.2.2.1, 5.2.2.3.1, 5.4.5, 5.4.15, 5.10, 5.23, 7.5.2.2, 7.5.2.3, 7.5.2.8, 7.5.4, 7.5.4.22, 7.5.5.4, 8.2.2, 8.2.3, 8.2.5, 8.2.24, 8.2.26, 8.2.41, 8.2.62, 8.2.63, 8.2.64, 8.2.68, 8.2.118, 8.2.139
+Clauses: 5.2.1, 5.2.1A, 5.2.2.2.1, 5.2.2.3.1, 5.4.5, 5.4.15, 5.10, 5.23, 7.5.2.2, 7.5.2.3, 7.5.2.5, 7.5.2.8, 7.5.4, 7.5.4.22, 7.5.5.4, 8.2.2, 8.2.3, 8.2.5, 8.2.24, 8.2.26, 8.2.41, 8.2.62, 8.2.63, 8.2.64, 8.2.68, 8.2.118, 8.2.139
 Additional clauses: 4.2.2, 4.2.3, 4.3.2, 4.3.3, 5.14, 5.21.1, 5.21.2, 6.2.9, 6.4, 7.2.2.4.1, 7.4.5.1.1–7.4.5.1.3, 7.4.5.2.1, 8.2.69, 8.2.70
 
 5.2.1	General
@@ -505,6 +505,9 @@ Outer Header Creation 	M	This IE shall be present if the UP function is required
 If present, it shall contain the F-TEID of the remote GTP-U peer for redundant transmission.	-	-	-	X	Outer Header Creation
 Network Instance for Redundant Transmission	C	This IE shall be included if the GTP-U tunnel used for redundant transmission uses a different network Instance than the Network Instance used for the primary GTP-U tunnel.	-	-	-	X	Network Instance
 
+7.5.2.5	Create QER IE within PFCP Session Establishment Request
+Table 7.5.2.5-1: Create QER IE within PFCP Session Establishment Request
+QoS flow identifier	C	This IE shall be present if the QoS flow identifier shall be inserted by the UPF.	-	-	-	X	QFI
 
 7.5.2.8	Create MAR IE within PFCP Session Establishment Request
 The Create MAR grouped IE shall be encoded as shown in Figure 7.5.2.8-1.

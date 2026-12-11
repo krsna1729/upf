@@ -10,6 +10,7 @@
 #include <cstring>
 #include <span>
 
+#include "pdu_session_qfi.h"
 #include "tunnel/tunnel.h"
 #include "utils/endian.h"
 #include "utils/ether.h"
@@ -72,12 +73,13 @@ inline uint8_t ApplyTransportMarking(uint8_t inner, uint16_t marking) noexcept {
   return static_cast<uint8_t>((marked & mask) | (inner & ~mask));
 }
 
-inline void WritePduSessionContainer(uint8_t *gtpu, uint8_t qfi) noexcept {
+inline void WritePduSessionContainer(uint8_t *gtpu, PduSessionType type,
+                                     uint8_t qfi) noexcept {
   gtpu[0] |= 0x04;
   gtpu[8] = gtpu[9] = gtpu[10] = 0;
   gtpu[11] = 0x85;
   gtpu[12] = 1;
-  gtpu[13] = 0;
+  gtpu[13] = static_cast<uint8_t>(static_cast<uint8_t>(type) << 4);
   gtpu[14] = static_cast<uint8_t>(qfi & 0x3f);
   gtpu[15] = 0;
 }
@@ -93,7 +95,8 @@ inline bool WriteGtpOuterHeaders(uint8_t *frame, uint8_t family,
                                 const uint8_t local[16],
                                 const uint8_t peer[16], uint32_t teid,
                                 uint16_t source_port, uint16_t dest_port,
-                                bool has_qfi, uint8_t qfi, uint16_t marking,
+                                bool has_qfi, uint8_t qfi, PduSessionType pdu_type,
+                                uint16_t marking,
                                 uint8_t inner_class,
                                 size_t inner_length) noexcept {
   const size_t header_length = GtpOuterHeaderBytes(family, has_qfi);
@@ -133,7 +136,7 @@ inline bool WriteGtpOuterHeaders(uint8_t *frame, uint8_t family,
   uint8_t *gtpu = udp + 8;
   bess::tunnel::WriteGtpu(
       gtpu, teid, static_cast<uint16_t>(extension_length + inner_length));
-  if (has_qfi) WritePduSessionContainer(gtpu, qfi);
+  if (has_qfi) WritePduSessionContainer(gtpu, pdu_type, qfi);
   if (family == 6)
     PutWire16(udp + 6, Ipv6UdpChecksum(local, peer, udp, 8 + gtpu_payload));
   return true;
@@ -155,7 +158,7 @@ inline bool WriteEndMarker(uint8_t *frame, uint8_t family,
                            uint32_t teid) noexcept {
   if (!WriteGtpOuterHeaders(frame, family, local, peer, teid,
                             bess::tunnel::kGtpuPort, bess::tunnel::kGtpuPort,
-                            false, 0, 0, 0, 0))
+                            false, 0, PduSessionType::kDownlink, 0, 0, 0))
     return false;
   const size_t header_length = GtpOuterHeaderBytes(family, false);
   std::memset(frame + header_length, 0,

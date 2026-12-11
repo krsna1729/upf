@@ -47,6 +47,7 @@ func TestGraphBindings(t *testing.T) {
 		"interop-appliance":             {TargetAppliance, "appliance=upf packet_rates=upf track_echo_responses=upf", 2, 0, 0},
 		"interop-graph":                 {TargetGraph, production, 2, 0, 0},
 		"path-echo":                     {TargetGraph, errorsAndMarkers + " track_echo_responses=echo_err", 1, 0, 0},
+		"pdu-type":                      {TargetGraph, errorsAndMarkers, 1, 0, 0},
 		"route-path":                    {TargetGraph, errorsAndMarkers, 1, 1, 0},
 		"session-instances":             {TargetGraph, graph, 0, 0, 0},
 		"session-live":                  {TargetGraph, rates, 0, 0, 0},

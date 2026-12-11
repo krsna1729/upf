@@ -1813,6 +1813,9 @@
      },
      "TestPacketRateQueryReadsBeforeTheOverwrite": {
       "state": "ok"
+     },
+     "ci/session-path.sh": {
+      "state": "ok"
      }
     }
    },
@@ -2922,6 +2925,9 @@
      },
      "TestSubscriberIPv6UpdateDeleteCostFollowsChangedSession": {
       "state": "ok"
+     },
+     "ci/subscriber-ipv6.sh": {
+      "state": "ok"
      }
     },
     "state": "ok"
@@ -2972,6 +2978,9 @@
      },
      "TestNodePathReportStopsAtItsRetryLimit": {
       "state": "ok"
+     },
+     "ci/gtpu-path-echo.sh": {
+      "state": "ok"
      }
     },
     "state": "ok"
@@ -3012,6 +3021,43 @@
       "state": "ok"
      },
      "TestRejectedBufferedEstablishmentWaitsForDropAdmission": {
+      "state": "ok"
+     }
+    },
+    "state": "ok"
+   }
+  },
+  {
+   "id": "status-49",
+   "scope": "status",
+   "evidence": [
+    "ci/pdu-session-type.sh",
+    "TestLivePduSessionContainerType"
+   ],
+   "clause": "5.5.3.1",
+   "part": "other-specs",
+   "title": "The GTP-U PDU Session Container carries the correct PDU Type",
+   "declared": "",
+   "spec": "TS 38.415",
+   "messages": [
+    "Shared information elements"
+   ],
+   "message": "Shared information elements",
+   "statement": "PDU Type is 0 for downlink, 1 for uplink, in bits 4\u20137 of the first content octet.",
+   "detail": "TS 38.415 5.4.1.1 specifies DL PDU Session Information for uplink and downlink data forwarding. 5.4.2.1 describes UL PDU Session Information including for the I-UPF on N3/N9. A QER may request QFI insertion (TS 29.244 V16.9.1 Table 7.5.2.5-1).",
+   "effect": "The graph, appliance and session-major targets emit type 1 for an ordinary uplink N9 tunnel and type 0 for downlink and indirect-forwarding tunnels. `ci/pdu-session-type.sh` checks the egress bytes on all three; the MAR access-tunnel leg runs on the appliances only.",
+   "kind": "conformance",
+   "block": 4,
+   "claim": "A PDU Session Container uses the ordinary G-PDU direction or DL type for indirect data forwarding",
+   "spec_version": "16.6.0",
+   "release": "16",
+   "file": "docs/spec/38.415-v16.6.0.txt",
+   "message_spec": "TS 29.244",
+   "message_spec_version": "16.9.1",
+   "message_clause": "8.2",
+   "result": {
+    "evidence": {
+     "ci/pdu-session-type.sh": {
       "state": "ok"
      }
     },

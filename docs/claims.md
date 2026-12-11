@@ -5,7 +5,7 @@ requirement, the evidence it cites and the last run's verdict are one record.
 Edit the JSON and re-run; never this file. Named tests and the narrative sit in
 the JSON, not here.
 
-**59 claims · 59 ok · 0 gap · 0 skip · 0 fail**
+**60 claims · 60 ok · 0 gap · 0 skip · 0 fail**
 
 `ok` proved by the evidence named · `gap` a documented missing capability ·
 `skip` needs an environment this run lacks · `FAIL` a regression.
@@ -57,7 +57,7 @@ The reference texts are in `docs/spec/`, with their official source URLs.
 - **status-27** · TS 29.244 V16.9.1 §8.2.26 — NOCP decides the Downlink Data Report; BUFF alone buffers silently · test
 - **status-30** · TS 29.244 V16.9.1 §8.2.41 — the Usage Report Trigger is octets 5-7 of its IE · test
 
-### Shared information elements · TS 29.244 V16.9.1 §8.2 · 11 claims (11 ok)
+### Shared information elements · TS 29.244 V16.9.1 §8.2 · 12 claims (12 ok)
 
 - **status-1** · TS 29.244 V16.9.1 §8.2.3 — an F-TEID with the CH flag (no TEID) is assigned one · test ×3 · lane
 - **status-2** · TS 29.244 V16.9.1 §8.2.3 — PDIs sharing a CHOOSE ID share one F-TEID · test ×5 · live test · lane
@@ -69,6 +69,7 @@ The reference texts are in `docs/spec/`, with their official source URLs.
 - **status-23** · TS 29.244 V16.9.1 §8.2.62 — the UE IP S/D bit places the address on the right side of the key · test ×3
 - **status-46** · TS 29.244 V16.9.1 §8.2.62 — SMF-provisioned UE IPv6 prefixes select IPv6 subscriber traffic · test ×3 · lane
 - **status-9** · TS 29.244 V16.9.1 §8.2.62 — a PDI with no UE IP IE matches by its F-TEID · test
+- **status-49** · TS 38.415 V16.6.0 §5.5.3.1 — A PDU Session Container uses the ordinary G-PDU direction or DL type for indirect data forwarding · live test · lane
 - **status-29** · TS 38.415 V16.6.0 §5.5.3.3 — QFI 0 is valid; absence of a QFI is represented separately and omits the PDU Session Container · test · lane
 
 ### Cross-cutting (no message) · 6 claims (6 ok)
