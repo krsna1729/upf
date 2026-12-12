@@ -61,6 +61,7 @@ modules:
       attrs:
         - {name: endpoint_id, size: 4, value_int: 1}
         - {name: transport_route_domain, size: 4, value_int: 1}
+        - {name: tunnel_id, size: 4, value_int: 0}
   - name: n3_eth_sort
     mclass: ExactMatch
     arg:
@@ -177,7 +178,7 @@ modules:
     arg: {capacity: 65536}
   - name: atsss
     mclass: AtsssSteer
-    arg: {policy_attr: steering_policy_id, next_hop_attr: next_hop_id}
+    arg: {policy_attr: steering_policy_id, next_hop_attr: next_hop_id, tunnel_attr: tunnel_id}
   # The inner hop: next-hop-id mode, which decrements the inner TTL once (the
   # UPF is one IP hop for the UE's packet). Nothing after it touches the inner
   # header.
@@ -185,7 +186,7 @@ modules:
     mclass: Router
   - name: enc
     mclass: GtpuEncap
-    arg: {max_tunnels: 65536}
+    arg: {max_tunnels: 65536, tunnel_attr: tunnel_id}
   # The outer hop: deploy/upf.yaml's rt_transport for N3, dual-stack, with the
   # resolver's timings made short enough for a lane to watch (D-180,
   # route/neighbor_resolver.h): a binding is solicited on the tick that takes

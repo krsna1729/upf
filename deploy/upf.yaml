@@ -45,6 +45,17 @@
 #                    interface's own entry below. The module drops every
 #                    non-ARP packet and every request it holds no entry for,
 #                    so nothing but ARP may be sent to it.
+#   the MAR tunnel = atsss and enc share tunnel_attr "tunnel_id": a steered
+#                    downlink packet leaves through the selected access's
+#                    tunnel record, an unsteered one (atsss writes 0) through
+#                    its action's. enc's read is required (BESS refuses to
+#                    resume when a path into it has no writer), and the
+#                    uplink and the N6 resolver branches reach rt -> enc
+#                    without passing atsss, so tag_n3/tag_n9 (every GTP-U
+#                    ingress) and tag_nbr_n6 (ARP/ND toward rt's resolver
+#                    only) write 0. Cost: atsss's store and enc's load on
+#                    every downlink packet, one more SetMetadata op (a store
+#                    per packet) on GTP-U ingress, no added module call.
 # The N3 and N6 port names are the manifest's, not the driver's: a PortInc or
 # PortOut names the port this file declares.
 
@@ -90,12 +101,14 @@ modules:
       attrs:
         - {name: endpoint_id, size: 4, value_int: 1}
         - {name: transport_route_domain, size: 4, value_int: 1}
+        - {name: tunnel_id, size: 4, value_int: 0}
   - name: tag_n9
     mclass: SetMetadata
     arg:
       attrs:
         - {name: endpoint_id, size: 4, value_int: 2}
         - {name: transport_route_domain, size: 4, value_int: 2}
+        - {name: tunnel_id, size: 4, value_int: 0}
 
   - name: n3_in
     mclass: PortInc
@@ -153,6 +166,14 @@ modules:
   - name: replicate_n6_arp
     mclass: Replicate
     arg: {gates: [0, 1]}
+  # The resolver branches' MAR tunnel id: ARP and ND frames reach rt (and so,
+  # in the graph, enc) without passing atsss; rt consumes them, but enc's
+  # required tunnel_id read needs a writer on every path into it.
+  - name: tag_nbr_n6
+    mclass: SetMetadata
+    arg:
+      attrs:
+        - {name: tunnel_id, size: 4, value_int: 0}
   # The ARP responder: it answers for the addresses its "entries" resource
   # holds -- the interface's own (below) and one entry per session per UE
   # address (upfd writes those with the session). It rewrites the request in
@@ -372,7 +393,7 @@ modules:
     arg: {capacity: 65536}
   - name: atsss
     mclass: AtsssSteer
-    arg: {policy_attr: steering_policy_id, next_hop_attr: next_hop_id}
+    arg: {policy_attr: steering_policy_id, next_hop_attr: next_hop_id, tunnel_attr: tunnel_id}
   - name: rt
     mclass: Router
     arg:
@@ -380,7 +401,7 @@ modules:
         - {id: 1, egress_gate: 0, mac_addr: "02:00:00:00:06:01", addresses: ["192.0.2.2/24", "2001:db8:6::1/64"]}
   - name: enc
     mclass: GtpuEncap
-    arg: {max_tunnels: 65536}
+    arg: {max_tunnels: 65536, tunnel_attr: tunnel_id}
   # Outer headers from both logical reference points use destination routing,
   # dual-stack in each transport domain.
   - name: rt_transport
@@ -447,7 +468,8 @@ connections:
   - {upstream: n6_in, downstream: tag_n6}
   - {upstream: tag_n6, downstream: l2_sort}
   - {upstream: l2_sort, downstream: replicate_n6_arp}
-  - {upstream: replicate_n6_arp, downstream: rt}
+  - {upstream: replicate_n6_arp, downstream: tag_nbr_n6}
+  - {upstream: tag_nbr_n6, downstream: rt}
   - {upstream: replicate_n6_arp, downstream: arp_n6, ogate: 1}
   - {upstream: arp_n6, downstream: n6_out}
   - {upstream: l2_sort, downstream: vif_n6, ogate: 1}
@@ -459,7 +481,7 @@ connections:
   - {upstream: n6_nd_type, downstream: n6_nd_sender_sort, ogate: 1}
   - {upstream: n6_nd_type, downstream: parse_dl, ogate: 2}
   - {upstream: n6_nd_sender_sort, downstream: n6_out}
-  - {upstream: n6_nd_sender_sort, downstream: rt, ogate: 1}
+  - {upstream: n6_nd_sender_sort, downstream: tag_nbr_n6, ogate: 1}
 
   - {upstream: pdr_dl, downstream: mt_dl}
   - {upstream: mt_dl, downstream: pr_dl}

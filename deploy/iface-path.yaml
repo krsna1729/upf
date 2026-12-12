@@ -127,6 +127,7 @@ modules:
         - {name: endpoint_id, size: 4, value_int: 1}
         - {name: route_domain, size: 4, value_int: 0}
         - {name: transport_route_domain, size: 4, value_int: 1}
+        - {name: tunnel_id, size: 4, value_int: 0}
   # The N9 endpoint's tag: endpoint 2 is what admits a G-PDU on an N9 F-TEID
   # and refuses it on an N3 one, whatever the TEID.
   - name: tag_n9
@@ -136,6 +137,7 @@ modules:
         - {name: endpoint_id, size: 4, value_int: 2}
         - {name: route_domain, size: 4, value_int: 0}
         - {name: transport_route_domain, size: 4, value_int: 2}
+        - {name: tunnel_id, size: 4, value_int: 0}
   # -- the uplink streams ------------------------------------------------------
   - name: src_up
     mclass: Source
@@ -321,7 +323,7 @@ modules:
     mclass: Router
   - name: enc
     mclass: GtpuEncap
-    arg: {max_tunnels: 65536}
+    arg: {max_tunnels: 65536, tunnel_attr: tunnel_id}
   - name: mt_transport
     mclass: MetadataTest
     arg: {read: {transport_route_domain: 4}}
@@ -483,7 +485,7 @@ modules:
     arg: {capacity: 65536}
   - name: atsss
     mclass: AtsssSteer
-    arg: {policy_attr: steering_policy_id, next_hop_attr: next_hop_id}
+    arg: {policy_attr: steering_policy_id, next_hop_attr: next_hop_id, tunnel_attr: tunnel_id}
 connections:
   - {upstream: src_up, downstream: rewrite_up}
   - {upstream: rewrite_up, downstream: tag_n3}

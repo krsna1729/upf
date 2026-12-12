@@ -58,7 +58,8 @@ var testArgType = func() protoreflect.MessageDescriptor {
 				field("track_errors", 5, bln, ""), field("track_end_markers", 6, bln, ""),
 				field("track_echo_responses", 7, bln, ""), field("port", 8, str, ""),
 				field("path", 9, str, ""), field("confirm_connect", 10, bln, ""),
-				field("session", 11, msg, ".t.Sub"), field("meter", 12, msg, ".t.Sub")}},
+				field("session", 11, msg, ".t.Sub"), field("meter", 12, msg, ".t.Sub"),
+				field("tunnel_attr", 13, str, "")}},
 		},
 	}, nil)
 	if err != nil {
@@ -207,7 +208,9 @@ func TestBindingFollowsTheGraph(t *testing.T) {
 
 	g = shippedGraph(t)
 	g.Modules = append(g.Modules, bess.GraphModule{Name: "buf", Class: "PacketStore"},
-		bess.GraphModule{Name: "cnt_buf", Class: "UrrCount"}, bess.GraphModule{Name: "atsss", Class: "AtsssSteer"})
+		bess.GraphModule{Name: "cnt_buf", Class: "UrrCount"},
+		bess.GraphModule{Name: "atsss", Class: "AtsssSteer", Arg: testArg(t, `{"tunnel_attr": "tunnel_id"}`)})
+	module(&g, "enc").Arg = testArg(t, `{"tunnel_attr": "tunnel_id"}`)
 	g.Connections = append(g.Connections, bess.GraphConnection{Upstream: "pdr_dl", OGate: 3, Downstream: "cnt_buf"})
 	g.Connections = append(g.Connections, bess.GraphConnection{Upstream: "cnt_buf", Downstream: "buf"})
 	g.Capacity["buf/flows"] = 512
@@ -256,6 +259,14 @@ func TestBindingRefusesWhatCannotServe(t *testing.T) {
 				bess.GraphModule{Name: "cnt_buf", Class: "UrrCount"})
 			g.Connections = append(g.Connections, bess.GraphConnection{Upstream: "pdr_dl", OGate: 3, Downstream: "cnt_buf"})
 		}, "must lead to"},
+		"atsss with no tunnel attribute": {func(g *bess.Graph) {
+			g.Modules = append(g.Modules, bess.GraphModule{Name: "atsss", Class: "AtsssSteer"})
+		}, "tunnel_attr"},
+		"atsss and enc on different attributes": {func(g *bess.Graph) {
+			g.Modules = append(g.Modules, bess.GraphModule{Name: "atsss", Class: "AtsssSteer",
+				Arg: testArg(t, `{"tunnel_attr": "tunnel_id"}`)})
+			module(g, "enc").Arg = testArg(t, `{"tunnel_attr": "mar_tunnel"}`)
+		}, "tunnel_attr"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := shippedGraph(t)

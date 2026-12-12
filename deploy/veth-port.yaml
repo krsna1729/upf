@@ -113,12 +113,14 @@ modules:
       attrs:
         - {name: endpoint_id, size: 4, value_int: 1}
         - {name: transport_route_domain, size: 4, value_int: 1}
+        - {name: tunnel_id, size: 4, value_int: 0}
   - name: tag_n9
     mclass: SetMetadata
     arg:
       attrs:
         - {name: endpoint_id, size: 4, value_int: 2}
         - {name: transport_route_domain, size: 4, value_int: 2}
+        - {name: tunnel_id, size: 4, value_int: 0}
   - name: decap0
     mclass: GtpuDecap
   - name: mt_md
@@ -185,7 +187,7 @@ modules:
     arg: {capacity: 65536}
   - name: atsss
     mclass: AtsssSteer
-    arg: {policy_attr: steering_policy_id, next_hop_attr: next_hop_id}
+    arg: {policy_attr: steering_policy_id, next_hop_attr: next_hop_id, tunnel_attr: tunnel_id}
 
   # A route domain per reference point (1..3). rt forwards by next-hop id
   # and holds no FIB.
@@ -193,7 +195,7 @@ modules:
     mclass: Router
   - name: enc
     mclass: GtpuEncap
-    arg: {max_tunnels: 65536}
+    arg: {max_tunnels: 65536, tunnel_attr: tunnel_id}
   # Outer tunnels resolve their peer after encap, in the tunnel's route domain.
   # The IPv4 FIB is sized for one default route per domain; IPv6 is off.
   - name: rt_transport

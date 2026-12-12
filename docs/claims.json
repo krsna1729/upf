@@ -2557,7 +2557,9 @@
     "TestMAROnlySupportsActiveStandby",
     "ci/atsss-steer.sh",
     "TestMARWithOneAccessAndNoStandby",
-    "TestMARAccessAvailabilityControlIsRefused"
+    "TestMARAccessAvailabilityControlIsRefused",
+    "TestLivePduSessionContainerType",
+    "ci/pdu-session-type.sh"
    ],
    "result": {
     "state": "ok",
@@ -2585,6 +2587,12 @@
      },
      "TestMARAccessAvailabilityControlIsRefused": {
       "state": "ok"
+     },
+     "TestLivePduSessionContainerType": {
+      "state": "ok"
+     },
+     "ci/pdu-session-type.sh": {
+      "state": "ok"
      }
     }
    },
@@ -2599,7 +2607,7 @@
    ],
    "message": "Session Establishment",
    "statement": "",
-   "detail": "The PFCP half is `internal/session`'s `parseMAR`, merge and `resolveMAR`, and the compile writes `atsss/policies` plus the access tunnel records. The packet fixture is isolated: `deploy/atsss-steer.yaml` sets `steering_policy_id` metadata directly before `AtsssSteer`, and `ci/atsss-steer.sh` drives its health, policy update and erase windows. It proves the datapath selection and resource updates, not the session PDR-to-metadata path.",
+   "detail": "The PFCP half is `internal/session`'s `parseMAR`, merge and `resolveMAR`, and the compile writes `atsss/policies` plus the access tunnel records. The packet fixture is isolated: `deploy/atsss-steer.yaml` sets `steering_policy_id` metadata directly before `AtsssSteer`, and `ci/atsss-steer.sh` drives its health, policy update and erase windows. `TestLivePduSessionContainerType` (`ci/pdu-session-type.sh`) proves the session path on the graph, appliance and session-major targets: a MAR PDR's downlink leaves through its access's tunnel record, not one keyed by its own action, and an uplink tunnel packet sent after it still leaves through its own action's tunnel. In the graph, `atsss` and `enc` share `tunnel_attr` and the ingress tags write it 0 for packets that reach `enc` without `atsss` (docs/datapath.md, `atsss_steer`); upfd refuses a graph whose `atsss` and `enc` do not share one.",
    "effect": "Only active/standby is applied: the other Steering Modes are refused (cause 73) rather than compiled as a different policy; MPTCP and the load-balancing/priority modes remain open. A MAR PDR whose QER names a QFI is refused because one MAR tunnel is shared by its PDRs and has no per-PDR QFI record.",
    "extra": [],
    "kind": "conformance",
@@ -3045,7 +3053,7 @@
    "message": "Shared information elements",
    "statement": "PDU Type is 0 for downlink, 1 for uplink, in bits 4\u20137 of the first content octet.",
    "detail": "TS 38.415 5.4.1.1 specifies DL PDU Session Information for uplink and downlink data forwarding. 5.4.2.1 describes UL PDU Session Information including for the I-UPF on N3/N9. A QER may request QFI insertion (TS 29.244 V16.9.1 Table 7.5.2.5-1).",
-   "effect": "The graph, appliance and session-major targets emit type 1 for an ordinary uplink N9 tunnel and type 0 for downlink and indirect-forwarding tunnels. `ci/pdu-session-type.sh` checks the egress bytes on all three; the MAR access-tunnel leg runs on the appliances only.",
+   "effect": "The graph, appliance and session-major targets emit type 1 for an ordinary uplink N9 tunnel and type 0 for downlink and indirect-forwarding tunnels. `ci/pdu-session-type.sh` checks the egress bytes on all three, including the MAR access-tunnel leg and an indirect-forwarding packet after it.",
    "kind": "conformance",
    "block": 4,
    "claim": "A PDU Session Container uses the ordinary G-PDU direction or DL type for indirect data forwarding",

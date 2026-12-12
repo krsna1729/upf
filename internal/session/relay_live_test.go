@@ -263,12 +263,14 @@ func TestLivePduSessionContainerType(t *testing.T) {
 		return ie.NewCreateQER(ie.NewQERID(1), ie.NewGateStatus(ie.GateStatusOpen, ie.GateStatusOpen), ie.NewQFI(qfi))
 	}
 	var previousTEID uint32
+	var resend func() // check's retry for a leg sent into the downlink stream
 	check := func(what, local string, wantGTP []byte) {
 		t.Helper()
 		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
 		var f []byte
+		sent := time.Now()
 		for {
 			n, err := conn.Read(buf[:])
 			if err != nil {
@@ -277,6 +279,13 @@ func TestLivePduSessionContainerType(t *testing.T) {
 			f = buf[:n]
 			if previousTEID == 0 || n < 50 || binary.BigEndian.Uint32(f[46:50]) != previousTEID {
 				break
+			}
+			// The tap's PortOut drops what the socket cannot take, and the
+			// downlink stream keeps it full: a leg's one G-PDU may never
+			// arrive, so send it again while the stream is all there is.
+			if resend != nil && time.Since(sent) > 20*time.Millisecond {
+				resend()
+				sent = time.Now()
 			}
 		}
 		if len(f) < 42+len(wantGTP) || !bytes.Equal(f[12:14], []byte{0x08, 0x00}) ||
@@ -336,12 +345,8 @@ func TestLivePduSessionContainerType(t *testing.T) {
 	// A more specific PDR sends the same flow through the shared MAR access
 	// tunnel, not through a tunnel keyed by the PDR's own action. MARs do
 	// not support a per-PDR QFI; the selected tunnel writes no container.
-	// Only the appliances: the graph target selects a MAR tunnel through
-	// AtsssSteer and GtpuEncap's tunnel_attr, which deploy/upf.yaml does not
-	// wire, so a fixture that did would prove only itself.
-	if cfg.Appliance == "" {
-		return
-	}
+	// The graph target selects it through AtsssSteer's and GtpuEncap's
+	// shared tunnel_attr (deploy/session-path.yaml, as deploy/upf.yaml).
 	create(0x7462,
 		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(50),
 			ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceCore),
@@ -354,6 +359,15 @@ func TestLivePduSessionContainerType(t *testing.T) {
 			ie.NewTGPPAccessForwardingActionInformation(ie.NewFARID(1), ie.NewPriority(ie.PriorityActive))))
 	previousTEID = 0x77000062 // frames already queued before the new rule
 	check("downlink selected the MAR access tunnel", modesN3, []byte{0x30, 0xff, 0, 0x25, 0x77, 0, 0, 0x63, 0x45})
+
+	// An uplink tunnel packet after steered downlink ones: the uplink
+	// reaches the same encap without passing AtsssSteer, so its own action's
+	// tunnel must still be the one it leaves through, not the MAR access
+	// tunnel the downlink packets selected.
+	previousTEID = 0x77000063
+	resend = send
+	send()
+	check("indirect forwarding after a steered downlink", modesN3, want)
 }
 
 // relayGPDU is the burst's i-th G-PDU on the relay F-TEID: from the RAN

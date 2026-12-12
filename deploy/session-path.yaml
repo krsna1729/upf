@@ -42,6 +42,12 @@
 # Router decrements the TTL in both of its modes, so the chains carry no
 # UpdateTTL module.
 #
+# A MAR PDR's downlink leaves through the selected access's tunnel record:
+# atsss and enc share tunnel_attr "tunnel_id" (deploy/upf.yaml carries the
+# comments). The uplink reaches rt -> enc without passing atsss, so
+# set_n3_endpoint writes tunnel_id 0 for it; enc's read is required, and BESS
+# refuses the graph when a path into it has no writer.
+#
 # Metadata attributes are laid out in module registration order, so the module
 # that declares "fteid_context" is listed first and the reader that makes it real
 # (a write-only attribute no module reads gets no offset) follows it, as in
@@ -107,6 +113,7 @@ modules:
         - {name: endpoint_id, size: 4, value_int: 1}
         - {name: route_domain, size: 4, value_int: 0}
         - {name: transport_route_domain, size: 4, value_int: 1}
+        - {name: tunnel_id, size: 4, value_int: 0}
   - name: pdr_ul
     mclass: WildcardMatch
     arg:
@@ -219,10 +226,10 @@ modules:
     arg: {capacity: 65536}
   - name: atsss
     mclass: AtsssSteer
-    arg: {policy_attr: steering_policy_id, next_hop_attr: next_hop_id}
+    arg: {policy_attr: steering_policy_id, next_hop_attr: next_hop_id, tunnel_attr: tunnel_id}
   - name: enc
     mclass: GtpuEncap
-    arg: {max_tunnels: 65536}
+    arg: {max_tunnels: 65536, tunnel_attr: tunnel_id}
   # Match production: the newly encapsulated frame crosses the outer Router.
   - name: rt_transport
     mclass: Router
