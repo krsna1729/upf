@@ -60,7 +60,10 @@ upf_datapath = shared_module(
    'upf_appliance_sessions.cc',
    upf_proto[0], upf_proto[1]],
   include_directories: include_directories('.'),
-  dependencies: [bess_dep, protobuf_dep],
+  # Protobuf's libraries come from bess-dev: it requires them for a shared
+  # bessd, and names none for a static one, whose protobuf the plugin uses
+  # (BESS D-217; a second protobuf runtime aborts bessd).
+  dependencies: [bess_dep, protobuf_dep.partial_dependency(compile_args: true, includes: true)],
   install: true,
   install_dir: modules_dir,
 )
