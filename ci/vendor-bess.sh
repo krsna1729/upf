@@ -46,7 +46,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC=${1:-${BESS_SRC:-$HOME/Projects/bess}}
 STAGE_SRC=${STAGE_SRC:-$SRC/build/stage-fast/usr/local}
 FAST_SRC=${FAST_SRC:-$SRC/build/fast}
-DPDK_SRC=${DPDK_SRC:-$(ls -d "$SRC"/deps/dpdk-*/ | head -1)}
+DPDK_SRC=${DPDK_SRC:-$SRC/deps/$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["directory"])' "$SRC/deps/dpdk.json")}
 DPDK_SRC=${DPDK_SRC%/}
 # A checkout may link deps/dpdk-* to a DPDK built elsewhere. Its binaries carry
 # the path DPDK was built at, the checkout's .pc files the path they were
