@@ -53,8 +53,9 @@
 #                    uplink and the N6 resolver branches reach rt -> enc
 #                    without passing atsss, so tag_n3/tag_n9 (every GTP-U
 #                    ingress) and tag_nbr_n6 (ARP/ND toward rt's resolver
-#                    only) write 0: one 4-byte store per ingress packet and no
-#                    module call on the uplink, nothing on the N6 IP path.
+#                    only) write 0. Cost: atsss's store and enc's load on
+#                    every downlink packet, one more SetMetadata op (a store
+#                    per packet) on GTP-U ingress, no added module call.
 # The N3 and N6 port names are the manifest's, not the driver's: a PortInc or
 # PortOut names the port this file declares.
 

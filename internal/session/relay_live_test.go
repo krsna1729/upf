@@ -263,12 +263,14 @@ func TestLivePduSessionContainerType(t *testing.T) {
 		return ie.NewCreateQER(ie.NewQERID(1), ie.NewGateStatus(ie.GateStatusOpen, ie.GateStatusOpen), ie.NewQFI(qfi))
 	}
 	var previousTEID uint32
+	var resend func() // check's retry for a leg sent into the downlink stream
 	check := func(what, local string, wantGTP []byte) {
 		t.Helper()
 		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
 		var f []byte
+		sent := time.Now()
 		for {
 			n, err := conn.Read(buf[:])
 			if err != nil {
@@ -277,6 +279,13 @@ func TestLivePduSessionContainerType(t *testing.T) {
 			f = buf[:n]
 			if previousTEID == 0 || n < 50 || binary.BigEndian.Uint32(f[46:50]) != previousTEID {
 				break
+			}
+			// The tap's PortOut drops what the socket cannot take, and the
+			// downlink stream keeps it full: a leg's one G-PDU may never
+			// arrive, so send it again while the stream is all there is.
+			if resend != nil && time.Since(sent) > 20*time.Millisecond {
+				resend()
+				sent = time.Now()
 			}
 		}
 		if len(f) < 42+len(wantGTP) || !bytes.Equal(f[12:14], []byte{0x08, 0x00}) ||
@@ -356,6 +365,7 @@ func TestLivePduSessionContainerType(t *testing.T) {
 	// tunnel must still be the one it leaves through, not the MAR access
 	// tunnel the downlink packets selected.
 	previousTEID = 0x77000063
+	resend = send
 	send()
 	check("indirect forwarding after a steered downlink", modesN3, want)
 }

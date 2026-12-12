@@ -469,15 +469,17 @@ the optional `accounting_id`. `GtpuEncap` reads `tunnel_id` when the graph
 declares that attribute and falls back to `action_id` when its value is 0
 (not steered), so a mixed deployment needs one encap module, not two.
 
-Every shipped graph sets `tunnel_attr: tunnel_id` on both `atsss` and `enc`,
-and upfd refuses a graph whose `atsss` names no tunnel attribute or another
-one than `enc` (`ConfigFromGraph`). `enc`'s read is required: BESS refuses to
-resume a pipeline in which a path into it has no writer. The uplink, and in
-`deploy/upf.yaml` the N6 ARP/ND branches into `rt`'s resolver, reach `enc`
-without passing `atsss`, so the GTP-U ingress tags (`tag_n3`, `tag_n9`, or
-`set_n3_endpoint`) and `tag_nbr_n6` write `tunnel_id` 0. That costs the uplink
-one 4-byte store per packet and one more SetMetadata op per batch, with no
-added module call, and leaves the N6 IP path unchanged.
+Every session graph upfd binds sets `tunnel_attr: tunnel_id` on both `atsss`
+and `enc`, and upfd refuses a graph whose `atsss` names no tunnel attribute or
+another one than `enc` (`ConfigFromGraph`). `enc`'s read is required: BESS
+refuses to resume a pipeline in which a path into it has no writer. The
+uplink, and in `deploy/upf.yaml` the N6 ARP/ND branches into `rt`'s resolver,
+reach `enc` without passing `atsss`, so the GTP-U ingress tags (`tag_n3`,
+`tag_n9`, or `set_n3_endpoint`) and `tag_nbr_n6` write `tunnel_id` 0. The
+wiring costs every downlink packet `atsss`'s 4-byte store and `enc`'s load and
+zero test, and every GTP-U ingress packet one more SetMetadata op (one call
+per batch, one 4-byte store per packet). It adds no module call; ARP and ND
+frames alone pass `tag_nbr_n6`.
 
 The policy is one immutable object keyed by the compiler-allocated policy id;
 the health table is keyed by access, so one access's status is shared by every policy that uses it. A
