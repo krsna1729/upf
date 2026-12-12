@@ -59,9 +59,18 @@ func TestLiveErrorIndicationBecomesAnERIRReport(t *testing.T) {
 		t.Fatalf("the establishment answered cause %d", got)
 	}
 	seid := upFSEID(t, resp)
+	// The daemon is shared with the lane's other tests, and each of them
+	// allocates its session's ids from its own pool: a session left behind,
+	// even by a failed check, would put two sessions on one action id, and
+	// the next test's deletion would be refused for the rule this one holds.
+	defer func() {
+		if got := cause(t, c.Delete(message.NewSessionDeletionRequest(0, 0, seid, 2, 0))); got != ie.CauseRequestAccepted {
+			t.Errorf("the deletion answered cause %d", got)
+		}
+	}()
 
 	var report Report
-	waitForLiveReportWakeup(t, client, func(ctx context.Context) bool {
+	waitForLiveReportWakeup(t, client, c.target.Errors(), func(ctx context.Context) bool {
 		for _, r := range c.EvaluateReportWakeups(ctx, time.Now(), true, false) {
 			if r.SEID == seid && len(r.Errors) > 0 {
 				report = r
@@ -94,20 +103,14 @@ func TestLiveErrorIndicationBecomesAnERIRReport(t *testing.T) {
 		t.Errorf("the F-TEID is %#x at %v, want %#x at 10.20.30.2",
 			fteid.TEID, fteid.IPv4Address, pathDownTEID)
 	}
-
-	// The daemon is shared with the lane's other tests, and each of them
-	// allocates its session's ids from its own pool: a session left behind
-	// would put two sessions on one action id, and the next test's deletion
-	// would be refused for the rule this one still holds.
-	if got := cause(t, c.Delete(message.NewSessionDeletionRequest(0, 0, seid, 2, 0))); got != ie.CauseRequestAccepted {
-		t.Fatalf("the deletion answered cause %d", got)
-	}
 }
 
 // The continuously injecting live source may have filled its responder log
 // before the watch began. Replay the bounded event log; on a retention gap,
-// a drain may re-arm the responder but cannot satisfy this test.
-func waitForLiveReportWakeup(t *testing.T, client *bess.Client, report func(context.Context) bool) {
+// a drain may re-arm the responder but cannot satisfy this test. source is
+// the module that posts the wakeup: the graph's responder, or the appliance
+// itself, whose gate-2 arm records the frames.
+func waitForLiveReportWakeup(t *testing.T, client *bess.Client, source string, report func(context.Context) bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -115,9 +118,9 @@ func waitForLiveReportWakeup(t *testing.T, client *bess.Client, report func(cont
 	for event := range events {
 		if event.GetType() == "bess.gap" {
 			report(ctx)
-		} else if event.GetType() == "upf.gtpu_report_ready" && event.GetSource() == "echo_err" && report(ctx) {
+		} else if event.GetType() == "upf.gtpu_report_ready" && event.GetSource() == source && report(ctx) {
 			return
 		}
 	}
-	t.Fatalf("no report from the live echo_err wakeup: watch error %v, context %v", <-errs, ctx.Err())
+	t.Fatalf("no report from the live %s wakeup: watch error %v, context %v", source, <-errs, ctx.Err())
 }
