@@ -4,9 +4,9 @@ name: CI
 # same tree every job uses; the pinned SHA is also the cache key, so a pin bump
 # is the only thing that rebuilds it.
 #
-#   push / pull_request   units, GATING_LANES and the real N4 lanes on
-#                         all three layouts.
-#   nightly (03:17 UTC)   CORE_LANES and the same N4 layout coverage, without
+#   push / pull_request   units, GATING_LANES and the session and N4 lanes
+#                         (N4_LANES) on all three layouts.
+#   nightly (03:17 UTC)   CORE_LANES and the same layout coverage, without
 #                         root networking, real SMF containers, or external checkouts.
 #   weekly (Sun 04:42)    ci/verify.sh --benches: every cited lane that can run
 #                         on a hosted runner, the cited benchmarks, and the Go
@@ -42,20 +42,23 @@ env:
   CCACHE_COMPRESS: 'true'
   CCACHE_BASEDIR: ${{ github.workspace }}
   GO: go
-  # Push/PR and nightly have separate sets plus shared N4 layout coverage.
+  # Push/PR and nightly have separate sets plus shared layout coverage:
+  # N4_LANES run once per UPF_TARGET, so a lane that reads UPF_TARGET and does
+  # not loop the layouts itself belongs there; in GATING_LANES or CORE_LANES
+  # it proves the graph layout alone.
   # Root-backed veth lanes run only through the weekly evidence pass.
   GATING_LANES: >-
-    ci/smoke-gtpu.sh ci/session-path.sh ci/route-path.sh ci/iface-path.sh
+    ci/smoke-gtpu.sh ci/route-path.sh ci/iface-path.sh
     ci/atsss-steer.sh
     ci/subscriber-ipv6.sh ci/gtpu-path-echo.sh ci/pdu-session-type.sh
     ci/graph-bindings.sh
   CORE_LANES: >-
-    ci/smoke-gtpu.sh ci/session-path.sh ci/route-path.sh ci/iface-path.sh
+    ci/smoke-gtpu.sh ci/route-path.sh ci/iface-path.sh
     ci/session-instances.sh ci/session-live.sh
     ci/meter-compose.sh ci/buffer-path.sh ci/atsss-steer.sh
     ci/subscriber-ipv6.sh ci/gtpu-path-echo.sh ci/pdu-session-type.sh
   N4_LANES: >-
-    ci/n4-path.sh ci/session-report.sh
+    ci/session-path.sh ci/n4-path.sh ci/session-report.sh
 
 jobs:
   units:
@@ -305,7 +308,7 @@ jobs:
             "$lane"
           done
 
-      - name: N4 packet and reporting lanes (all layouts)
+      - name: Session, N4 packet and reporting lanes (all layouts)
         if: github.event_name != 'schedule' || github.event.schedule == '17 3 * * *'
         run: |
           for target in graph appliance session-major; do
