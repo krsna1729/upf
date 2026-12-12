@@ -15,6 +15,18 @@ on:
       - .github/bess.sha
       - Dockerfile
       - ci/release.sh
+      - ci/run_capped.py
+      - ci/test-memory.tsv
+      - cmd/**
+      - datapath/**
+      - deploy/appliance.yaml
+      - deploy/session-live.yaml
+      - deploy/session-major.yaml
+      - deploy/upf.yaml
+      - internal/**
+      - go.mod
+      - go.sum
+      - LICENSE
 
 permissions: {}
 
