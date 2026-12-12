@@ -1,11 +1,11 @@
 # UPF release candidates
 
-The first package targets **Linux amd64, x86-64-v3**, with Ubuntu 24.04
-runtime libraries. It is one `upfd`, one BESS daemon and one UPF plugin. The
-BESS daemon is built from the exact `.github/bess.sha`, with its standalone
-release profile and staged development headers. The OCI archive has the daemon,
-plugin and sample graphs alongside `upfd`; it does not start or provision an SMF,
-a graph or ports on its own.
+The published UPF bundle supports **Haswell-class or newer Linux amd64**
+hosts, including compatible AMD CPUs. The host or VM must expose
+**x86-64-v3** features to BESS. Native installation uses Ubuntu 24.04
+runtime libraries. The release includes `upfd`, the BESS daemon built from
+the exact `.github/bess.sha`, the matching UPF plugin, and sample graphs.
+It does not provision an SMF, graph, or ports.
 
 ## Prepare (maintainer)
 
@@ -21,7 +21,7 @@ workflow creates neither a Git tag nor a GitHub Release and pushes nothing to
 a registry. The signatures cover the OCI archive **as a file**, not a registry
 manifest reference.
 
-To reproduce the unsigned build on a native x86-64-v3 Linux machine with
+To reproduce the unsigned build on a supported Linux amd64 host with
 Docker, the Buildx `docker-container` driver, Skopeo, Git and network access
 for Docker Hub, Ubuntu packages, the Go module proxy and the pinned BESS/DPDK
 sources:
@@ -37,33 +37,43 @@ uncommitted files) and refuses an existing output directory. A different base
 image or distribution package update may produce different bytes; use the
 signed workflow files rather than treating a local rebuild as a signature check.
 
-The release includes a machine-readable `*.sbom.json` inventory and
-`*.libnuma-source.tar.gz`, the corresponding Ubuntu source for the version
-of `libnuma1` in the OCI image. Publish both alongside the signed archives.
-The SBOM contains the BESS SPDX document, the Go module inventory and the OCI
-package inventory. Native installs use runtime libraries from the host.
+Publish all signed files together. The SBOM (`*.sbom.json`) identifies the
+shipped binaries, their Go and BESS dependencies, and the OCI's installed
+Ubuntu packages. The OCI source archive (`*.ubuntu-source.tar`) contains the
+matching Ubuntu source packages, an installed-package manifest, and
+checksums. The workflow refuses a candidate if matching source is unavailable.
+The UPF commit in `upfd -version` and the bundle's `bess.sha` identify the
+project sources; BESS build metadata records DPDK and its applied patches.
 
 ## Verify and install (operator)
 
-In the downloaded files' directory, using [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
+Get `signed-upf-<version>` from the matching successful
+[release workflow run](https://github.com/krsna1729/upf/actions/workflows/release.yml).
+In the downloaded files' directory, verify the artifacts with
+[Cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
 
 ```sh
 VERSION=v0.1.0
 BASE="upf-$VERSION-linux-amd64"
 SIGNER=https://github.com/krsna1729/upf/.github/workflows/release.yml@refs/heads/main
 ISSUER=https://token.actions.githubusercontent.com
-for f in SHA256SUMS "$BASE.tar.gz" "$BASE.oci.tar" "$BASE.sbom.json" "$BASE.libnuma-source.tar.gz"; do
-  cosign verify-blob --certificate-identity "$SIGNER" --certificate-oidc-issuer "$ISSUER" \
-    --bundle "$f.sigstore.json" "$f" && echo "verified $f"
-done
-sha256sum -c SHA256SUMS
+(
+  set -e
+  for f in SHA256SUMS "$BASE.tar.gz" "$BASE.oci.tar" "$BASE.sbom.json" "$BASE.ubuntu-source.tar"; do
+    cosign verify-blob --certificate-identity "$SIGNER" --certificate-oidc-issuer "$ISSUER" \
+      --bundle "$f.sigstore.json" "$f"
+  done
+  sha256sum -c SHA256SUMS
+)
 ```
 
 Continue only if all five files verified and every checksum is `OK`.
 
-For native installation, use an Ubuntu 24.04 lab host with no conflicting BESS
-installation. Keep the bundle directory together and install its pinned BESS
-package and the C++ runtime:
+### Native install
+
+Use an Ubuntu 24.04 host with no conflicting BESS installation. Keep the
+bundle directory together. APT installs BESS's shared runtime libraries
+from Ubuntu. Go, a C++ compiler, and Python are not needed to run the daemons.
 
 ```sh
 BUNDLE="$PWD/$BASE"
@@ -81,7 +91,10 @@ the statically linked `bessd`. `bess-build-info.json` records the daemon's exact
 The source checkout at the reported UPF commit has the
 [free5GC and Open5GS quickstart](quickstart.md).
 
-For container use, import the verified OCI archive without a registry:
+### OCI install
+
+Use a Linux amd64 host with Docker and Skopeo. Import the verified archive
+without a registry:
 
 ```sh
 IMAGE="upf-release:$VERSION"

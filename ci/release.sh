@@ -44,12 +44,10 @@ got=$(tar -xzOf "$out/$base.tar.gz" ./bess.sha)
 [ "$got" = "$pin" ] || { echo "release: bundle bess.sha is '$got', want '$pin'" >&2; exit 1; }
 docker run --rm --network none -e UPFD_CONFIG=/missing "$smoke" -sbom | cmp "$out/$base.sbom.json"
 tar -xzOf "$out/$base.tar.gz" ./bin/upf.sbom.json | cmp "$out/$base.sbom.json"
-numa_version=$(tar -xzOf "$out/$base.libnuma-source.tar.gz" ./package.txt | sed -n 's/^Source-Version: //p')
-got=$(docker run --rm --network none --entrypoint dpkg-query "$smoke" -W '-f=${source:Version}' libnuma1)
-[ -n "$numa_version" ] && [ "$got" = "$numa_version" ] || {
-  echo "release: OCI libnuma source version '$got' does not match archive '$numa_version'" >&2
-  exit 1
-}
+tar -xOf "$out/$base.ubuntu-source.tar" ./oci-packages.tsv > "$work/source-packages.tsv"
+docker run --rm --network none --entrypoint dpkg-query "$smoke" -W \
+    '-f=${db:Status-Abbrev}\t${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n' \
+    | awk -F '\t' '$1 ~ /^ii / {print substr($0, 5)}' | cmp "$work/source-packages.tsv"
 docker run --rm --network none --entrypoint /bin/bash "$smoke" -euc '
   bessd -f --mem_backing=normal --buffers=32768 --skip_root_check \
     --modules=/usr/local/lib/upf/bess/modules -i /run/bessd.pid > /run/bessd.log 2>&1 &
@@ -74,5 +72,5 @@ docker run --rm --network none --entrypoint /bin/bash "$smoke" -euc '
   kill "$bess"; wait "$bess"
   trap - EXIT
 '
-(cd "$out" && sha256sum "$base.tar.gz" "$base.oci.tar" "$base.sbom.json" "$base.libnuma-source.tar.gz" > SHA256SUMS)
+(cd "$out" && sha256sum "$base.tar.gz" "$base.oci.tar" "$base.sbom.json" "$base.ubuntu-source.tar" > SHA256SUMS)
 printf 'Release candidates (unsigned): %s\n' "$out"

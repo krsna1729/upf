@@ -3,6 +3,7 @@
 """Write the UPF release inventory from staged notices and build metadata."""
 
 import argparse
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -101,11 +102,16 @@ def read_spdx(path):
     return document
 
 
+def artifact(root, path):
+    with (root / path).open("rb") as stream:
+        return {"path": path, "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--revision", required=True, help="full UPF commit SHA")
     parser.add_argument("--version", required=True)
-    parser.add_argument("--go-packages", type=Path, required=True, help="go list module/version rows")
+    parser.add_argument("--go-packages", type=Path, required=True, help="linked Go module/version rows")
     parser.add_argument("--go-version", required=True, help="Go toolchain version string")
     parser.add_argument("--licenses", type=Path, required=True, help="staged payload/licenses directory")
     parser.add_argument("--bess-spdx", type=Path, required=True)
@@ -127,22 +133,27 @@ def main():
         if (args.licenses / "Go.PATENTS").is_file():
             go_notices.append("licenses/Go.PATENTS")
         upf = {"revision": args.revision, "license": "BSD-3-Clause", "license_notices": ["LICENSE"]}
+        root = args.licenses.parent
+        debs = sorted((root / "deps").glob("bess_*.deb"))
+        if len(debs) != 1:
+            raise ValueError("expected one bundled BESS runtime package")
         inventory = {
             "schema_version": 1,
             "version": args.version,
             "upfd": {
                 **upf,
-                "path": "bin/upfd",
+                **artifact(root, "bin/upfd"),
                 "linkage": "static Go executable; communicates with bessd via gRPC",
                 "go_toolchain": {"version": args.go_version, "license_notices": go_notices},
                 "go_modules": go_modules(args.go_packages, args.licenses),
             },
             "plugin": {
                 **upf,
-                "path": "lib/bess/modules/libupf_datapath.so",
+                **artifact(root, "lib/bess/modules/libupf_datapath.so"),
                 "linkage": "shared plugin loaded by bessd; resolves BESS dependency symbols from bessd",
             },
             "bess": read_spdx(args.bess_spdx),
+            "bess_package": artifact(root, debs[0].relative_to(root).as_posix()),
             "oci_runtime_packages": runtime_packages(args.runtime_packages),
         }
         args.output.write_text(json.dumps(inventory, indent=2, sort_keys=True) + "\n", encoding="utf-8")

@@ -18,10 +18,16 @@ RUN go build -mod=readonly -trimpath -buildvcs=false \
       -ldflags "-X main.version=$VERSION -X main.revision=$REVISION -X main.bessRevision=$(cat /bess.sha)" \
       -o /payload/bin/upfd ./cmd/upfd \
  && go env GOVERSION > /go-version \
- && go list -mod=readonly -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}{{end}}{{end}}' ./cmd/upfd > /go-packages \
+ && go version -m /payload/bin/upfd \
+      | awk 'function emit() { if (module != "") print module, version } \
+             $1 == "dep" { emit(); module=$2; version=$3 } \
+             $1 == "=>"  { module=$2; version=$3 } \
+             END { emit() }' > /go-packages \
  && install -D /usr/local/go/LICENSE /payload/licenses/Go \
  && install -D /usr/local/go/PATENTS /payload/licenses/Go.PATENTS \
- && go list -mod=readonly -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' ./cmd/upfd > /modules \
+ && go list -mod=readonly -deps \
+      -f '{{with .Module}}{{if not .Main}}{{with .Replace}}{{.Path}} {{.Dir}}{{else}}{{.Path}} {{.Dir}}{{end}}{{end}}{{end}}' \
+      ./cmd/upfd > /modules \
  && sort -u /modules | while read -r module dir; do \
       [ -n "$dir" ] || continue; \
       dst="/payload/licenses/modules/$module"; mkdir -p "$dst"; \
@@ -43,23 +49,27 @@ RUN set -eu; \
     done; \
     python3 tools/package_release.py deb --build build/standalone --version "$(cat /bess.sha)" --out /bess-debs; \
     dpkg -i /bess-debs/bess_*.deb /bess-debs/bess-dev_*.deb; \
-    # The release uses the distro's replaceable LGPL libnuma, not its archive.
+    # Confirm the packaged daemon imports the distro's shared LGPL library.
     readelf -d /usr/local/bin/bessd | grep -E 'NEEDED.*\[libnuma\.so\.1\]'; \
     python3 -c 'import json; assert json.load(open("/usr/local/share/bess/build-info.json"))["commit"] == open("/bess.sha").read().strip()'
 
 FROM ubuntu:24.04 AS runtime-base
 RUN --mount=type=bind,from=bess,source=/bess-debs,target=/bess-debs \
-    --mount=type=bind,from=bess,source=/src/bess/env/install-deps.sh,target=/install-deps.sh \
-    bash /install-deps.sh runtime \
+    apt-get -o APT::Update::Error-Mode=any update \
+ && apt-get dist-upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends libstdc++6 /bess-debs/bess_*.deb \
+ && ! command -v python3 \
+ && ! command -v python \
  && rm -rf /var/lib/apt/lists/* \
  && dpkg-query -W -f='${db:Status-Abbrev}\t${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n' \
     | awk -F '\t' '$1 ~ /^ii / {print substr($0, 5)}' > /oci-packages.tsv
 
-FROM runtime-base AS numa-source
-RUN --mount=type=bind,source=ci/release-libnuma-source.sh,target=/release-libnuma-source.sh \
-    bash /release-libnuma-source.sh /libnuma-source \
- && tar -C /libnuma-source -czf /libnuma-source.tar.gz .
+FROM runtime-base AS ubuntu-source
+ARG VERSION
+RUN --mount=type=bind,source=ci/release-ubuntu-source.sh,target=/release-ubuntu-source.sh \
+    TMPDIR=/work bash /release-ubuntu-source.sh /oci-packages.tsv /ubuntu-source \
+ && mkdir /dist \
+ && tar -C /ubuntu-source -cf "/dist/upf-${VERSION}-linux-amd64.ubuntu-source.tar" .
 
 FROM bess AS payload
 WORKDIR /src/upf
@@ -110,7 +120,6 @@ COPY --from=controller /payload /payload
 COPY --from=bess /src/bess/COPYING /payload/licenses/modules/github.com/krsna1729/bess/sdk/go/COPYING
 COPY --from=controller /go-version /go-packages /
 COPY --from=runtime-base /oci-packages.tsv /
-COPY --from=numa-source /libnuma-source.tar.gz /
 COPY ci/release-sbom.py /release-sbom.py
 COPY LICENSE /payload/LICENSE
 COPY .github/bess.sha /payload/bess.sha
@@ -123,11 +132,11 @@ RUN python3 /release-sbom.py --version "$VERSION" --revision "$REVISION" \
       --output /payload/bin/upf.sbom.json \
  && mkdir /dist \
  && cp /payload/bin/upf.sbom.json "/dist/upf-${VERSION}-linux-amd64.sbom.json" \
- && cp /libnuma-source.tar.gz "/dist/upf-${VERSION}-linux-amd64.libnuma-source.tar.gz" \
  && tar -C /payload -czf "/dist/upf-${VERSION}-linux-amd64.tar.gz" .
 
 FROM scratch AS assets
 COPY --from=payload /dist/ /
+COPY --from=ubuntu-source /dist/ /
 
 FROM runtime-base AS runtime
 COPY --from=payload /payload/bin/upfd /payload/bin/upf.sbom.json /usr/local/bin/

@@ -23,23 +23,24 @@ flowchart LR
   <img src="docs/pipeline.svg" alt="UPF Processing Pipeline" width="100%" />
 </p>
 
-See [signed release candidates](docs/release.md) for the native bundle and
-OCI archive, or [try the UPF with free5GC or Open5GS](docs/quickstart.md).
 The source is [BSD-3-Clause](LICENSE); bundled dependencies and 3GPP excerpts
 retain their own terms.
 
 ## Onboarding
 
-**You need:** Linux, Go 1.27.2+, meson, ninja, pkg-config, python3. For the
-datapath, a `bess-dev` stage: this tree reads its own copy under `build/bess/`
-(untracked), vendored from a built checkout of the BESS fork
-(`github.com/krsna1729/bess`) with `ci/vendor-bess.sh`; the layout and the
-`BESS`/`STAGE`/`DPDK_LIB` overrides are in the header of `ci/bess-env.sh`.
-No NIC is needed for the lanes below. `ci/veth-port.sh`,
-`ci/veth-transport.sh` and `ci/veth-layouts.sh` need root; they create
-isolated veth pairs (and, for veth-transport, a network namespace) and delete
-only what they created. The other lanes run unprivileged and start their own
-daemon on free ports.
+Pick a route before installing build tools:
+
+| Host and goal | Start here |
+|---|---|
+| Haswell-class or newer Linux amd64, container runtime | [Verify and import the OCI archive](docs/release.md#verify-and-install-operator). No compiler or source checkout needed. |
+| Haswell-class or newer Ubuntu 24.04 amd64, native runtime | [Verify the signed native bundle and install its BESS package](docs/release.md#verify-and-install-operator). No compiler or source checkout needed. |
+| Older CPU, or controller development | [Build the Go controller](#the-go-side--no-bess-needed). For a complete UPF on an older CPU, also [build BESS and the plugin from source](#the-datapath-from-source) for your CPU. |
+
+If no `signed-upf-<version>` artifact is available, use the source route.
+
+Neither runtime needs Python. Next, [start both daemons without a NIC](docs/quickstart.md#1-start-without-a-nic).
+That checks plugin loading and graph binding, not live forwarding. Then try
+the [recorded free5GC route or the unverified Open5GS recipe](docs/quickstart.md#2-try-a-5g-core).
 
 ### The Go side — no BESS needed
 
@@ -51,22 +52,33 @@ go test ./cmd/... ./internal/...
 `./upfd` alone serves N4 and refuses sessions; a session needs the session
 layer, which is `-bess <addr>` against a running daemon.
 
-### The datapath
+### The datapath from source
+
+Use a C++ toolchain, Meson, Ninja, pkg-config and Python 3 for the source
+build and CI helpers. Build the [BESS fork](https://github.com/krsna1729/bess)
+at the revision in [`.github/bess.sha`](.github/bess.sha). Follow its build
+instructions and the [CI staging example](.github/workflows/ci.yml): stage
+`bess-dev` under `build/stage-fast/usr/local` in the BESS checkout and keep its
+DPDK build there too. On an older CPU, choose a compatible target for both
+BESS and DPDK instead of copying CI's `x86-64-v3` setting. Use an absolute
+BESS checkout path at least as long as the vendored destination; the vendor
+script rewrites the embedded DPDK paths in place.
+
+From the UPF checkout, after building and staging pinned BESS:
 
 ```sh
-# one-time, if build/bess is absent: import the fork's built tree
-ci/vendor-bess.sh ~/Projects/bess
+# Use the actual absolute path to the staged BESS checkout.
+ci/vendor-bess.sh /path/to/bess-checkout
 
-PKG_CONFIG_PATH=$PWD/build/bess/stage/lib/pkgconfig \
-  meson setup datapath/build datapath
+stage_pc=$(find "$PWD/build/bess/stage/lib" -type d -name pkgconfig | paste -sd: -)
+PKG_CONFIG_PATH="$stage_pc" meson setup datapath/build datapath
 ninja -C datapath/build
 
-# first proof: bessd loads the plugin, a G-PDU is decapsulated, an outer
-# header is built, and both frames are byte-checked
+# Source-only packet smoke: byte-check decapsulation and encapsulation.
 ci/smoke-gtpu.sh
 ```
 
-### Run it
+### Configure a deployment
 
 ```sh
 # controller only: N4 is served, session requests are refused (no session layer)
@@ -169,6 +181,11 @@ sessions at 10K N4 changes/s**; 19.7 end-to-end cores per 100K deletions/s and
 3.5-5.5 ms.
 
 ## The inner loop
+
+These are source/CI lanes, not runtime requirements. The Python helpers
+render graphs and enforce test limits. No physical NIC is needed. The three
+veth lanes need root to create temporary links (and a namespace for
+`veth-transport`); the other lanes run unprivileged on free ports.
 
 ```sh
 go test ./cmd/... ./internal/...                 # after a Go change
