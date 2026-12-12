@@ -56,7 +56,7 @@ func TestLiveEndMarkerBecomesAnEMRRReport(t *testing.T) {
 	}()
 
 	var report Report
-	waitForLiveReportWakeup(t, client, func(ctx context.Context) bool {
+	waitForLiveReportWakeup(t, client, c.target.EndMarkers(), func(ctx context.Context) bool {
 		for _, r := range c.EvaluateReportWakeups(ctx, time.Now(), false, true) {
 			if r.SEID == seid && r.EndMarker {
 				report = r

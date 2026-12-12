@@ -195,8 +195,9 @@ Run the lane that proves the path you touched:
 | `ci/atsss-steer.sh` | a MAR's two accesses, the health table, policy update and erase; every window byte-checked |
 | `ci/bench-n4.sh` | the N4 envelope: establish / modify / delete rates |
 
-Push and pull request checks and the nightly run execute `ci/n4-path.sh` and
-`ci/session-report.sh` for `UPF_TARGET=graph`, `appliance` and `session-major`.
+Push and pull request checks and the nightly run execute `ci/session-path.sh`,
+`ci/n4-path.sh` and `ci/session-report.sh` for `UPF_TARGET=graph`, `appliance`
+and `session-major`.
 The weekly evidence run includes the root-only veth lanes; they do not run
 on pushes, pull requests or the nightly run.
 
