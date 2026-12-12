@@ -75,10 +75,8 @@ FROM bess AS payload
 WORKDIR /src/upf
 COPY datapath ./datapath
 COPY ci/test-memory.tsv ci/run_capped.py ./ci/
-# bessd links DPDK, protobuf and glog statically and exports their symbols, and
-# bess-dev.pc names none of them for such a bessd (BESS D-217): the plugin takes
-# them from bessd. A shared copy as well would run its registrations a second
-# time (DPDK's constructors panic; a second protobuf runtime aborts).
+# The plugin uses the daemon's DPDK and protobuf exports and the same shared
+# glog as the daemon. Loading a second DPDK or protobuf runtime can abort.
 RUN set -eu; \
     pc=$(dpkg -L bess-dev | grep '/bess-dev\.pc$'); \
     CC=gcc-14 CXX=g++-14 PKG_CONFIG_PATH="${pc%/*}" \
@@ -87,13 +85,21 @@ RUN set -eu; \
     meson install --no-rebuild -C /plugin --destdir /payload; \
     test -s /payload/lib/bess/modules/upf_datapath.desc; \
     plugin=/payload/lib/bess/modules/libupf_datapath.so; \
-    if readelf -d "$plugin" | grep -E 'NEEDED.*\[(librte_|libprotobuf|libglog|libabsl_|libgrpc|libutf8_)'; then \
+    readelf -d "$plugin" | sed -n 's/.*(NEEDED).*\[\([^]]*\)\].*/\1/p' > /plugin.needed; \
+    if grep -E '^(librte_|libprotobuf|libabsl_|libgrpc|libutf8_)' /plugin.needed; then \
       echo 'the plugin links a library bessd contains' >&2; exit 1; fi; \
+    glog=$(ldd /usr/local/bin/bessd | awk '$1 ~ /^libglog[.]so[.]/ && $2 == "=>" && $3 ~ /^\// {print $3}'); \
+    test -f "$glog"; \
+    glog_soname=$(readelf -d "$glog" | sed -n 's/.*(SONAME).*\[\([^]]*\)\].*/\1/p'); \
+    test -n "$glog_soname"; \
+    if grep -E '^libglog[.]so([.]|$)' /plugin.needed | grep -Fvx "$glog_soname"; then \
+      echo 'the plugin and bessd use different copies of glog' >&2; exit 1; fi; \
     nm -D --undefined-only "$plugin" | awk '$1 == "U" {print $2}' | sed 's/@.*//' \
       | grep -E '^(rte_|per_lcore_|_ZN6google|_ZNK6google|_ZN4absl|_ZNK4absl)' | sort -u > /plugin.imports; \
-    nm -D --defined-only /usr/local/bin/bessd | awk '{print $3}' | sed 's/@.*//' | sort -u > /bessd.symbols; \
+    nm -D --defined-only /usr/local/bin/bessd "$glog" | awk 'NF == 3 {print $3}' \
+      | sed 's/@.*//' | sort -u > /bessd.symbols; \
     missing=$(comm -23 /plugin.imports /bessd.symbols); \
-    if [ -n "$missing" ]; then echo "bessd does not export: $missing" >&2; exit 1; fi; \
+    if [ -n "$missing" ]; then echo "neither bessd nor its glog exports: $missing" >&2; exit 1; fi; \
     dpdk_pc=$(python3 /src/bess/tools/bootstrap_dpdk.py --variant standalone --print-pkg-config-path); \
     dpdk_lib=${dpdk_pc%/pkgconfig}; \
     mkdir -p /payload/deps /payload/licenses; \
@@ -101,8 +107,8 @@ RUN set -eu; \
     cp /src/bess/COPYING /payload/licenses/BESS; \
     cp -a "${dpdk_lib%/*/*}/license" /payload/licenses/DPDK; \
     cp /usr/local/share/bess/build-info.json /payload/bess-build-info.json; \
-    # bessd links its distribution libraries statically: ship the Debian
-    # copyright file of each package that provides one of them.
+    # Include Debian notices for libraries that may contribute static code.
+    # Shared runtime packages carry their own notices.
     python3 -c 'import json; [print(d["name"]) for d in json.load(open("/usr/local/share/bess/build-info.json"))["dependencies"] if d["name"] != "libdpdk"]' \
       | while read -r dep; do pkg-config --static --libs-only-l "$dep" 2>/dev/null || :; done \
       | tr ' ' '\n' | sed -n 's/^-l//p' | sort -u \
