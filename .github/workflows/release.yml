@@ -15,6 +15,8 @@ on:
       - .github/bess.sha
       - Dockerfile
       - ci/release.sh
+      - ci/release-libnuma-source.sh
+      - ci/release-sbom.py
       - ci/run_capped.py
       - ci/test-memory.tsv
       - cmd/**
@@ -82,7 +84,7 @@ jobs:
           set -euo pipefail
           base="upf-$VERSION-linux-amd64"
           sha256sum -c SHA256SUMS
-          for f in "$base.tar.gz" "$base.oci.tar" SHA256SUMS; do
+          for f in "$base.tar.gz" "$base.oci.tar" "$base.sbom.json" "$base.libnuma-source.tar.gz" SHA256SUMS; do
             cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
             cosign verify-blob --certificate-identity "$SIGNER" --certificate-oidc-issuer "$ISSUER" \
               --bundle "$f.sigstore.json" "$f"

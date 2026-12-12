@@ -37,6 +37,12 @@ uncommitted files) and refuses an existing output directory. A different base
 image or distribution package update may produce different bytes; use the
 signed workflow files rather than treating a local rebuild as a signature check.
 
+The release includes a machine-readable `*.sbom.json` inventory and
+`*.libnuma-source.tar.gz`, the corresponding Ubuntu source for the version
+of `libnuma1` in the OCI image. Publish both alongside the signed archives.
+The SBOM contains the BESS SPDX document, the Go module inventory and the OCI
+package inventory. Native installs use runtime libraries from the host.
+
 ## Verify and install (operator)
 
 In the downloaded files' directory, using [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
@@ -46,27 +52,27 @@ VERSION=v0.1.0
 BASE="upf-$VERSION-linux-amd64"
 SIGNER=https://github.com/krsna1729/upf/.github/workflows/release.yml@refs/heads/main
 ISSUER=https://token.actions.githubusercontent.com
-for f in SHA256SUMS "$BASE.tar.gz" "$BASE.oci.tar"; do
+for f in SHA256SUMS "$BASE.tar.gz" "$BASE.oci.tar" "$BASE.sbom.json" "$BASE.libnuma-source.tar.gz"; do
   cosign verify-blob --certificate-identity "$SIGNER" --certificate-oidc-issuer "$ISSUER" \
     --bundle "$f.sigstore.json" "$f" && echo "verified $f"
 done
 sha256sum -c SHA256SUMS
 ```
 
-Continue only if all three files verified and every checksum is `OK`.
+Continue only if all five files verified and every checksum is `OK`.
 
 For native installation, use an Ubuntu 24.04 lab host with no conflicting BESS
-installation. Keep the bundle directory together; install its pinned BESS
-package and the plugin's distribution libraries:
+installation. Keep the bundle directory together and install its pinned BESS
+package and the C++ runtime:
 
 ```sh
 BUNDLE="$PWD/$BASE"
 mkdir "$BUNDLE"
 tar -xzf "$BASE.tar.gz" -C "$BUNDLE"
 sudo apt-get update
-sudo apt-get install "$BUNDLE"/deps/bess_*.deb libstdc++6 libprotobuf32t64 \
-  libgoogle-glog0v6t64 libgflags2.2 libnuma1 libpcap0.8t64 libelf1t64 libbpf1 libxdp1
+sudo apt-get install "$BUNDLE"/deps/bess_*.deb libstdc++6
 "$BUNDLE/bin/upfd" -version
+"$BUNDLE/bin/upfd" -sbom
 ```
 
 The plugin and its descriptor are at `$BUNDLE/lib/bess/modules`. Run `bessd`
@@ -81,6 +87,7 @@ For container use, import the verified OCI archive without a registry:
 IMAGE="upf-release:$VERSION"
 skopeo copy "oci-archive:$BASE.oci.tar" "docker-daemon:$IMAGE"
 docker run --rm "$IMAGE" -version
+docker run --rm "$IMAGE" -sbom
 ```
 
 Use `--entrypoint /usr/local/bin/bessd` for the dataplane container and pass

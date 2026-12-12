@@ -13,12 +13,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,6 +56,7 @@ func run() error {
 	n4Addr := flag.String("n4", "0.0.0.0:8805", "PFCP (N4) UDP listen address")
 	nodeID := flag.String("node-id", "", "Node ID this UP function advertises (IP address or FQDN); default: the -n4 address")
 	showVersion := flag.Bool("version", false, "print the version and exit")
+	showSBOM := flag.Bool("sbom", false, "print the packaged release SBOM and exit")
 	level := flag.String("log-level", "info", "log level: debug, info, warn, error")
 
 	bessAddr := flag.String("bess", "", "bessd's control_v2 gRPC address (host:port, or unix:PATH for a co-located bessd); empty: no datapath, sessions are refused")
@@ -163,8 +166,8 @@ func run() error {
 
 	// Which flags any source named -- the command line, the environment or the
 	// config file: an override is a flag a source named, not one whose value
-	// happens to differ from its default. An explicit -version needs no config.
-	if !*showVersion {
+	// happens to differ from its default. Release metadata needs no config.
+	if !*showVersion && !*showSBOM {
 		if _, err := applyLayers(flag.CommandLine); err != nil {
 			return err
 		}
@@ -172,6 +175,19 @@ func run() error {
 	if *showVersion {
 		fmt.Printf("upfd %s (commit %s, BESS %s)\n", version, revision, bessRevision)
 		return nil
+	}
+	if *showSBOM {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		f, err := os.Open(filepath.Join(filepath.Dir(exe), "upf.sbom.json"))
+		if err != nil {
+			return fmt.Errorf("read release SBOM: %w", err)
+		}
+		defer f.Close()
+		_, err = io.Copy(os.Stdout, f)
+		return err
 	}
 	if *printConfig {
 		// The effective settings, in the file's own format, and nothing else:
