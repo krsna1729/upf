@@ -76,7 +76,7 @@ are three ways to protect it:
    a hop.
 2. **Send N3/N9 through the kernel.** This gives up the DPDK datapath's
    throughput. Not recommended.
-3. **Inline ESP in BESS.** The bundled DPDK 25.11.3 builds `librte_ipsec`,
+3. **Inline ESP in BESS.** The bundled DPDK 26.11 builds `librte_ipsec`,
    `librte_security` and `librte_cryptodev`, but no crypto drivers (no `ipsec_mb`,
    `openssl` or QAT PMD). This option needs:
    - an ESP encap/decap module;
