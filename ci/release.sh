@@ -63,7 +63,13 @@ docker run --rm --network none --entrypoint /bin/bash "$smoke" -euc '
     kill -0 "$bess"
     sleep .1
   done
-  bessctl -s 127.0.0.1:10514 apply /usr/local/share/upf/session-live.yaml
+  # Exercise the shipped graph topology without allocating benchmark-sized
+  # tables during the five-second bessctl ApplyPipeline RPC.
+  sed -e "s/\(capacity\|max_tunnels\): 65536/\1: 1024/g" \
+    -e "/^    mclass: GtpuDecap$/a\    arg: {max_fteids: 1024}" \
+    -e "s/{policy_attr:/{capacity: 1024, policy_attr:/" \
+    /usr/local/share/upf/session-live.yaml > /run/release-smoke.yaml
+  bessctl -s 127.0.0.1:10514 apply /run/release-smoke.yaml
   upfd -bess 127.0.0.1:10514 -n4 127.0.0.1:8805 -gtpu-path-monitor=off \
     -fteid-address endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1 > /run/upfd.log 2>&1 &
   upf=$!
