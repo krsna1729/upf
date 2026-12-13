@@ -5,7 +5,7 @@ requirement, the evidence it cites and the last run's verdict are one record.
 Edit the JSON and re-run; never this file. Named tests and the narrative sit in
 the JSON, not here.
 
-**60 claims · 60 ok · 0 gap · 0 skip · 0 fail**
+**60 claims · 52 ok · 0 gap · 2 skip · 6 fail**
 
 `ok` proved by the evidence named · `gap` a documented missing capability ·
 `skip` needs an environment this run lacks · `FAIL` a regression.
@@ -14,6 +14,68 @@ Specs are pinned to 3GPP Release 16: every
 claim below names the specification, release version and clause it reads.
 The reference texts are in `docs/spec/`, with their official source URLs.
 
+## Open
+
+### status-25 · TS 29.244 V16.9.1 §5.2.1 · FAIL
+
+the uplink lookup names the tunnel the packet arrived on
+
+`deploy/upf.yaml`'s `pdr_ul` key includes the inner 5-tuple, `fteid_context`, and QFI. Before this lookup, `GtpuDecap` admits the outer tunnel by `{endpoint_id,address_family,local_address,teid}` and writes the matched entry's compiler-allocated `context_id` into `fteid_context`. `upfd` reads the field order from the applied PDR tables.
+
+Custom graphs declare their PDR fields, in order, in the WildcardMatch arguments. The production graph uses a packed dual-stack key and carries the F-TEID admission context.
+
+Evidence: lane ×2 · graph.
+
+### competition-7 · block 7 · FAIL
+
+BAR + DDN: buffering, DDN, duration, drop-buffered (4)
+
+Scores: us **100** · OAI-CN5G 75 · open5gs 75 · free5GC 25 · UPG-VPP 0 · eUPF 0 · OMEC 25 · best 75 (OAI-CN5G).
+
+Evidence: test · lane.
+
+### competition-8 · block 8 · FAIL
+
+GTP-U: decap, encap, echo, end marker, DSCP copy (5)
+
+Scores: us **100** · OAI-CN5G 40 · open5gs 80 · free5GC 40 · UPG-VPP 40 · eUPF 40 · OMEC 80 · best 80 (open5gs).
+
+Evidence: lane ×3.
+
+### competition-11 · block 11 · FAIL
+
+ULCL / N9 route domains (2)
+
+Scores: us **100** · OAI-CN5G 0 · open5gs 0 · free5GC 0 · UPG-VPP 0 · eUPF 0 · OMEC 50 · best 50 (OMEC).
+
+Evidence: lane ×3.
+
+### status-39 · TS 29.244 V16.9.1 §8.2.3 · FAIL
+
+endpoint-scoped F-TEID admission and the permitted scenarios work across every attachment layout, up to four PMD ports
+
+`ci/veth-layouts.sh` generates nine real-veth graphs on promiscuous PMD ports (PROMISC asserted once the PMDs run): one PMD with MAC, VLAN and hybrid Vif demux; all three two-PMD pairings; three PMDs with Vif or direct per-port tags; and four PMDs with every endpoint attached twice. One compiler establishes the sessions of Modes 1 to 6 and the N19 group-level session over N4 (a stand-in SMF sending PFCP to internal/n4) before any traffic, then each scenario's packets are sent on every attachment of its endpoint through the compiled pipeline, with exact decap, rt and enc counts and the egress seen on the wire; Mode 6 runs TS 23.502 4.9.1.3's N4 steps (11b/11d forwarding tunnels on UP-chosen F-TEIDs, 8a, the old path's End Markers relayed through the forwarding and transit tunnels and counted at the peer by TEID, source and destination, the timer after step 11, 13a, 15a). `one-vlan` also reuses the N3/N9 local IPv4 address; one unknown-TEID G-PDU per layout reaches the unknown path. The graph has production's next-hop shape (deploy/upf.yaml): the N6 hop is resolver-owned (rt/neighbors) while the access, N9 and 5G VN hops are static, and one PDR result column references rt/next_hops for both kinds (BESS D-187).
+
+the endpoint tag and local address select the composite admission key before decap; no port, Vif or attachment count is fixed
+
+Evidence: lane.
+
+### status-44 · TS 29.244 V16.9.1 §8.2.64 · FAIL
+
+a received End Marker is relayed through the transit or forwarding tunnel its F-TEID forwards into
+
+**fixed**: a received End Marker (TS 29.281 7.3.2) is relayed through the GTP-U tunnel its F-TEID's PDR forwards into, by `GtpuDecap` in the packet path. The compiler writes, with each F-TEID's admission entry (`<decap>/fteids`), one relay per distinct tunnel of a PDR on that endpoint-scoped F-TEID whose FAR carries a GTP-U Outer Header Creation; decap emits for each one End Marker with the FAR's TEID from the tunnel's local address to its peer, tagged with the tunnel's transport route domain, on its gate 3, and a `Queue` (`em_relay`) hands it to `rt_transport`, which routes it like the encap's tunnels. The responder on gate 2 still records the marker (`track_end_markers`) for REEMR. This covers TS 23.502 4.9.1.3.3 step 10b: the PSA's marker on an S-UPF's N9 F-TEID toward the source RAN, the markers on the indirect forwarding tunnels toward the target UPF and RAN, and an N9-to-N9 transit's toward its upstream I-UPF. A FAR that ends the tunnel (N6, 5G VN Internal), drops or buffers, or a PDR with a MAR, relays nothing, and no session chain counts the marker. The relay leaves on the worker's next scheduler round, after the G-PDUs that preceded it
+
+the target RAN, the target UPF and an upstream I-UPF see the old path end on their own tunnel, after the old path's last G-PDU, so they can switch to the new path in order
+
+Evidence: test · lane ×2.
+
+## Not run here
+
+Claims that need an environment this run does not provide: `status-21` — the Session Deletion Response reports each URR's usage; `competition-12` — real-SMF interop (1).
+
+The code is not in question.
+
 ## Status claims
 
 ### Error Indication and its report · TS 29.244 V16.9.1 §5.10 · 2 claims (2 ok)
@@ -21,9 +83,9 @@ The reference texts are in `docs/spec/`, with their official source URLs.
 - **status-28** · TS 29.244 V16.9.1 §5.10 — a peer Error Indication becomes an ERIR report to the SMF · test · live test · lane ×2
 - **status-22** · TS 29.281 V16.2.0 §7.3.1 — a G-PDU on an unknown TEID is discarded and an Error Indication returned · lane
 
-### Session Establishment · TS 29.244 V16.9.1 §7.5.2 · 12 claims (12 ok)
+### Session Establishment · TS 29.244 V16.9.1 §7.5.2 · 12 claims (1 FAIL, 11 ok)
 
-- **status-25** · TS 29.244 V16.9.1 §5.2.1 — the uplink lookup names the tunnel the packet arrived on · lane ×2 · graph
+- **status-25** · TS 29.244 V16.9.1 §5.2.1 — the uplink lookup names the tunnel the packet arrived on · lane ×2 · graph · **FAIL**
 - **status-37** · TS 29.244 V16.9.1 §5.2.1 — downlink PDR keys include route domain for overlapping network instances · test
 - **status-48** · TS 29.244 V16.9.1 §6.4 — a rejected establishment does not depend on PFCP retransmission to release its dataplane state · test ×3
 - **status-16** · TS 29.244 V16.9.1 §7.5.2.2 — several SDF Filter IEs are a list; a packet matches any · test
@@ -50,19 +112,19 @@ The reference texts are in `docs/spec/`, with their official source URLs.
 
 - **status-11** · TS 29.244 V16.9.1 · no clause — a deleted session's id is not reused until the dataplane retires it · test · lane
 
-### Session Report · TS 29.244 V16.9.1 §7.5.8 · 4 claims (4 ok)
+### Session Report · TS 29.244 V16.9.1 §7.5.8 · 4 claims (3 ok, 1 skip)
 
 - **status-34** · TS 29.244 V16.9.1 §5.2.2.2.1 — a usage report's window is the one the tick decided, not the send time · test ×2
-- **status-21** · TS 29.244 V16.9.1 §5.2.2.3.1 — the Session Deletion Response reports each URR's usage · live test
+- **status-21** · TS 29.244 V16.9.1 §5.2.2.3.1 — the Session Deletion Response reports each URR's usage · live test · **skip**
 - **status-27** · TS 29.244 V16.9.1 §8.2.26 — NOCP decides the Downlink Data Report; BUFF alone buffers silently · test
 - **status-30** · TS 29.244 V16.9.1 §8.2.41 — the Usage Report Trigger is octets 5-7 of its IE · test
 
-### Shared information elements · TS 29.244 V16.9.1 §8.2 · 12 claims (12 ok)
+### Shared information elements · TS 29.244 V16.9.1 §8.2 · 12 claims (1 FAIL, 11 ok)
 
 - **status-1** · TS 29.244 V16.9.1 §8.2.3 — an F-TEID with the CH flag (no TEID) is assigned one · test ×3 · lane
 - **status-2** · TS 29.244 V16.9.1 §8.2.3 — PDIs sharing a CHOOSE ID share one F-TEID · test ×5 · live test · lane
 - **status-3** · TS 29.244 V16.9.1 §8.2.3 — the UPF refuses unconfigured F-TEID families and reports configured IPv6 families · test ×2
-- **status-39** · TS 29.244 V16.9.1 §8.2.3 — endpoint-scoped F-TEID admission and the permitted scenarios work across every attachment layout, up to four PMD ports · lane
+- **status-39** · TS 29.244 V16.9.1 §8.2.3 — endpoint-scoped F-TEID admission and the permitted scenarios work across every attachment layout, up to four PMD ports · lane · **FAIL**
 - **status-19** · TS 29.244 V16.9.1 §8.2.5 — a match field the parser does not handle is refused, never ignored · test
 - **status-6** · TS 29.244 V16.9.1 §8.2.5 — a port range in an SDF filter matches as a range · test · lane
 - **status-7** · TS 29.244 V16.9.1 §8.2.5 — non-IPv4 UE addresses are refused by the IPv4 PDR key; SDF prefix host bits are canonicalized · test ×2
@@ -96,12 +158,12 @@ run lacks.
 | **4** PDI sub-features: precedence, F-TEID + CHID, UE IP, SDF + ranges, NI + QFI (5) | **100** | 80 | 100 | 60 | 80 | 60 | 80 | test ×3 |
 | **5** QER: gate, MBR, per-flow or GBR (3) | **100** | 67 | 67 | 33 | 0 | 67 | 67 | test ×2 |
 | **6** URR: volume, time, thresholds, quota + enforcement, linked (5) | **100** | 60 | 60 | 60 | 100 | 0 | 0 | test ×3 |
-| **7** BAR + DDN: buffering, DDN, duration, drop-buffered (4) | **100** | 75 | 75 | 25 | 0 | 0 | 25 | test · lane |
-| **8** GTP-U: decap, encap, echo, end marker, DSCP copy (5) | **100** | 40 | 80 | 40 | 40 | 40 | 80 | lane ×3 |
+| **7** BAR + DDN: buffering, DDN, duration, drop-buffered (4) · FAIL | **100** | 75 | 75 | 25 | 0 | 0 | 25 | test · lane |
+| **8** GTP-U: decap, encap, echo, end marker, DSCP copy (5) · FAIL | **100** | 40 | 80 | 40 | 40 | 40 | 80 | lane ×3 |
 | **9** IPv6: PFCP UE IP, inner PDR matching, and outer N9 transport (3) | **33** | 0 | 0 | 0 | 33 | 0 | 0 | test ×3 · lane ×2 · other |
 | **10** MAR / ATSSS-LL (2) | **50** | 50 | 0 | 0 | 50 | 0 | 0 | test ×2 · lane |
-| **11** ULCL / N9 route domains (2) | **100** | 0 | 0 | 0 | 0 | 0 | 50 | lane ×3 |
-| **12** real-SMF interop (1) | **100** | 0 | 100 | 0 | 0 | 0 | 0 | lane |
+| **11** ULCL / N9 route domains (2) · FAIL | **100** | 0 | 0 | 0 | 0 | 0 | 50 | lane ×3 |
+| **12** real-SMF interop (1) · skip | **100** | 0 | 100 | 0 | 0 | 0 | 0 | lane |
 | **mean (12 blocks)** | **90** | **56** | **65** | **43** | **46** | **31** | **42** | |
 
 ### Field notes

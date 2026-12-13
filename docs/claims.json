@@ -1023,10 +1023,10 @@
     "TestLiveUsageReportReachesTheSMF"
    ],
    "result": {
-    "state": "ok",
+    "state": "skip",
     "evidence": {
      "TestLiveUsageReportReachesTheSMF": {
-      "state": "ok"
+      "state": "skip"
      }
     }
    },
@@ -1209,7 +1209,7 @@
     "deploy/upf.yaml"
    ],
    "result": {
-    "state": "ok",
+    "state": "FAIL",
     "evidence": {
      "deploy/upf.yaml": {
       "state": "ok"
@@ -1218,7 +1218,7 @@
       "state": "skip"
      },
      "ci/veth-port.sh": {
-      "state": "ok"
+      "state": "fail"
      }
     }
    },
@@ -2245,13 +2245,13 @@
     "ci/buffer-path.sh"
    ],
    "result": {
-    "state": "ok",
+    "state": "FAIL",
     "evidence": {
      "TestTheDownlinkReportIsOwedOncePerBufferingEpisode": {
       "state": "ok"
      },
      "ci/buffer-path.sh": {
-      "state": "ok"
+      "state": "fail"
      }
     }
    },
@@ -2293,13 +2293,13 @@
     "ci/veth-transport.sh"
    ],
    "result": {
-    "state": "ok",
+    "state": "FAIL",
     "evidence": {
      "ci/smoke-gtpu.sh": {
       "state": "ok"
      },
      "ci/veth-port.sh": {
-      "state": "ok"
+      "state": "fail"
      },
      "ci/veth-transport.sh": {
       "state": "ok"
@@ -2459,7 +2459,7 @@
     "ci/veth-layouts.sh"
    ],
    "result": {
-    "state": "ok",
+    "state": "FAIL",
     "evidence": {
      "ci/iface-path.sh": {
       "state": "ok"
@@ -2468,7 +2468,7 @@
       "state": "ok"
      },
      "ci/veth-layouts.sh": {
-      "state": "ok"
+      "state": "fail"
      }
     }
    },
@@ -2509,10 +2509,10 @@
     "ci/interop/run.sh"
    ],
    "result": {
-    "state": "ok",
+    "state": "skip",
     "evidence": {
      "ci/interop/run.sh": {
-      "state": "ok"
+      "state": "skip"
      }
     }
    },
@@ -2589,7 +2589,7 @@
       "state": "ok"
      },
      "TestLivePduSessionContainerType": {
-      "state": "ok"
+      "state": "skip"
      },
      "ci/pdu-session-type.sh": {
       "state": "ok"
@@ -2627,10 +2627,10 @@
     "ci/veth-layouts.sh"
    ],
    "result": {
-    "state": "ok",
+    "state": "FAIL",
     "evidence": {
      "ci/veth-layouts.sh": {
-      "state": "ok"
+      "state": "fail"
      }
     }
    },
@@ -2805,7 +2805,7 @@
     "ci/veth-layouts.sh"
    ],
    "result": {
-    "state": "ok",
+    "state": "FAIL",
     "evidence": {
      "TestEndMarkerRelaysAreWrittenWithTheirFTEIDsAdmission": {
       "state": "ok"
@@ -2814,7 +2814,7 @@
       "state": "ok"
      },
      "ci/veth-layouts.sh": {
-      "state": "ok"
+      "state": "fail"
      }
     }
    },
@@ -3067,6 +3067,9 @@
     "evidence": {
      "ci/pdu-session-type.sh": {
       "state": "ok"
+     },
+     "TestLivePduSessionContainerType": {
+      "state": "skip"
      }
     },
     "state": "ok"
