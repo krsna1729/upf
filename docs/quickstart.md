@@ -11,12 +11,19 @@ Run the examples below from Bash.
 
 ## 1. Start without a NIC
 
-This check uses the shipped `session-live.yaml` graph and the same options
-as the [OCI release smoke](../ci/release.sh). The graph has no ports. You
-don't need an SMF, any devices, hugepages, host networking or `sudo`.
+This check uses the shipped `session-live.yaml` graph. The graph has no
+ports. You don't need an SMF, any devices, hugepages, host networking or
+`sudo`.
 Success is `n4 listening` from `upfd` after the graph was applied, followed
 by a clean shutdown. This proves startup, plugin loading and graph binding;
 it sends no traffic and does not prove PFCP interoperability or forwarding.
+
+The [OCI release smoke](../ci/release.sh) uses the same topology with
+smaller tables. The commands below apply the shipped table sizes. On a
+constrained host, initialization can exceed the five-second `bessctl apply`
+deadline (`no answer: status 4`). The result of the apply is then unknown;
+the examples stop both processes on exit. Use a host with more CPU and
+memory headroom and start a fresh run.
 
 ### Verified OCI archive
 
