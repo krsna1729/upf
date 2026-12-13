@@ -61,8 +61,8 @@ RUN --mount=type=bind,from=bess,source=/bess-debs,target=/bess-debs \
  && ! command -v python3 \
  && ! command -v python \
  && rm -rf /var/lib/apt/lists/* \
- && dpkg-query -W -f='${db:Status-Abbrev}\t${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n' \
-    | awk -F '\t' '$1 ~ /^ii / {print substr($0, 5)}' > /oci-packages.tsv
+ && dpkg-query -W -f='${db:Status-Status}\t${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n' \
+    | awk -F '\t' '$1 == "installed" {sub(/^[^\t]*\t/, ""); print}' > /oci-packages.tsv
 
 FROM runtime-base AS ubuntu-source
 ARG VERSION
