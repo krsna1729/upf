@@ -51,8 +51,8 @@ docker run --rm --network none -e UPFD_CONFIG=/missing "$smoke" -sbom | cmp "$ou
 tar -xzOf "$out/$base.tar.gz" ./bin/upf.sbom.json | cmp "$out/$base.sbom.json"
 tar -xOf "$out/$base.ubuntu-source.tar" ./oci-packages.tsv > "$work/source-packages.tsv"
 docker run --rm --network none --entrypoint dpkg-query "$smoke" -W \
-    '-f=${db:Status-Abbrev}\t${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n' \
-    | awk -F '\t' '$1 ~ /^ii / {print substr($0, 5)}' | cmp "$work/source-packages.tsv"
+    '-f=${db:Status-Status}\t${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n' \
+    | awk -F '\t' '$1 == "installed" {sub(/^[^\t]*\t/, ""); print}' | cmp "$work/source-packages.tsv"
 docker run --rm --network none --entrypoint /bin/bash "$smoke" -euc '
   bessd -f --mem_backing=normal --buffers=32768 --skip_root_check \
     --modules=/usr/local/lib/upf/bess/modules -i /run/bessd.pid > /run/bessd.log 2>&1 &
