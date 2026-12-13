@@ -8,11 +8,21 @@ the JSON, not here.
 **60 claims · 52 ok · 0 gap · 2 skip · 6 fail**
 
 `ok` proved by the evidence named · `gap` a documented missing capability ·
-`skip` needs an environment this run lacks · `FAIL` a regression.
+`skip` needs an environment this run lacks · `FAIL` failed or missing evidence.
 
 Specs are pinned to 3GPP Release 16: every
 claim below names the specification, release version and clause it reads.
 The reference texts are in `docs/spec/`, with their official source URLs.
+
+## Evidence run notes
+
+The 2026-12-13 local refresh tested UPF `b2aa1c3395a2573ce2253dea89a311e804d4b0fc` and BESS `e23b4afea6a72f816fc6a8fc2f57042935b9b1b7`. It ran `ci/verify.sh` in a privileged Ubuntu 24.04 Docker container using the release Dockerfile's `payload` target (`sha256:62ae735b9303c126370c3bb0eabee759505aae26f524ef506eb7ad349ac45d67`). It used the release build rather than the weekly CI Meson build and had no per-daemon systemd memory scope.
+
+- `ci/buffer-path.sh`: packet and PFCP checks passed. Daemon `VmHWM` was 1472.4 MiB against a 1392 MiB limit. This was not a weekly CI `memory.peak` measurement.
+- `ci/veth-port.sh`: the initial run lacked the DPDK telemetry helper. With the helper and no CPU quota, port and device queue setup passed; the Vif and queue distribution checks failed.
+- `ci/veth-layouts.sh`: the one-MAC case passed; the one-VLAN case did not resolve neighbors, including on rerun without a CPU quota.
+
+The veth rerun used payload image `sha256:f2bb1e2ecae87c9aacdfce9e30f60a82c65246cf89620ff507a7b80be8341`. These are local results, not confirmed weekly CI regressions.
 
 ## Open
 
