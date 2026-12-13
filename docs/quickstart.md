@@ -30,11 +30,11 @@ docker run --rm --network none --entrypoint /bin/bash "$IMAGE" -euc '
   bess=$!
   trap '\''cat /run/bessd.log /run/upfd.log 2>/dev/null || :; kill "$bess" "${upf:-}" 2>/dev/null || :; wait || :'\'' EXIT
   for _ in {1..50}; do
-    bessctl status >/dev/null 2>&1 && break
+    bessctl -s 127.0.0.1:10514 status >/dev/null 2>&1 && break
     kill -0 "$bess"
     sleep .1
   done
-  bessctl apply /usr/local/share/upf/session-live.yaml
+  bessctl -s 127.0.0.1:10514 apply /usr/local/share/upf/session-live.yaml
   upfd -bess 127.0.0.1:10514 -n4 127.0.0.1:8805 -gtpu-path-monitor=off \
     -fteid-address endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1 > /run/upfd.log 2>&1 &
   upf=$!
@@ -85,10 +85,10 @@ temporary PID file and logs in a private directory under `build/run/`.
   trap 'cat "$work/bessd.log" "$work/upfd.log" 2>/dev/null || :; kill "$bess" ${upf:+"$upf"} 2>/dev/null || :; wait || :; rm -rf -- "$work"' EXIT
   for _ in {1..50}; do
     kill -0 "$bess"
-    "$STAGE/bin/bessctl" status >/dev/null 2>&1 && break
+    "$STAGE/bin/bessctl" -s 127.0.0.1:10514 status >/dev/null 2>&1 && break
     sleep .1
   done
-  "$STAGE/bin/bessctl" apply "$GRAPH"
+  "$STAGE/bin/bessctl" -s 127.0.0.1:10514 apply "$GRAPH"
   "$UPFD_BIN" -bess 127.0.0.1:10514 -n4 127.0.0.1:8805 -gtpu-path-monitor=off \
     -fteid-address endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1 >"$work/upfd.log" 2>&1 &
   upf=$!
@@ -243,12 +243,12 @@ sudo env "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" "$STAGE/bin/bessd" \
   -f --mem_backing=normal --grpc_url=127.0.0.1:10514 --modules="$PLUG" -i "$LAB/bessd.pid"
 ```
 
-Once `"$STAGE/bin/bessctl" status` succeeds, apply the graph and start `upfd`
-in a second terminal:
+Check the lab daemon, apply the graph, and start `upfd` in a second terminal:
 
 ```sh
-"$STAGE/bin/bessctl" apply "$LAB/graph.yaml"
-"$STAGE/bin/bessctl" resume
+"$STAGE/bin/bessctl" -s 127.0.0.1:10514 status
+"$STAGE/bin/bessctl" -s 127.0.0.1:10514 apply "$LAB/graph.yaml"
+"$STAGE/bin/bessctl" -s 127.0.0.1:10514 resume
 "$UPFD_BIN" -bess 127.0.0.1:10514 -n4 127.0.0.7:8805 \
   -fteid-address 'endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=10.77.88.2'
 ```

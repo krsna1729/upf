@@ -42,6 +42,8 @@ shipped binaries, their Go and BESS dependencies, and the OCI's installed
 Ubuntu packages. The OCI source archive (`*.ubuntu-source.tar`) contains the
 matching Ubuntu source packages, an installed-package manifest, and
 checksums. The workflow refuses a candidate if matching source is unavailable.
+The OCI image contains only the final filesystem, not the Ubuntu package
+versions replaced during the build.
 The UPF commit in `upfd -version` and the bundle's `bess.sha` identify the
 project sources; BESS build metadata records DPDK and its applied patches.
 
@@ -115,8 +117,8 @@ and resume workers before starting the default `upfd` entrypoint. Example:
 docker run -d --name bess-upf --privileged --network host \
   -v /dev/hugepages:/dev/hugepages -v /srv/upf:/run/upf \
   --entrypoint /usr/local/bin/bessd "$IMAGE" -f --modules=/usr/local/lib/upf/bess/modules
-docker exec bess-upf bessctl apply /run/upf/graph.yaml
-docker exec bess-upf bessctl resume
+docker exec bess-upf bessctl -s 127.0.0.1:10514 apply /run/upf/graph.yaml
+docker exec bess-upf bessctl -s 127.0.0.1:10514 resume
 docker run --rm --network host --user "$(id -u):$(id -g)" -v /srv/upf:/run/upf "$IMAGE" \
   -n4 192.0.2.10:8805 -bess 127.0.0.1:10514 \
   -fteid-address 'endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1'

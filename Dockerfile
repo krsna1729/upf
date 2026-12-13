@@ -144,12 +144,18 @@ FROM scratch AS assets
 COPY --from=payload /dist/ /
 COPY --from=ubuntu-source /dist/ /
 
-FROM runtime-base AS runtime
+FROM runtime-base AS runtime-files
 COPY --from=payload /payload/bin/upfd /payload/bin/upf.sbom.json /usr/local/bin/
 COPY --from=payload /payload/lib/ /usr/local/lib/upf/
 COPY --from=payload /payload/deploy/ /usr/local/share/upf/
 COPY --from=payload /payload/LICENSE /usr/local/share/upf/LICENSE
 COPY --from=payload /payload/licenses/ /usr/local/share/upf/licenses/
+
+# Export only the final filesystem. An inherited Ubuntu layer would ship
+# superseded package bytes not covered by the installed-package source archive.
+FROM scratch AS runtime
+COPY --from=runtime-files / /
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ARG VERSION
 ARG REVISION
 LABEL org.opencontainers.image.title="UPF on BESS" \

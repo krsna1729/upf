@@ -37,6 +37,11 @@ docker buildx build "${args[@]}" --target runtime --tag "$image" \
 # per-run ephemeral tag so smoke never overwrites a local release image.
 smoke="upf-release-smoke:${revision:0:12}-$$"
 skopeo copy "oci-archive:$out/$base.oci.tar" "docker-daemon:$smoke"
+layers=$(docker image inspect --format '{{len .RootFS.Layers}}' "$smoke")
+[ "$layers" = 1 ] || {
+  echo "release: expected one OCI filesystem layer, got $layers" >&2
+  exit 1
+}
 expected="upfd $version (commit $revision, BESS $pin)"
 got=$(docker run --rm --network none -e UPFD_CONFIG=/missing "$smoke" -version)
 [ "$got" = "$expected" ] || { echo "release: -version printed '$got', want '$expected'" >&2; exit 1; }
@@ -54,11 +59,11 @@ docker run --rm --network none --entrypoint /bin/bash "$smoke" -euc '
   bess=$!
   trap '\''cat /run/bessd.log /run/upfd.log 2>/dev/null || :; kill "$bess" "${upf:-}" 2>/dev/null || :; wait || :'\'' EXIT
   for _ in {1..50}; do
-    bessctl status >/dev/null 2>&1 && break
+    bessctl -s 127.0.0.1:10514 status >/dev/null 2>&1 && break
     kill -0 "$bess"
     sleep .1
   done
-  bessctl apply /usr/local/share/upf/session-live.yaml
+  bessctl -s 127.0.0.1:10514 apply /usr/local/share/upf/session-live.yaml
   upfd -bess 127.0.0.1:10514 -n4 127.0.0.1:8805 -gtpu-path-monitor=off \
     -fteid-address endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1 > /run/upfd.log 2>&1 &
   upf=$!
