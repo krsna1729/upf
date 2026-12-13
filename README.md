@@ -265,7 +265,7 @@ as CI runs it, each test binary under its row.
 
 ## Status
 
-Evidence register: **58 claims passed, none skipped or failed** (last recorded results).
+See the [evidence register](docs/claims.md) for the latest test and lane results.
 
 - Packet Rate: graph, appliance and session-major enforce one packet-rate
   QER per PDR direction and report its status on query or requested release.
@@ -276,10 +276,9 @@ Evidence register: **58 claims passed, none skipped or failed** (last recorded r
   session's URR (`ci/session-report.sh`).
 - Real-SMF interop: stock free5GC v4.3.0, unshimmed, through establishment,
   traffic and deletion for two UEs (`docs/interop.md`).
-- Competitive mean over twelve compliance blocks: **78**.
+- Competitive mean over twelve compliance blocks: **90**.
 
-`docs/claims.md` is the detail: one line per claim, its proof, and the field
-matrix with the per-cell audit.
+The register also includes the competitive matrix and its per-cell audit.
 
 ## Read next
 

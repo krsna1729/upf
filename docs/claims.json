@@ -2908,7 +2908,7 @@
    "part": "ies",
    "title": "SMF-provisioned UE IPv6 prefixes select IPv6 subscriber traffic",
    "statement": "When using UE IP address IE in a PDI to match packets, the UP function shall only use the IPv6 prefix part and ignore the interface identifier part.",
-   "detail": "The default /64 is matched by prefix in both directions. A dual-stack PDI produces family-scoped rules with one shared action. Modifying or deleting a session replaces or removes its rules together.",
+   "detail": "The graph, appliance and session-major targets match the default /64 by prefix in both directions. A dual-stack PDI produces family-scoped rules with one shared action. Modifying or deleting a session replaces or removes its rules together.",
    "group": "datapath and deployment",
    "messages": [
     "Shared information elements"
