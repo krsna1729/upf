@@ -18,10 +18,11 @@ record a daemon handshake with OpenSSL 3.6 and the Go client. The UPF's
 `TestTLSCredentialsNegotiateMutualTLS13WithHybridKeyExchange` checks the
 controller against a Go test server. Neither is evidence for a particular
 release image. **The Ubuntu 24.04 release uses gRPC 1.51 and its distribution
-TLS stack; it is not the hybrid-TLS deployment.** For this step use a matching
-BESS daemon and UPF plugin built together with gRPC **1.61+** and a TLS
-backend supporting `X25519MLKEM768` (e.g. OpenSSL **3.5+**). The gRPC library
-must actually use that backend; an upgraded `openssl` CLI is not enough.
+TLS stack; it is not the hybrid-TLS deployment.** For an OpenSSL-backed
+hybrid deployment, build the BESS daemon and UPF plugin together with
+gRPC **1.81+** linked to OpenSSL **3.5+**. gRPC 1.61 added the TLS 1.3
+minimum-version control, not hybrid key exchange. Upgrading only the
+`openssl` CLI does not change the daemon's TLS library or group policy.
 Use the BESS pin and its staged headers. Leave Go's hybrid group enabled.
 
 Issue a server cert with `IP:127.0.0.1` SAN and `serverAuth`, and a dedicated

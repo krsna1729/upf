@@ -425,13 +425,18 @@ lines = [
     f"{tot.get('skip', 0)} skip · {tot.get('FAIL', 0)} fail**",
     '',
     '`ok` proved by the evidence named · `gap` a documented missing capability ·',
-    '`skip` needs an environment this run lacks · `FAIL` a regression.',
+    '`skip` needs an environment this run lacks · `FAIL` failed or missing evidence.',
     '',
     f"Specs are pinned to 3GPP Release {doc.get('supported_release', '?')}: every",
     'claim below names the specification, release version and clause it reads.',
     'The reference texts are in `docs/spec/`, with their official source URLs.',
     '',
 ]
+if notes := doc.get('evidence_run_notes'):
+    lines += ['## Historical evidence runs', '',
+              'These notes describe specific runs. The verdicts above may include later results.',
+              '', *notes, '']
+
 
 open_claims = [c for c in doc['claims'] if c['result']['state'] in ('FAIL', 'gap')]
 if open_claims:

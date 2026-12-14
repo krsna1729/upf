@@ -2,6 +2,11 @@
  "schema": 1,
  "generated_by": "ci/verify.sh",
  "supported_release": "16",
+ "evidence_run_notes": [
+  "[GitHub Actions weekly evidence run 49354693923](https://github.com/krsna1729/upf/actions/runs/49354693923) tested UPF `b2aa1c3395a2573ce2253dea89a311e804d4b0fc` and its pinned BESS `e23b4afea6a72f816fc6a8fc2f57042935b9b1b7`. The run used the weekly Ubuntu 24.04 runner, vendored Meson build and systemd memory scopes. The temporary run commit `7d13f83e681ae95145938c47fd5b1ece426d011e` changed only the workflow trigger and artifact export relative to the evidence branch.",
+  "",
+  "`buffer-path`, `veth-port` and `veth-layouts` passed; the failures in the earlier release-container run did not reproduce. CNTC and external SMF interop remain manual."
+ ],
  "specs": {
   "TS 29.244": {
    "version": "16.9.1",
@@ -1020,12 +1025,16 @@
    "id": "status-21",
    "scope": "status",
    "evidence": [
-    "TestLiveUsageReportReachesTheSMF"
+    "TestLiveUsageReportReachesTheSMF",
+    "ci/session-report.sh"
    ],
    "result": {
     "state": "ok",
     "evidence": {
      "TestLiveUsageReportReachesTheSMF": {
+      "state": "skip"
+     },
+     "ci/session-report.sh": {
       "state": "ok"
      }
     }
@@ -1045,7 +1054,7 @@
    "extra": [
     {
      "name": "evidence",
-     "value": "code"
+     "value": "`ci/session-report.sh` runs `TestLiveUsageReportReachesTheSMF` against a live UPF; the standalone test skips without that environment."
     }
    ],
    "kind": "conformance",
@@ -2509,10 +2518,10 @@
     "ci/interop/run.sh"
    ],
    "result": {
-    "state": "ok",
+    "state": "skip",
     "evidence": {
      "ci/interop/run.sh": {
-      "state": "ok"
+      "state": "skip"
      }
     }
    },
@@ -2589,7 +2598,7 @@
       "state": "ok"
      },
      "TestLivePduSessionContainerType": {
-      "state": "ok"
+      "state": "skip"
      },
      "ci/pdu-session-type.sh": {
       "state": "ok"
@@ -2908,7 +2917,7 @@
    "part": "ies",
    "title": "SMF-provisioned UE IPv6 prefixes select IPv6 subscriber traffic",
    "statement": "When using UE IP address IE in a PDI to match packets, the UP function shall only use the IPv6 prefix part and ignore the interface identifier part.",
-   "detail": "The default /64 is matched by prefix in both directions. A dual-stack PDI produces family-scoped rules with one shared action. Modifying or deleting a session replaces or removes its rules together.",
+   "detail": "The graph, appliance and session-major targets match the default /64 by prefix in both directions. A dual-stack PDI produces family-scoped rules with one shared action. Modifying or deleting a session replaces or removes its rules together.",
    "group": "datapath and deployment",
    "messages": [
     "Shared information elements"
@@ -3067,6 +3076,9 @@
     "evidence": {
      "ci/pdu-session-type.sh": {
       "state": "ok"
+     },
+     "TestLivePduSessionContainerType": {
+      "state": "skip"
      }
     },
     "state": "ok"
