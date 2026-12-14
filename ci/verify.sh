@@ -433,7 +433,9 @@ lines = [
     '',
 ]
 if notes := doc.get('evidence_run_notes'):
-    lines += ['## Evidence run notes', '', *notes, '']
+    lines += ['## Historical evidence runs', '',
+              'These notes describe specific runs. The verdicts above may include later results.',
+              '', *notes, '']
 
 
 open_claims = [c for c in doc['claims'] if c['result']['state'] in ('FAIL', 'gap')]

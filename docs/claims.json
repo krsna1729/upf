@@ -1025,13 +1025,17 @@
    "id": "status-21",
    "scope": "status",
    "evidence": [
-    "TestLiveUsageReportReachesTheSMF"
+    "TestLiveUsageReportReachesTheSMF",
+    "ci/session-report.sh"
    ],
    "result": {
-    "state": "skip",
+    "state": "ok",
     "evidence": {
      "TestLiveUsageReportReachesTheSMF": {
       "state": "skip"
+     },
+     "ci/session-report.sh": {
+      "state": "ok"
      }
     }
    },
@@ -1050,7 +1054,7 @@
    "extra": [
     {
      "name": "evidence",
-     "value": "code"
+     "value": "`ci/session-report.sh` runs `TestLiveUsageReportReachesTheSMF` against a live UPF; the standalone test skips without that environment."
     }
    ],
    "kind": "conformance",

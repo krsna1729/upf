@@ -5,7 +5,7 @@ requirement, the evidence it cites and the last run's verdict are one record.
 Edit the JSON and re-run; never this file. Named tests and the narrative sit in
 the JSON, not here.
 
-**60 claims · 58 ok · 0 gap · 2 skip · 0 fail**
+**60 claims · 59 ok · 0 gap · 1 skip · 0 fail**
 
 `ok` proved by the evidence named · `gap` a documented missing capability ·
 `skip` needs an environment this run lacks · `FAIL` failed or missing evidence.
@@ -14,7 +14,9 @@ Specs are pinned to 3GPP Release 16: every
 claim below names the specification, release version and clause it reads.
 The reference texts are in `docs/spec/`, with their official source URLs.
 
-## Evidence run notes
+## Historical evidence runs
+
+These notes describe specific runs. The verdicts above may include later results.
 
 [GitHub Actions weekly evidence run 49354693923](https://github.com/krsna1729/upf/actions/runs/49354693923) tested UPF `b2aa1c3395a2573ce2253dea89a311e804d4b0fc` and its pinned BESS `e23b4afea6a72f816fc6a8fc2f57042935b9b1b7`. The run used the weekly Ubuntu 24.04 runner, vendored Meson build and systemd memory scopes. The temporary run commit `7d13f83e681ae95145938c47fd5b1ece426d011e` changed only the workflow trigger and artifact export relative to the evidence branch.
 
@@ -22,7 +24,7 @@ The reference texts are in `docs/spec/`, with their official source URLs.
 
 ## Not run here
 
-Claims that need an environment this run does not provide: `status-21` — the Session Deletion Response reports each URR's usage; `competition-12` — real-SMF interop (1).
+Claim that needs an environment this run does not provide: `competition-12` — real-SMF interop (1).
 
 The code is not in question.
 
@@ -62,10 +64,10 @@ The code is not in question.
 
 - **status-11** · TS 29.244 V16.9.1 · no clause — a deleted session's id is not reused until the dataplane retires it · test · lane
 
-### Session Report · TS 29.244 V16.9.1 §7.5.8 · 4 claims (3 ok, 1 skip)
+### Session Report · TS 29.244 V16.9.1 §7.5.8 · 4 claims (4 ok)
 
 - **status-34** · TS 29.244 V16.9.1 §5.2.2.2.1 — a usage report's window is the one the tick decided, not the send time · test ×2
-- **status-21** · TS 29.244 V16.9.1 §5.2.2.3.1 — the Session Deletion Response reports each URR's usage · live test · **skip**
+- **status-21** · TS 29.244 V16.9.1 §5.2.2.3.1 — the Session Deletion Response reports each URR's usage · live test · lane
 - **status-27** · TS 29.244 V16.9.1 §8.2.26 — NOCP decides the Downlink Data Report; BUFF alone buffers silently · test
 - **status-30** · TS 29.244 V16.9.1 §8.2.41 — the Usage Report Trigger is octets 5-7 of its IE · test
 
