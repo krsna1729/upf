@@ -3,13 +3,9 @@
  "generated_by": "ci/verify.sh",
  "supported_release": "16",
  "evidence_run_notes": [
-  "The 2026-12-13 local refresh tested UPF `b2aa1c3395a2573ce2253dea89a311e804d4b0fc` and BESS `e23b4afea6a72f816fc6a8fc2f57042935b9b1b7`. It ran `ci/verify.sh` in a privileged Ubuntu 24.04 Docker container using the release Dockerfile's `payload` target (`sha256:62ae735b9303c126370c3bb0eabee759505aae26f524ef506eb7ad349ac45d67`). It used the release build rather than the weekly CI Meson build and had no per-daemon systemd memory scope.",
+  "[GitHub Actions weekly evidence run 49354693923](https://github.com/krsna1729/upf/actions/runs/49354693923) tested UPF `b2aa1c3395a2573ce2253dea89a311e804d4b0fc` and its pinned BESS `e23b4afea6a72f816fc6a8fc2f57042935b9b1b7`. The run used the weekly Ubuntu 24.04 runner, vendored Meson build and systemd memory scopes. The temporary run commit `7d13f83e681ae95145938c47fd5b1ece426d011e` changed only the workflow trigger and artifact export relative to the evidence branch.",
   "",
-  "- `ci/buffer-path.sh`: packet and PFCP checks passed. Daemon `VmHWM` was 1472.4 MiB against a 1392 MiB limit. This was not a weekly CI `memory.peak` measurement.",
-  "- `ci/veth-port.sh`: the initial run lacked the DPDK telemetry helper. With the helper and no CPU quota, port and device queue setup passed; the Vif and queue distribution checks failed.",
-  "- `ci/veth-layouts.sh`: the one-MAC case passed; the one-VLAN case did not resolve neighbors, including on rerun without a CPU quota.",
-  "",
-  "The veth rerun used payload image `sha256:f2bb1e2ecae87c9aacdfce9e30f60a82c65246cf89620ff507a7b80be8341`. These are local results, not confirmed weekly CI regressions."
+  "`buffer-path`, `veth-port` and `veth-layouts` passed; the failures in the earlier release-container run did not reproduce. CNTC and external SMF interop remain manual."
  ],
  "specs": {
   "TS 29.244": {
@@ -1218,7 +1214,7 @@
     "deploy/upf.yaml"
    ],
    "result": {
-    "state": "FAIL",
+    "state": "ok",
     "evidence": {
      "deploy/upf.yaml": {
       "state": "ok"
@@ -1227,7 +1223,7 @@
       "state": "skip"
      },
      "ci/veth-port.sh": {
-      "state": "fail"
+      "state": "ok"
      }
     }
    },
@@ -2254,13 +2250,13 @@
     "ci/buffer-path.sh"
    ],
    "result": {
-    "state": "FAIL",
+    "state": "ok",
     "evidence": {
      "TestTheDownlinkReportIsOwedOncePerBufferingEpisode": {
       "state": "ok"
      },
      "ci/buffer-path.sh": {
-      "state": "fail"
+      "state": "ok"
      }
     }
    },
@@ -2302,13 +2298,13 @@
     "ci/veth-transport.sh"
    ],
    "result": {
-    "state": "FAIL",
+    "state": "ok",
     "evidence": {
      "ci/smoke-gtpu.sh": {
       "state": "ok"
      },
      "ci/veth-port.sh": {
-      "state": "fail"
+      "state": "ok"
      },
      "ci/veth-transport.sh": {
       "state": "ok"
@@ -2468,7 +2464,7 @@
     "ci/veth-layouts.sh"
    ],
    "result": {
-    "state": "FAIL",
+    "state": "ok",
     "evidence": {
      "ci/iface-path.sh": {
       "state": "ok"
@@ -2477,7 +2473,7 @@
       "state": "ok"
      },
      "ci/veth-layouts.sh": {
-      "state": "fail"
+      "state": "ok"
      }
     }
    },
@@ -2636,10 +2632,10 @@
     "ci/veth-layouts.sh"
    ],
    "result": {
-    "state": "FAIL",
+    "state": "ok",
     "evidence": {
      "ci/veth-layouts.sh": {
-      "state": "fail"
+      "state": "ok"
      }
     }
    },
@@ -2814,7 +2810,7 @@
     "ci/veth-layouts.sh"
    ],
    "result": {
-    "state": "FAIL",
+    "state": "ok",
     "evidence": {
      "TestEndMarkerRelaysAreWrittenWithTheirFTEIDsAdmission": {
       "state": "ok"
@@ -2823,7 +2819,7 @@
       "state": "ok"
      },
      "ci/veth-layouts.sh": {
-      "state": "fail"
+      "state": "ok"
      }
     }
    },
