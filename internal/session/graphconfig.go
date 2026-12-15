@@ -248,13 +248,13 @@ func bindGraph(g bess.Graph, modules map[string]bess.GraphModule) (Config, Bindi
 			actions = append(actions, name+"/counters")
 		}
 	}
-	if cfg.Atsss != "" {
-		actions = append(actions, cfg.Atsss+"/policies")
-	}
 	if cfg.Buffering != nil {
 		actions = append(actions, roleStoreCount+"/counters", roleStore+"/flows")
 	}
 	cfg.MaxActions = smallest(g.Capacity, actions)
+	if cfg.Atsss != "" {
+		cfg.MaxPolicies = smallest(g.Capacity, []string{cfg.Atsss + "/policies"})
+	}
 	meters := uint32(math.MaxUint32)
 	for _, name := range []string{roleMetersUp, roleMetersDown} {
 		c := argUint(modules[name].Arg, "capacity")
@@ -319,15 +319,46 @@ func bindAppliance(g bess.Graph, m bess.GraphModule) (Config, Binding, error) {
 				m.Name, l.MaxSessions, l.Actions, l.QERs, applianceSessionsMax)
 		}
 		cfg.Sessions = &l
+		// The session-major module keeps its F-TEID, PDR, meter, counter and
+		// tunnel tables inside each session entry rather than registering
+		// resources with those capacities. Read the bounds from its arguments:
+		// counters.capacity bounds action ids, decap.max_fteids bounds F-TEID
+		// records, and each session can hold max_qers QERs with one UL and one
+		// DL meter id each, so the compiler's global meter pool needs room for
+		// two per QER across a full session table.
+		actions := argUint(argMessage(m.Arg, "counters"), "capacity")
+		if actions == 0 {
+			actions = applianceTableDefault
+		}
+		cfg.MaxActions = uint32(min(actions, math.MaxUint32))
+		fteids := argUint(argMessage(m.Arg, "decap"), "max_fteids")
+		if fteids == 0 {
+			fteids = applianceTableDefault
+		}
+		cfg.MaxTEIDs = uint32(min(fteids, math.MaxUint32))
+		meters := uint64(l.MaxSessions) * 2 * uint64(l.QERs)
+		if meters == 0 {
+			meters = applianceTableDefault
+		}
+		cfg.MaxMeters = uint32(min(meters, math.MaxUint32))
+	} else {
+		cfg.MaxActions = smallest(g.Capacity, []string{m.Name + "/counters_ul", m.Name + "/counters_dl",
+			m.Name + "/tunnels", m.Name + "/buffer_counters", m.Name + "/flows"})
+		meters := argUint(argMessage(m.Arg, "meter"), "capacity")
+		if meters == 0 {
+			meters = applianceTableDefault
+		}
+		cfg.MaxMeters = uint32(min(meters, math.MaxUint32))
+		cfg.MaxTEIDs = smallest(g.Capacity, []string{m.Name + "/fteids"})
 	}
-	cfg.MaxActions = smallest(g.Capacity, []string{m.Name + "/counters_ul", m.Name + "/counters_dl",
-		m.Name + "/tunnels", m.Name + "/policies", m.Name + "/buffer_counters", m.Name + "/flows"})
-	meters := argUint(argMessage(m.Arg, "meter"), "capacity")
-	if meters == 0 {
-		meters = applianceTableDefault
+	policies := uint64(smallest(g.Capacity, []string{m.Name + "/policies"}))
+	if policies == 0 {
+		policies = argUint(argMessage(m.Arg, "atsss"), "capacity")
 	}
-	cfg.MaxMeters = uint32(min(meters, math.MaxUint32))
-	cfg.MaxTEIDs = smallest(g.Capacity, []string{m.Name + "/fteids"})
+	if policies == 0 {
+		policies = applianceTableDefault
+	}
+	cfg.MaxPolicies = uint32(min(policies, math.MaxUint32))
 	return cfg, b, nil
 }
 
@@ -471,8 +502,8 @@ func nonEmpty(names ...string) []string {
 
 func digest(cfg Config, b Binding) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%s|%q|%d|%d|%d|%d|%q|%q|%q|%v|%v\n", b.Target, cfg.Appliance, cfg.RouteMode, b.MaxDomains,
-		cfg.MaxActions, cfg.MaxMeters, cfg.GTPUErrors, cfg.GTPUEndMarkers, cfg.Atsss, cfg.Up, cfg.Down)
+	fmt.Fprintf(h, "%s|%q|%d|%d|%d|%d|%d|%q|%q|%q|%v|%v\n", b.Target, cfg.Appliance, cfg.RouteMode, b.MaxDomains,
+		cfg.MaxActions, cfg.MaxPolicies, cfg.MaxMeters, cfg.GTPUErrors, cfg.GTPUEndMarkers, cfg.Atsss, cfg.Up, cfg.Down)
 	fmt.Fprintf(h, "%d|%v|%v\n", cfg.MaxTEIDs, cfg.Buffering, cfg.Sessions)
 	if cfg.NativePacketRateCapacity != 0 {
 		fmt.Fprintf(h, "%d\n", cfg.NativePacketRateCapacity)
