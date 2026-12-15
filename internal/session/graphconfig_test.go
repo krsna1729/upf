@@ -50,7 +50,8 @@ var testArgType = func() protoreflect.MessageDescriptor {
 			{Name: proto.String("Field"), Field: []*descriptorpb.FieldDescriptorProto{
 				field("attr_name", 1, str, ""), field("offset", 2, u32, ""), field("num_bytes", 3, u32, "")}},
 			{Name: proto.String("Sub"), Field: []*descriptorpb.FieldDescriptorProto{
-				field("capacity", 1, u32, ""), field("max_actions", 2, u32, ""), field("max_qers", 3, u32, "")}},
+				field("capacity", 1, u32, ""), field("max_actions", 2, u32, ""), field("max_qers", 3, u32, ""),
+				field("max_fteids", 4, u32, "")}},
 			{Name: proto.String("Arg"), Field: []*descriptorpb.FieldDescriptorProto{
 				fields,
 				field("mode", 2, descriptorpb.FieldDescriptorProto_TYPE_ENUM, ".t.RouteMode"),
@@ -59,7 +60,8 @@ var testArgType = func() protoreflect.MessageDescriptor {
 				field("track_echo_responses", 7, bln, ""), field("port", 8, str, ""),
 				field("path", 9, str, ""), field("confirm_connect", 10, bln, ""),
 				field("session", 11, msg, ".t.Sub"), field("meter", 12, msg, ".t.Sub"),
-				field("tunnel_attr", 13, str, "")}},
+				field("tunnel_attr", 13, str, ""), field("counters", 14, msg, ".t.Sub"),
+				field("decap", 15, msg, ".t.Sub"), field("atsss", 16, msg, ".t.Sub")}},
 		},
 	}, nil)
 	if err != nil {
@@ -296,8 +298,9 @@ func TestAMarkerPortNothingReadsIsIgnored(t *testing.T) {
 // defaults, and echo tracking follows its flag.
 func TestTheApplianceBindsItself(t *testing.T) {
 	g := bess.Graph{Modules: []bess.GraphModule{{Name: "upf", Class: "UpfSessionAppliance",
-		Arg: testArg(t, `{"session": {"max_actions": 8}, "track_echo_responses": true}`)}},
-		Capacity: map[string]uint64{"upf/fteids": 4096, "upf/tunnels": 1 << 16, "upf/buffer_counters": 1 << 14}}
+		Arg: testArg(t, `{"session": {"max_actions": 8}, "counters": {"capacity": 16384},
+			"decap": {"max_fteids": 4096}, "atsss": {"capacity": 2048}, "track_echo_responses": true}`)}},
+		Capacity: map[string]uint64{"upf/policies": 2048, "upf/buffer_counters": 16384}}
 	cfg, b, err := ConfigFromGraph(g)
 	if err != nil {
 		t.Fatal(err)
@@ -306,18 +309,86 @@ func TestTheApplianceBindsItself(t *testing.T) {
 		cfg.Sessions == nil || *cfg.Sessions != (SessionLayout{MaxSessions: 1 << 16, Actions: 8, QERs: 4}) {
 		t.Fatalf("target %s appliance %q echo %q sessions %+v", b.Target, cfg.Appliance, b.Echo, cfg.Sessions)
 	}
-	if cfg.MaxActions != 1<<14 || cfg.MaxMeters != applianceTableDefault || cfg.MaxTEIDs != 4096 ||
+	if cfg.MaxActions != 1<<14 || cfg.MaxPolicies != 2048 || cfg.MaxMeters != 1<<19+1 || cfg.MaxTEIDs != 4096 ||
 		cfg.Buffering == nil || cfg.GTPUEndMarkers != "upf" {
-		t.Errorf("pools %d/%d/%d, buffering %+v, end markers %q", cfg.MaxActions, cfg.MaxMeters, cfg.MaxTEIDs,
-			cfg.Buffering, cfg.GTPUEndMarkers)
+		t.Errorf("pools action/policy/meter/teid %d/%d/%d/%d, buffering %+v, end markers %q",
+			cfg.MaxActions, cfg.MaxPolicies, cfg.MaxMeters, cfg.MaxTEIDs, cfg.Buffering, cfg.GTPUEndMarkers)
 	}
 	g.Modules[0].Class, g.Modules[0].Arg = "UpfAppliance", nil
-	if _, b, err = ConfigFromGraph(g); err != nil || b.Target != TargetAppliance || b.Echo != "" {
-		t.Errorf("masked appliance: %v, target %s, echo %q", err, b.Target, b.Echo)
+	if cfg, b, err = ConfigFromGraph(g); err != nil || b.Target != TargetAppliance || b.Echo != "" ||
+		cfg.MaxActions != 1<<14 || cfg.MaxPolicies != 2048 {
+		t.Errorf("masked appliance: %v, target %s, echo %q, pools %d/%d",
+			err, b.Target, b.Echo, cfg.MaxActions, cfg.MaxPolicies)
 	}
 	g.Modules[0].Class, g.Modules[0].Arg = "UpfSessionAppliance", testArg(t, `{"session": {"max_actions": 17}}`)
 	if _, _, err := ConfigFromGraph(g); err == nil {
 		t.Error("17 actions per session was accepted")
+	}
+}
+
+// TestSessionMajorPoolsFitTheModule: session-major does not register
+// per-table resources, so its action, meter and F-TEID pools come from the
+// module arguments; the steering-policy pool is not capped by them.
+func TestSessionMajorPoolsFitTheModule(t *testing.T) {
+	const sessions = 1131072
+	g := bess.Graph{
+		Modules: []bess.GraphModule{{Name: "upf", Class: "UpfSessionAppliance",
+			Arg: testArg(t, `{"session": {"capacity": 1131072, "max_actions": 2, "max_qers": 2},
+				"counters": {"capacity": 2262144}, "decap": {"max_fteids": 2097152},
+				"atsss": {"capacity": 65536}}`)}},
+		Capacity: map[string]uint64{
+			"upf/sessions": sessions, "upf/buffer_counters": 2262144, "upf/policies": 65536,
+		},
+	}
+	cfg, b, err := ConfigFromGraph(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Target != TargetSessionMajor || cfg.MaxActions != 2262144 || cfg.MaxPolicies != 65536 ||
+		cfg.MaxMeters != sessions*4+1 || cfg.MaxTEIDs != 2097152 {
+		t.Errorf("target %s pools action/policy/meter/teid %d/%d/%d/%d", b.Target,
+			cfg.MaxActions, cfg.MaxPolicies, cfg.MaxMeters, cfg.MaxTEIDs)
+	}
+}
+
+// TestSessionMajorPoolDefaults: zero arguments use the module's defaults.
+func TestSessionMajorPoolDefaults(t *testing.T) {
+	g := bess.Graph{Modules: []bess.GraphModule{{Name: "upf", Class: "UpfSessionAppliance",
+		Arg: testArg(t, `{}`)}}}
+	cfg, _, err := ConfigFromGraph(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MaxActions != 65536 || cfg.MaxPolicies != 65536 || cfg.MaxTEIDs != 65536 ||
+		cfg.MaxMeters != 2*65536*4+1 {
+		t.Errorf("pools action/policy/meter/teid %d/%d/%d/%d",
+			cfg.MaxActions, cfg.MaxPolicies, cfg.MaxMeters, cfg.MaxTEIDs)
+	}
+}
+
+// TestTheGraphPolicyPoolIsIndependent: steering policies have their own
+// resource capacity and do not lower the action-id bound.
+func TestTheGraphPolicyPoolIsIndependent(t *testing.T) {
+	g := shippedGraph(t)
+	g.Modules = append(g.Modules, bess.GraphModule{Name: "atsss", Class: "AtsssSteer",
+		Arg: testArg(t, `{"tunnel_attr": "tunnel_id"}`)})
+	module(&g, "enc").Arg = testArg(t, `{"tunnel_attr": "tunnel_id"}`)
+	g.Capacity["atsss/policies"] = 512
+	cfg, _, err := ConfigFromGraph(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MaxActions != 1<<15 || cfg.MaxPolicies != 512 {
+		t.Errorf("actions %d, policies %d", cfg.MaxActions, cfg.MaxPolicies)
+	}
+	delete(g.Capacity, "atsss/policies")
+	module(&g, "atsss").Arg = testArg(t, `{"tunnel_attr": "tunnel_id", "capacity": 1024}`)
+	if cfg, _, err = ConfigFromGraph(g); err != nil || cfg.MaxActions != 1<<15 || cfg.MaxPolicies != 1024 {
+		t.Errorf("argument fallback: %v, actions %d, policies %d", err, cfg.MaxActions, cfg.MaxPolicies)
+	}
+	module(&g, "atsss").Arg = testArg(t, `{"tunnel_attr": "tunnel_id"}`)
+	if cfg, _, err = ConfigFromGraph(g); err != nil || cfg.MaxPolicies != 65536 {
+		t.Errorf("default fallback: %v, policies %d", err, cfg.MaxPolicies)
 	}
 }
 

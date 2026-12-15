@@ -448,6 +448,9 @@ type Config struct {
 	MaxActions uint32
 	MaxMeters  uint32
 	MaxTEIDs   uint32
+	// MaxPolicies bounds the ATSSS steering policy id space. Zero uses
+	// MaxActions.
+	MaxPolicies uint32
 
 	// NativePacketRateCapacity enables the appliance's shared directional ID
 	// space. Zero means the native appliance has no packet-rate resource.
@@ -528,6 +531,9 @@ func (c *Compiler) direction(p *pdr) Direction {
 func (c Config) withDefaults() Config {
 	if c.MaxActions == 0 {
 		c.MaxActions = 1 << 16
+	}
+	if c.MaxPolicies == 0 {
+		c.MaxPolicies = c.MaxActions
 	}
 	if c.MaxMeters == 0 {
 		c.MaxMeters = 1 << 16
@@ -791,7 +797,7 @@ func New(cfg Config, ap Applier, log *slog.Logger) *Compiler {
 		byCP:     map[uint64]uint64{},
 		nextSEID: 1,
 		actions:  newIDPool(cfg.MaxActions, cfg.IDReuseDelay),
-		policies: newIDPool(cfg.MaxActions, cfg.IDReuseDelay),
+		policies: newIDPool(cfg.MaxPolicies, cfg.IDReuseDelay),
 		meters:   newIDPool(cfg.MaxMeters, cfg.IDReuseDelay),
 		rates:    newIDPool(rateLimit, cfg.IDReuseDelay),
 		teids:    newIDPool(cfg.MaxTEIDs, teidReuseDelay),

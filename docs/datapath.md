@@ -22,7 +22,13 @@ plugs into. It is deliberately narrower than the other files:
 `upfd` binds once to the graph already applied to `bessd`. A single
 `UpfAppliance` module selects the appliance target; a single
 `UpfSessionAppliance` selects session-major and supplies its `session`
-capacity and per-session action and QER limits. With neither class present,
+capacity and per-session action and QER limits; its `counters.capacity` bounds
+action IDs, its `decap.max_fteids` bounds F-TEIDs, and its `policies` table
+bounds steering policy IDs. A session entry holds at most `session.max_qers`
+directional meter ids, and a replacement can retain the previous entry's ids
+until they retire, so the compiler's meter pool spans two full entries per
+session (`2 * session.capacity * session.max_qers + 1`).
+With neither class present,
 `upfd` binds the module graph. More than one appliance module is an error.
 PFCP parsing, session compilation, key/value types and PDR results are shared.
 
@@ -30,8 +36,8 @@ The graph target requires `decap0` (`GtpuDecap`), `pdr_ul` and `pdr_dl`
 (`WildcardMatch`), `mt_ul` and `mt_dl` (`Meter`), `enc` (`GtpuEncap`) and `rt`
 (`Router`). The PDR keys follow each table's `fields` in order; an unknown
 offset or attribute, or the wrong byte width, prevents startup. The applied
-capacities bound action IDs, meter IDs and TEIDs; when several bound
-tables share an ID space the smallest table sets its limit.
+capacities bound action IDs, meter IDs, policy IDs and TEIDs; when several
+bound tables share an ID space the smallest table sets its limit.
 
 Optional directional counters `cnt_ul` and `cnt_dl` enable URRs in their
 direction. Packet-rate QERs require `pr_ul` or `pr_dl` for their direction;

@@ -303,8 +303,8 @@ func run() error {
 			}
 		}
 		log.Info("graph binding", "target", binding.Target, "route_mode", graph.RouteMode,
-			"max_domains", binding.MaxDomains, "max_actions", graph.MaxActions, "max_meters", graph.MaxMeters,
-			"max_teids", graph.MaxTEIDs, "digest", binding.Digest())
+			"max_domains", binding.MaxDomains, "max_actions", graph.MaxActions, "max_policies", graph.MaxPolicies,
+			"max_meters", graph.MaxMeters, "max_teids", graph.MaxTEIDs, "digest", binding.Digest())
 		// A buffering deployment must say how often its counters are read, and it
 		// is refused before anything is swept, replayed or listened on.
 		if graph.Buffering != nil && *urrInterval <= 0 {
