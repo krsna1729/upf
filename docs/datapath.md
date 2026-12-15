@@ -24,8 +24,10 @@ plugs into. It is deliberately narrower than the other files:
 `UpfSessionAppliance` selects session-major and supplies its `session`
 capacity and per-session action and QER limits; its `counters.capacity` bounds
 action IDs, its `decap.max_fteids` bounds F-TEIDs, and its `policies` table
-bounds steering policy IDs. The compiler's meter pool holds one UL and one DL
-ID per QER across the session table (`session.capacity * 2 * session.max_qers`).
+bounds steering policy IDs. A session entry holds at most `session.max_qers`
+directional meter ids, and a replacement can retain the previous entry's ids
+until they retire, so the compiler's meter pool spans two full entries per
+session (`2 * session.capacity * session.max_qers + 1`).
 With neither class present,
 `upfd` binds the module graph. More than one appliance module is an error.
 PFCP parsing, session compilation, key/value types and PDR results are shared.

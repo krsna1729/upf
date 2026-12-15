@@ -82,6 +82,7 @@ const (
 	graphMeterDefault     = 1024
 	applianceTableDefault = 1 << 16
 	applianceSessionsMax  = 1<<27 - 1
+	atsssPolicyDefault    = 1 << 16
 )
 
 // ConfigFromGraph binds the session layer to a graph: which module serves each
@@ -254,6 +255,14 @@ func bindGraph(g bess.Graph, modules map[string]bess.GraphModule) (Config, Bindi
 	cfg.MaxActions = smallest(g.Capacity, actions)
 	if cfg.Atsss != "" {
 		cfg.MaxPolicies = smallest(g.Capacity, []string{cfg.Atsss + "/policies"})
+		if cfg.MaxPolicies == 0 {
+			if capacity := argUint(modules[cfg.Atsss].Arg, "capacity"); capacity != 0 {
+				cfg.MaxPolicies = uint32(min(capacity, math.MaxUint32))
+			}
+		}
+		if cfg.MaxPolicies == 0 {
+			cfg.MaxPolicies = atsssPolicyDefault
+		}
 	}
 	meters := uint32(math.MaxUint32)
 	for _, name := range []string{roleMetersUp, roleMetersDown} {
@@ -322,10 +331,11 @@ func bindAppliance(g bess.Graph, m bess.GraphModule) (Config, Binding, error) {
 		// The session-major module keeps its F-TEID, PDR, meter, counter and
 		// tunnel tables inside each session entry rather than registering
 		// resources with those capacities. Read the bounds from its arguments:
-		// counters.capacity bounds action ids, decap.max_fteids bounds F-TEID
-		// records, and each session can hold max_qers QERs with one UL and one
-		// DL meter id each, so the compiler's global meter pool needs room for
-		// two per QER across a full session table.
+		// counters.capacity bounds action ids and decap.max_fteids bounds
+		// F-TEID records. A session entry holds up to max_qers directional
+		// meter ids; a replacement can retain the previous entry's ids until
+		// they retire, so size the pool for two entries per session, plus the
+		// one-past slot newIDPool numbers ids 1..limit-1.
 		actions := argUint(argMessage(m.Arg, "counters"), "capacity")
 		if actions == 0 {
 			actions = applianceTableDefault
@@ -336,10 +346,7 @@ func bindAppliance(g bess.Graph, m bess.GraphModule) (Config, Binding, error) {
 			fteids = applianceTableDefault
 		}
 		cfg.MaxTEIDs = uint32(min(fteids, math.MaxUint32))
-		meters := uint64(l.MaxSessions) * 2 * uint64(l.QERs)
-		if meters == 0 {
-			meters = applianceTableDefault
-		}
+		meters := uint64(l.MaxSessions)*2*uint64(l.QERs) + 1
 		cfg.MaxMeters = uint32(min(meters, math.MaxUint32))
 	} else {
 		cfg.MaxActions = smallest(g.Capacity, []string{m.Name + "/counters_ul", m.Name + "/counters_dl",
@@ -356,7 +363,7 @@ func bindAppliance(g bess.Graph, m bess.GraphModule) (Config, Binding, error) {
 		policies = argUint(argMessage(m.Arg, "atsss"), "capacity")
 	}
 	if policies == 0 {
-		policies = applianceTableDefault
+		policies = atsssPolicyDefault
 	}
 	cfg.MaxPolicies = uint32(min(policies, math.MaxUint32))
 	return cfg, b, nil

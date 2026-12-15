@@ -309,14 +309,16 @@ func TestTheApplianceBindsItself(t *testing.T) {
 		cfg.Sessions == nil || *cfg.Sessions != (SessionLayout{MaxSessions: 1 << 16, Actions: 8, QERs: 4}) {
 		t.Fatalf("target %s appliance %q echo %q sessions %+v", b.Target, cfg.Appliance, b.Echo, cfg.Sessions)
 	}
-	if cfg.MaxActions != 1<<14 || cfg.MaxPolicies != 2048 || cfg.MaxMeters != 1<<19 || cfg.MaxTEIDs != 4096 ||
+	if cfg.MaxActions != 1<<14 || cfg.MaxPolicies != 2048 || cfg.MaxMeters != 1<<19+1 || cfg.MaxTEIDs != 4096 ||
 		cfg.Buffering == nil || cfg.GTPUEndMarkers != "upf" {
 		t.Errorf("pools action/policy/meter/teid %d/%d/%d/%d, buffering %+v, end markers %q",
 			cfg.MaxActions, cfg.MaxPolicies, cfg.MaxMeters, cfg.MaxTEIDs, cfg.Buffering, cfg.GTPUEndMarkers)
 	}
 	g.Modules[0].Class, g.Modules[0].Arg = "UpfAppliance", nil
-	if _, b, err = ConfigFromGraph(g); err != nil || b.Target != TargetAppliance || b.Echo != "" {
-		t.Errorf("masked appliance: %v, target %s, echo %q", err, b.Target, b.Echo)
+	if cfg, b, err = ConfigFromGraph(g); err != nil || b.Target != TargetAppliance || b.Echo != "" ||
+		cfg.MaxActions != 1<<14 || cfg.MaxPolicies != 2048 {
+		t.Errorf("masked appliance: %v, target %s, echo %q, pools %d/%d",
+			err, b.Target, b.Echo, cfg.MaxActions, cfg.MaxPolicies)
 	}
 	g.Modules[0].Class, g.Modules[0].Arg = "UpfSessionAppliance", testArg(t, `{"session": {"max_actions": 17}}`)
 	if _, _, err := ConfigFromGraph(g); err == nil {
@@ -343,8 +345,23 @@ func TestSessionMajorPoolsFitTheModule(t *testing.T) {
 		t.Fatal(err)
 	}
 	if b.Target != TargetSessionMajor || cfg.MaxActions != 2262144 || cfg.MaxPolicies != 65536 ||
-		cfg.MaxMeters != sessions*4 || cfg.MaxTEIDs != 2097152 {
+		cfg.MaxMeters != sessions*4+1 || cfg.MaxTEIDs != 2097152 {
 		t.Errorf("target %s pools action/policy/meter/teid %d/%d/%d/%d", b.Target,
+			cfg.MaxActions, cfg.MaxPolicies, cfg.MaxMeters, cfg.MaxTEIDs)
+	}
+}
+
+// TestSessionMajorPoolDefaults: zero arguments use the module's defaults.
+func TestSessionMajorPoolDefaults(t *testing.T) {
+	g := bess.Graph{Modules: []bess.GraphModule{{Name: "upf", Class: "UpfSessionAppliance",
+		Arg: testArg(t, `{}`)}}}
+	cfg, _, err := ConfigFromGraph(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MaxActions != 65536 || cfg.MaxPolicies != 65536 || cfg.MaxTEIDs != 65536 ||
+		cfg.MaxMeters != 2*65536*4+1 {
+		t.Errorf("pools action/policy/meter/teid %d/%d/%d/%d",
 			cfg.MaxActions, cfg.MaxPolicies, cfg.MaxMeters, cfg.MaxTEIDs)
 	}
 }
@@ -363,6 +380,15 @@ func TestTheGraphPolicyPoolIsIndependent(t *testing.T) {
 	}
 	if cfg.MaxActions != 1<<15 || cfg.MaxPolicies != 512 {
 		t.Errorf("actions %d, policies %d", cfg.MaxActions, cfg.MaxPolicies)
+	}
+	delete(g.Capacity, "atsss/policies")
+	module(&g, "atsss").Arg = testArg(t, `{"tunnel_attr": "tunnel_id", "capacity": 1024}`)
+	if cfg, _, err = ConfigFromGraph(g); err != nil || cfg.MaxActions != 1<<15 || cfg.MaxPolicies != 1024 {
+		t.Errorf("argument fallback: %v, actions %d, policies %d", err, cfg.MaxActions, cfg.MaxPolicies)
+	}
+	module(&g, "atsss").Arg = testArg(t, `{"tunnel_attr": "tunnel_id"}`)
+	if cfg, _, err = ConfigFromGraph(g); err != nil || cfg.MaxPolicies != 65536 {
+		t.Errorf("default fallback: %v, policies %d", err, cfg.MaxPolicies)
 	}
 }
 
