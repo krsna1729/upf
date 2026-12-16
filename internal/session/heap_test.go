@@ -39,6 +39,9 @@ func countedEstablishment(cpSEID uint64, ueIP string) *message.SessionEstablishm
 // of the limit), so it is pinned here, per session, over enough sessions that
 // the compiler's own maps are amortised.
 func TestASessionHoldsAtMostItsBytes(t *testing.T) {
+	if testing.Short() || raceEnabled {
+		t.Skip("heap measurement: the race detector's shadow inflates retained bytes")
+	}
 	const n = 20000
 	runtime.GC()
 	var before, after runtime.MemStats
@@ -150,6 +153,9 @@ func establishCounted(t *testing.T, c *Compiler, n int) []uint64 {
 // no such option: AVX-512 is its baseline, and this test would read the
 // dense figure there.
 func TestASessionIsFewObjectsTheCollectorBarelyScans(t *testing.T) {
+	if testing.Short() || raceEnabled {
+		t.Skip("collector scan measurement: the race detector's shadow changes the heap")
+	}
 	if os.Getenv(perObjectScanEnv) == "" {
 		godebug := "cpu.avx512vl=off"
 		if v := os.Getenv("GODEBUG"); v != "" {
