@@ -3148,6 +3148,43 @@
     },
     "state": "ok"
    }
+  },
+  {
+   "id": "status-51",
+   "scope": "status",
+   "evidence": [
+    "TestReportToUsesOwningAssociationAndRedirectsAfterHeartbeatFailure",
+    "TestFSEIDAddressesUseTheFailedPeersFamily"
+   ],
+   "part": "messages",
+   "title": "a redirected MPAS session report names the previous SMF's address in the CP F-SEID",
+   "statement": "At least one of V4 and V6 shall be set to \"1\" in the F-SEID IE; when sending a redirected request the UP function sets the SEID field to zero and includes the CP F-SEID assigned by the previous SMF.",
+   "detail": "On a heartbeat failure in one SMF of a set, ReportTo redirects Session Report Requests to a surviving SMF of the same set. The CP F-SEID IE carries the failed SMF's UDP endpoint address (IPv4 or IPv6) and SEID; without an address a strict third-party SMF can reject the redirected report (TS 29.244 5.22.3 point 6, 8.2.37).",
+   "group": "reports",
+   "messages": [
+    "PFCP Session Report"
+   ],
+   "message": "PFCP Session Report",
+   "kind": "conformance",
+   "clause": "8.2.37",
+   "spec": "TS 29.244",
+   "spec_version": "16.9.1",
+   "release": "16",
+   "file": "docs/spec/29.244-v16.9.1.txt",
+   "message_spec": "TS 29.244",
+   "message_spec_version": "16.9.1",
+   "message_clause": "5.22.3",
+   "result": {
+    "evidence": {
+     "TestReportToUsesOwningAssociationAndRedirectsAfterHeartbeatFailure": {
+      "state": "ok"
+     },
+     "TestFSEIDAddressesUseTheFailedPeersFamily": {
+      "state": "ok"
+     }
+    },
+    "state": "ok"
+   }
   }
  ],
  "aliases": {

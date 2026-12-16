@@ -176,6 +176,36 @@ func TestNodePathReportsUseAssociatedSMFAndCorrelateResponses(t *testing.T) {
 	}
 }
 
+func TestFSEIDAddressesUseTheFailedPeersFamily(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		addr   *net.UDPAddr
+		wantV4 string
+		wantV6 string
+	}{
+		{name: "IPv4", addr: &net.UDPAddr{IP: net.ParseIP("192.0.2.10"), Port: 8805}, wantV4: "192.0.2.10"},
+		{name: "IPv6", addr: &net.UDPAddr{IP: net.ParseIP("2001:db8::10"), Port: 8805}, wantV6: "2001:db8::10"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v4, v6 := fseidAddresses(tc.addr)
+			if tc.wantV4 == "" {
+				if v4 != nil {
+					t.Errorf("IPv4 address = %v, want none", v4)
+				}
+			} else if !v4.Equal(net.ParseIP(tc.wantV4)) {
+				t.Errorf("IPv4 address = %v, want %s", v4, tc.wantV4)
+			}
+			if tc.wantV6 == "" {
+				if v6 != nil {
+					t.Errorf("IPv6 address = %v, want none", v6)
+				}
+			} else if !v6.Equal(net.ParseIP(tc.wantV6)) {
+				t.Errorf("IPv6 address = %v, want %s", v6, tc.wantV6)
+			}
+		})
+	}
+}
+
 func TestNodePathReportStopsAtItsRetryLimit(t *testing.T) {
 	s, err := New(Config{NodeID: "192.0.2.1", Listen: "127.0.0.1:0", ReportTimeout: 2 * time.Millisecond, ReportRetries: 2,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})

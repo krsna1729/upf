@@ -216,6 +216,14 @@ type peer struct {
 	pending     *pending
 }
 
+// failedSMF is one SMF whose association was lost by heartbeat timeout while
+// another SMF of its set remained. Reports for its sessions redirect to the
+// survivor and carry the failed SMF's address in the CP F-SEID IE.
+type failedSMF struct {
+	smfSet string
+	addr   net.Addr
+}
+
 // pending is a heartbeat request this node sent and has no answer to yet.
 type pending struct {
 	seq    uint32
@@ -257,7 +265,7 @@ type Server struct {
 
 	mu          sync.Mutex
 	peers       map[string]*peer
-	failedSets  map[string]string // association key -> SMF Set ID when heartbeat lost but other SMFs remain
+	failedSets  map[string]failedSMF // association key -> failed SMF when another remains
 	ending      bool
 	seq         uint32
 	generation  uint64
@@ -343,7 +351,7 @@ func New(cfg Config) (*Server, error) {
 		features:   ie.NewUPFunctionFeatures(cfg.UPFunctionFeatures[0], cfg.UPFunctionFeatures[1], cfg.UPFunctionFeatures[2], cfg.UPFunctionFeatures[3]),
 		recovery:   ie.NewRecoveryTimeStamp(stamp),
 		peers:      map[string]*peer{},
-		failedSets: map[string]string{},
+		failedSets: map[string]failedSMF{},
 		reports:    map[uint32]*reportWait{},
 		wake:       make(chan struct{}, 1),
 		done:       make(chan struct{}),
@@ -585,7 +593,7 @@ func sequenceNumber(b []byte) uint32 {
 // The answer carries the Update BAR the response did, if any (5.2.4.1): the
 // session layer applies it to the session the report came from, so this call
 // returns it rather than reading it and dropping it.
-func (s *Server) reportPeer(peerKey string, seid uint64) (*peer, bool, error) {
+func (s *Server) reportPeer(peerKey string, seid uint64) (*peer, bool, net.Addr, error) {
 	var key string
 	var resolved bool
 	if peerKey != "" {
@@ -595,22 +603,22 @@ func (s *Server) reportPeer(peerKey string, seid uint64) (*peer, bool, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	find := func(key string) (*peer, bool) {
+	find := func(key string) (*peer, bool, net.Addr) {
 		if p := s.peers[key]; p != nil && p.addr != nil {
-			return p, false
+			return p, false, nil
 		}
-		if set := s.failedSets[key]; set != "" {
+		if failed := s.failedSets[key]; failed.smfSet != "" {
 			for _, p := range s.peers {
-				if p.addr != nil && p.smfSet == set {
-					return p, true
+				if p.addr != nil && p.smfSet == failed.smfSet {
+					return p, true, failed.addr
 				}
 			}
 		}
-		return nil, false
+		return nil, false, nil
 	}
 	if resolved {
-		if p, redirected := find(key); p != nil {
-			return p, redirected, nil
+		if p, redirected, failedAddr := find(key); p != nil {
+			return p, redirected, failedAddr, nil
 		}
 	}
 	// One association is the pre-MPAS case; a report without an owning peer
@@ -618,16 +626,16 @@ func (s *Server) reportPeer(peerKey string, seid uint64) (*peer, bool, error) {
 	if !resolved && len(s.peers) == 1 {
 		for _, p := range s.peers {
 			if p.addr != nil {
-				return p, false, nil
+				return p, false, nil, nil
 			}
 		}
 	}
 	if len(s.peers) == 0 {
 		// 7.5.8.2: a report exists on an association. Sending one to nobody
 		// would be a report the SMF never hears.
-		return nil, false, errors.New("n4: no CP function is associated")
+		return nil, false, nil, errors.New("n4: no CP function is associated")
 	}
-	return nil, false, fmt.Errorf("n4: no association owns CP F-SEID %#x", seid)
+	return nil, false, nil, fmt.Errorf("n4: no association owns CP F-SEID %#x", seid)
 }
 
 // Report sends a Session Report Request for the sole association, or for the
@@ -645,9 +653,17 @@ func (s *Server) ReportTo(ctx context.Context, peer string, seid uint64, ies ...
 	if s.conn == nil {
 		return ReportAnswer{}, errors.New("n4: the socket is not bound")
 	}
-	target, redirect, err := s.reportPeer(peer, seid)
+	target, redirect, failedAddr, err := s.reportPeer(peer, seid)
 	if err != nil {
 		return ReportAnswer{}, err
+	}
+	var redirectIE *ie.IE
+	if redirect {
+		v4, v6 := fseidAddresses(failedAddr)
+		if v4 == nil && v6 == nil {
+			return ReportAnswer{}, errors.New("n4: redirected CP F-SEID has no IP address")
+		}
+		redirectIE = ie.NewFSEID(seid, v4, v6)
 	}
 	s.mu.Lock()
 	if s.peers[target.key] != target || target.addr == nil {
@@ -669,7 +685,7 @@ func (s *Server) ReportTo(ctx context.Context, peer string, seid uint64, ies ...
 	reqIEs := ies
 	if redirect {
 		headerSEID = 0
-		reqIEs = append([]*ie.IE{ie.NewFSEID(seid, nil, nil)}, ies...)
+		reqIEs = append([]*ie.IE{redirectIE}, ies...)
 	}
 	req := message.NewSessionReportRequest(0, 0, headerSEID, seq, 0, reqIEs...)
 	for try := 1; ; try++ {
@@ -692,6 +708,23 @@ func (s *Server) ReportTo(ctx context.Context, peer string, seid uint64, ies ...
 				"seid", seid, "try", try, "to", to)
 		}
 	}
+}
+
+// fseidAddresses gives the IPv4 or IPv6 address a CP F-SEID IE must carry
+// (TS 29.244 8.2.37). The failed SMF's UDP endpoint is the address it used
+// for PFCP and where the UP function sent its requests before the failure.
+func fseidAddresses(addr net.Addr) (v4, v6 net.IP) {
+	udp, ok := addr.(*net.UDPAddr)
+	if !ok || udp == nil || udp.IP == nil {
+		return nil, nil
+	}
+	if ip4 := udp.IP.To4(); ip4 != nil {
+		return ip4, nil
+	}
+	if ip6 := udp.IP.To16(); ip6 != nil {
+		return nil, ip6
+	}
+	return nil, nil
 }
 
 // onReportResponse hands the CP function's answer to the Report call waiting
@@ -872,8 +905,8 @@ func (s *Server) onAssociationRelease(req *message.AssociationReleaseRequest, fr
 			}
 		}
 		if !still {
-			for k, st := range s.failedSets {
-				if st == set {
+			for k, entry := range s.failedSets {
+				if entry.smfSet == set {
 					failed = append(failed, k)
 					delete(s.failedSets, k)
 				}
@@ -1328,7 +1361,7 @@ func (s *Server) fire(peer *peer, act action) {
 		}
 		s.removePeerLocked(peer)
 		if otherOfSet {
-			s.failedSets[key] = set
+			s.failedSets[key] = failedSMF{smfSet: set, addr: peer.addr}
 			s.mu.Unlock()
 			s.signal()
 			s.log.Warn("n4: PFCP peer gone; another SMF of its set remains",
@@ -1337,8 +1370,8 @@ func (s *Server) fire(peer *peer, act action) {
 		}
 		ended := []string{key}
 		if set != "" {
-			for k, st := range s.failedSets {
-				if st == set {
+			for k, failed := range s.failedSets {
+				if failed.smfSet == set {
 					ended = append(ended, k)
 					delete(s.failedSets, k)
 				}
