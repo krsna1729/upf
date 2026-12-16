@@ -64,11 +64,12 @@ The code is not in question.
 
 - **status-11** · TS 29.244 V16.9.1 · no clause — a deleted session's id is not reused until the dataplane retires it · test · lane
 
-### Session Report · TS 29.244 V16.9.1 §7.5.8 · 4 claims (4 ok)
+### Session Report · TS 29.244 V16.9.1 §7.5.8 · 5 claims (5 ok)
 
 - **status-34** · TS 29.244 V16.9.1 §5.2.2.2.1 — a usage report's window is the one the tick decided, not the send time · test ×2
 - **status-21** · TS 29.244 V16.9.1 §5.2.2.3.1 — the Session Deletion Response reports each URR's usage · live test · lane
 - **status-27** · TS 29.244 V16.9.1 §8.2.26 — NOCP decides the Downlink Data Report; BUFF alone buffers silently · test
+- **status-51** · TS 29.244 V16.9.1 §8.2.37 — a redirected MPAS session report names the previous SMF's address in the CP F-SEID · test ×2
 - **status-30** · TS 29.244 V16.9.1 §8.2.41 — the Usage Report Trigger is octets 5-7 of its IE · test
 
 ### Shared information elements · TS 29.244 V16.9.1 §8.2 · 12 claims (12 ok)

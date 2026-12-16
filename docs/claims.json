@@ -3162,9 +3162,9 @@
    "detail": "On a heartbeat failure in one SMF of a set, ReportTo redirects Session Report Requests to a surviving SMF of the same set. The CP F-SEID IE carries the failed SMF's UDP endpoint address (IPv4 or IPv6) and SEID; without an address a strict third-party SMF can reject the redirected report (TS 29.244 5.22.3 point 6, 8.2.37).",
    "group": "reports",
    "messages": [
-    "PFCP Session Report"
+    "Session Report"
    ],
-   "message": "PFCP Session Report",
+   "message": "Session Report",
    "kind": "conformance",
    "clause": "8.2.37",
    "spec": "TS 29.244",
@@ -3173,7 +3173,7 @@
    "file": "docs/spec/29.244-v16.9.1.txt",
    "message_spec": "TS 29.244",
    "message_spec_version": "16.9.1",
-   "message_clause": "5.22.3",
+   "message_clause": "7.5.8",
    "result": {
     "evidence": {
      "TestReportToUsesOwningAssociationAndRedirectsAfterHeartbeatFailure": {
