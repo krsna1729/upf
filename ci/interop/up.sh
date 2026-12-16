@@ -124,7 +124,8 @@ else
     # sockets are root-owned 0755, so the unprivileged upfd cannot connect.
     # This rig's sockets live in its own state directory: hand them to the
     # invoking user before upfd starts.
-    sudo -n chown "$(id -u):$(id -g)" "$STATE"/end-marker.sock.* 2>/dev/null || true
+    sudo -n chown "$(id -u):$(id -g)" "$STATE"/end-marker.sock.* ||
+      die "handing the marker sockets to $(id -un) failed"
   fi
   log "bessd up on 127.0.0.1:$BESS_PORT, target $UPF_TARGET, graph $(basename "$GRAPH") applied"
 fi
