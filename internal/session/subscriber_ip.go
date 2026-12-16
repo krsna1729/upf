@@ -431,10 +431,31 @@ func (c *Compiler) dropUEAllocsAfter(s *Session, n int) {
 	}
 }
 
+// ueAllocStillUsed reports whether p's compiled selector names the address or
+// prefix key owns. A PDR with no UE IP Address IE of its own inherits the
+// session's selector (compile), so it still uses an allocation requested by
+// another PDR of the same session.
+func (c *Compiler) ueAllocStillUsed(key ueAllocKey, p *pdr) bool {
+	switch key.family {
+	case 4:
+		a := p.ueIP()
+		return a.IsValid() && a.Is4() && key == ue4Key(key.instance, a.Unmap())
+	case 6:
+		for prefix := range c.st.ue6Prefixes(p.ue6) {
+			if prefix.Addr().Is6() && key == ue6Key(key.instance, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // rebuildUEAllocs reconciles the pool ownership after a modification landed:
-// an address no PDR of the session names any more goes back to the pool. The
+// an address no PDR of the session names any more goes back to the pool. A
+// PDR that inherits the session selector keeps the allocation it uses. The
 // caller holds c.mu.
 func (c *Compiler) rebuildUEAllocs(s *Session) {
+	old := slices.Clone(s.rare().ueAllocs)
 	c.releaseUEAllocs(s)
 	if c.cfg.Instances == nil {
 		return
@@ -450,6 +471,11 @@ func (c *Compiler) rebuildUEAllocs(s *Session) {
 				if prefix.Addr().Is6() {
 					c.takeUEAlloc(s, ue6Key(instance, prefix))
 				}
+			}
+		}
+		for _, key := range old {
+			if c.ueAllocStillUsed(key, p) {
+				c.takeUEAlloc(s, key)
 			}
 		}
 	}

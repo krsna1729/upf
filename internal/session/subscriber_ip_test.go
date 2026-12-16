@@ -301,6 +301,58 @@ func TestUPAllocationReleasesOnDeletion(t *testing.T) {
 	}
 }
 
+func TestUPAllocationStaysWhileInheritedPDRUsesIt(t *testing.T) {
+	pools, err := routing.New([]routing.Interface{{
+		Instance: "internet", Domain: 0, NextHop: 1,
+		Pool: []netip.Prefix{netip.MustParsePrefix("10.45.0.0/30")},
+	}}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := subscriberIPConfig()
+	cfg.Instances = pools
+	c := New(cfg, &recorder{}, quietLogger())
+	// PDR 2 carries no UE IP Address IE and inherits the address PDR 1 asked
+	// the UPF to allocate.
+	req1 := message.NewSessionEstablishmentRequest(0, 0, 0x8141, 1, 0,
+		ie.NewFSEID(0x8141, nil, nil),
+		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100),
+			ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceAccess),
+				ie.NewNetworkInstance("internet"),
+				testFTEID(0), ie.NewUEIPAddress(0x10, "", "", 0, 0)),
+			ie.NewFARID(1)),
+		ie.NewCreatePDR(ie.NewPDRID(2), ie.NewPrecedence(200),
+			ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceAccess),
+				ie.NewNetworkInstance("internet"), testFTEID(0)),
+			ie.NewFARID(1)),
+		ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(applyForw),
+			ie.NewForwardingParameters(ie.NewDestinationInterface(ie.DstInterfaceCore),
+				ie.NewNetworkInstance("internet"))))
+	resp1, ok := c.Establish(req1).(*message.SessionEstablishmentResponse)
+	if !ok {
+		t.Fatalf("establishment with inherited PDR had no session response: %v", resp1)
+	}
+	if got := cause(t, resp1); got != ie.CauseRequestAccepted {
+		t.Fatalf("establishment cause = %d", got)
+	}
+	resp2, ok := c.Establish(upAllocRequest(0x8142, ie.NewUEIPAddress(0x10, "", "", 0, 0))).(*message.SessionEstablishmentResponse)
+	if !ok || cause(t, resp2) != ie.CauseRequestAccepted {
+		t.Fatalf("second establishment was not accepted: %v", resp2)
+	}
+
+	// Removing the PDR that requested allocation leaves PDR 2 using the same
+	// address, so the pool must not hand it to another session.
+	mod := message.NewSessionModificationRequest(0, 0, upFSEID(t, resp1), 2, 0,
+		ie.NewRemovePDR(ie.NewPDRID(1)))
+	if mresp, ok := c.Modify(mod).(*message.SessionModificationResponse); !ok || cause(t, mresp) != ie.CauseRequestAccepted {
+		t.Fatalf("modification removing PDR 1 was not accepted: %v", mresp)
+	}
+	third, ok := c.Establish(upAllocRequest(0x8143, ie.NewUEIPAddress(0x10, "", "", 0, 0))).(*message.SessionEstablishmentResponse)
+	if !ok || cause(t, third) != ie.CauseNoResourcesAvailable {
+		t.Fatalf("establishment with both /30 hosts in use response = %v", third)
+	}
+}
+
 func TestUPAllocationNeedsNetworkInstance(t *testing.T) {
 	pools, err := routing.New([]routing.Interface{{
 		Instance: "internet", Domain: 0, NextHop: 1,
