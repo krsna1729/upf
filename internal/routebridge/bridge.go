@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+// Package routebridge syncs Linux netlink unicast routes into a BESS Router's
+// routes and neighbor bindings. It is the FRR/netlink side of dynamic N6/N9
+// routing: FRR and the kernel own route selection, and this bridge publishes
+// the resulting prefixes into one BESS route domain.
+package routebridge
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"net"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/krsna1729/upf/internal/bess"
+)
+
+// RouteKey is the BESS Router "<router>/routes" key.
+type RouteKey struct {
+	IPv4         string `json:"ipv4,omitempty"`
+	PrefixLength uint32 `json:"prefix_length,omitempty"`
+	Domain       uint32 `json:"domain,omitempty"`
+	IPv6         string `json:"ipv6,omitempty"`
+}
+
+// RouteValue is the BESS Router "<router>/routes" value.
+type RouteValue struct {
+	NextHopID uint32 `json:"next_hop_id,omitempty"`
+}
+
+// NextHopKey is the BESS Router "<router>/neighbors" key.
+type NextHopKey struct {
+	ID uint32 `json:"id"`
+}
+
+// NeighborBinding is the BESS Router "<router>/neighbors" value.
+type NeighborBinding struct {
+	InterfaceID uint32 `json:"interface_id,omitempty"`
+	IPv4        string `json:"ipv4,omitempty"`
+	IPv6        string `json:"ipv6,omitempty"`
+}
+
+// Applier is the BESS control client operation the bridge needs.
+type Applier interface {
+	Apply(ctx context.Context, changes ...bess.Change) error
+}
+
+// Config names the Router resource and the Linux/BESS namespace mapping.
+type Config struct {
+	Router        string
+	Domain        uint32
+	Table         uint32
+	Interfaces    map[string]uint32 // Linux interface name -> Router interface id
+	NextHopBase   uint32
+	InterfaceName func(ifindex int) (string, error)
+}
+
+type routeKey struct {
+	family uint8
+	addr   [16]byte
+	bits   uint8
+	domain uint32
+}
+
+type hopKey struct {
+	family uint8
+	iface  uint32
+	addr   [16]byte
+}
+
+type appliedRoute struct {
+	key   RouteKey
+	value RouteValue
+}
+
+type appliedHop struct {
+	id      uint32
+	binding NeighborBinding
+}
+
+type desiredRoute struct {
+	key   RouteKey
+	value RouteValue
+	hop   hopKey
+}
+
+// Bridge holds the route set last published to BESS and the next-hop ids the
+// bridge allocated. It is safe for one netlink reader and concurrent tests;
+// calls are serialized by mu.
+type Bridge struct {
+	mu            sync.Mutex
+	cfg           Config
+	ap            Applier
+	linux         map[routeKey]Route
+	appliedRoutes map[routeKey]appliedRoute
+	appliedHops   map[hopKey]appliedHop
+	hopIDs        map[hopKey]uint32
+	nextHopID     uint32
+}
+
+// New returns a bridge writing to cfg.Router through ap.
+func New(cfg Config, ap Applier) (*Bridge, error) {
+	if cfg.Router == "" {
+		return nil, fmt.Errorf("routebridge: Router is required")
+	}
+	if ap == nil {
+		return nil, fmt.Errorf("routebridge: Applier is required")
+	}
+	if cfg.NextHopBase == 0 {
+		cfg.NextHopBase = 1024
+	}
+	if cfg.NextHopBase == math.MaxUint32 {
+		return nil, fmt.Errorf("routebridge: NextHopBase is exhausted")
+	}
+	if cfg.Interfaces == nil {
+		cfg.Interfaces = map[string]uint32{}
+	}
+	if cfg.InterfaceName == nil {
+		cfg.InterfaceName = func(ifindex int) (string, error) {
+			iface, err := net.InterfaceByIndex(ifindex)
+			if err != nil {
+				return "", err
+			}
+			return iface.Name, nil
+		}
+	}
+	return &Bridge{
+		cfg:           cfg,
+		ap:            ap,
+		linux:         map[routeKey]Route{},
+		appliedRoutes: map[routeKey]appliedRoute{},
+		appliedHops:   map[hopKey]appliedHop{},
+		hopIDs:        map[hopKey]uint32{},
+		nextHopID:     cfg.NextHopBase,
+	}, nil
+}
+
+// Replace replaces the Linux route snapshot and reconciles BESS.
+func (b *Bridge) Replace(ctx context.Context, routes []Route) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	next := make(map[routeKey]Route, len(routes))
+	for _, r := range routes {
+		if r.Table != b.cfg.Table {
+			continue
+		}
+		if key, ok := b.routeKeyOf(r); ok {
+			next[key] = r
+		}
+	}
+	b.linux = next
+	return b.reconcileLocked(ctx)
+}
+
+// ApplyEvent applies one netlink route change and reconciles BESS.
+func (b *Bridge) ApplyEvent(ctx context.Context, ev Event) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	r := ev.Route
+	if r.Table != b.cfg.Table {
+		return nil
+	}
+	key, ok := b.routeKeyOf(r)
+	if !ok {
+		return nil
+	}
+	if ev.Delete {
+		delete(b.linux, key)
+	} else {
+		b.linux[key] = r
+	}
+	return b.reconcileLocked(ctx)
+}
+
+func (b *Bridge) routeKeyOf(r Route) (routeKey, bool) {
+	if !r.Prefix.IsValid() {
+		return routeKey{}, false
+	}
+	if r.Family == 4 && !r.Prefix.Addr().Is4() {
+		return routeKey{}, false
+	}
+	if r.Family == 6 && (!r.Prefix.Addr().Is6() || r.Prefix.Addr().Is4In6()) {
+		return routeKey{}, false
+	}
+	if r.Family != 4 && r.Family != 6 {
+		return routeKey{}, false
+	}
+	k := routeKey{family: r.Family, bits: uint8(r.Prefix.Bits()), domain: b.cfg.Domain}
+	if r.Family == 4 {
+		a := r.Prefix.Addr().As4()
+		copy(k.addr[:], a[:])
+	} else {
+		k.addr = r.Prefix.Addr().As16()
+	}
+	return k, true
+}
+
+func addr16(a netip.Addr) [16]byte {
+	var out [16]byte
+	if a.Is4() {
+		v := a.As4()
+		copy(out[:], v[:])
+		return out
+	}
+	return a.As16()
+}
+
+func (b *Bridge) translate(r Route) (desiredRoute, hopKey, NeighborBinding, bool) {
+	if r.Type != 0 && r.Type != rtnUnicast {
+		return desiredRoute{}, hopKey{}, NeighborBinding{}, false
+	}
+	if r.OIF <= 0 {
+		return desiredRoute{}, hopKey{}, NeighborBinding{}, false
+	}
+	name, err := b.cfg.InterfaceName(r.OIF)
+	if err != nil {
+		return desiredRoute{}, hopKey{}, NeighborBinding{}, false
+	}
+	ifaceID, ok := b.cfg.Interfaces[name]
+	if !ok || ifaceID == 0 {
+		return desiredRoute{}, hopKey{}, NeighborBinding{}, false
+	}
+	gw := r.Gateway
+	if !gw.IsValid() {
+		if r.Prefix.Bits() != r.Prefix.Addr().BitLen() {
+			// A connected prefix has no next-hop address; Router resolves
+			// neighbors per binding, so it cannot name the whole prefix.
+			return desiredRoute{}, hopKey{}, NeighborBinding{}, false
+		}
+		gw = r.Prefix.Addr()
+	}
+	if gw.Zone() != "" || gw.Is4() != (r.Family == 4) || !gw.IsValid() || gw.IsUnspecified() {
+		return desiredRoute{}, hopKey{}, NeighborBinding{}, false
+	}
+	hk := hopKey{family: r.Family, iface: ifaceID, addr: addr16(gw)}
+	binding := NeighborBinding{InterfaceID: ifaceID}
+	if gw.Is4() {
+		binding.IPv4 = gw.String()
+	} else {
+		binding.IPv6 = gw.String()
+	}
+	var key RouteKey
+	if r.Family == 4 {
+		key = RouteKey{IPv4: r.Prefix.Addr().String(), PrefixLength: uint32(r.Prefix.Bits()), Domain: b.cfg.Domain}
+	} else {
+		key = RouteKey{IPv6: r.Prefix.Addr().String(), PrefixLength: uint32(r.Prefix.Bits()), Domain: b.cfg.Domain}
+	}
+	return desiredRoute{key: key, hop: hk}, hk, binding, true
+}
+
+func routeSortKey(r RouteKey) string {
+	return fmt.Sprintf("%d:%s%s:%010d:%010d", r.Domain, r.IPv4, r.IPv6, r.PrefixLength, 0)
+}
+
+func hopSortKey(h hopKey) string {
+	return fmt.Sprintf("%d:%010d:%x", h.family, h.iface, h.addr)
+}
+
+func (b *Bridge) reconcileLocked(ctx context.Context) error {
+	desired := make(map[routeKey]desiredRoute, len(b.linux))
+	desiredHops := make(map[hopKey]NeighborBinding)
+	for _, r := range b.linux {
+		d, hk, binding, ok := b.translate(r)
+		if !ok {
+			continue
+		}
+		rk, ok := b.routeKeyOf(r)
+		if !ok {
+			continue
+		}
+		desired[rk] = d
+		desiredHops[hk] = binding
+	}
+
+	hopKeys := make([]hopKey, 0, len(desiredHops))
+	for hk := range desiredHops {
+		hopKeys = append(hopKeys, hk)
+	}
+	slices.SortFunc(hopKeys, func(a, b hopKey) int { return strings.Compare(hopSortKey(a), hopSortKey(b)) })
+
+	var changes []bess.Change
+	for _, hk := range hopKeys {
+		id, ok := b.hopIDs[hk]
+		if !ok {
+			if b.nextHopID == math.MaxUint32 {
+				return fmt.Errorf("routebridge: next-hop id space exhausted")
+			}
+			id = b.nextHopID
+			b.nextHopID++
+			b.hopIDs[hk] = id
+		}
+		if old, ok := b.appliedHops[hk]; ok && old.id == id && old.binding == desiredHops[hk] {
+			continue
+		}
+		changes = append(changes, bess.Change{
+			Resource: b.cfg.Router + "/neighbors",
+			Key:      bess.Fields(NextHopKey{ID: id}),
+			Value:    bess.Fields(desiredHops[hk]),
+		})
+	}
+
+	// Route deletes and upserts after neighbor upserts, in deterministic order.
+	routeKeys := make([]routeKey, 0, len(desired))
+	for rk := range desired {
+		routeKeys = append(routeKeys, rk)
+	}
+	slices.SortFunc(routeKeys, func(a, b routeKey) int {
+		da, db := desired[a], desired[b]
+		return strings.Compare(routeSortKey(da.key), routeSortKey(db.key))
+	})
+	for _, rk := range routeKeys {
+		d := desired[rk]
+		id := b.hopIDs[d.hop]
+		d.value = RouteValue{NextHopID: id}
+		old, ok := b.appliedRoutes[rk]
+		if ok && old.value == d.value {
+			continue
+		}
+		changes = append(changes, bess.Change{
+			Resource: b.cfg.Router + "/routes",
+			Key:      bess.Fields(d.key),
+			Value:    bess.Fields(d.value),
+		})
+	}
+	var erased []routeKey
+	for rk := range b.appliedRoutes {
+		if _, ok := desired[rk]; !ok {
+			erased = append(erased, rk)
+		}
+	}
+	slices.SortFunc(erased, func(x, y routeKey) int {
+		return strings.Compare(routeSortKey(b.appliedRoutes[x].key), routeSortKey(b.appliedRoutes[y].key))
+	})
+	for _, rk := range erased {
+		old := b.appliedRoutes[rk]
+		changes = append(changes, bess.Change{
+			Resource: b.cfg.Router + "/routes",
+			Key:      bess.Fields(old.key),
+			Value:    nil,
+		})
+	}
+	if len(changes) != 0 {
+		if err := b.ap.Apply(ctx, changes...); err != nil {
+			return fmt.Errorf("routebridge: applying routes: %w", err)
+		}
+		// The transaction landed: record every desired route with the id
+		// allocated above, and drop the erased routes.
+		for rk, d := range desired {
+			b.appliedRoutes[rk] = appliedRoute{key: d.key, value: RouteValue{NextHopID: b.hopIDs[d.hop]}}
+		}
+		for _, rk := range erased {
+			delete(b.appliedRoutes, rk)
+		}
+		for _, hk := range hopKeys {
+			b.appliedHops[hk] = appliedHop{id: b.hopIDs[hk], binding: desiredHops[hk]}
+		}
+	}
+
+	// Unbind hops no route names any more. Router refuses an unbind while a
+	// route still references the hop, so this is a second transaction after
+	// the route erases landed.
+	var orphanHops []hopKey
+	for hk := range b.appliedHops {
+		if _, ok := desiredHops[hk]; !ok {
+			orphanHops = append(orphanHops, hk)
+		}
+	}
+	if len(orphanHops) != 0 {
+		slices.SortFunc(orphanHops, func(a, b hopKey) int { return strings.Compare(hopSortKey(a), hopSortKey(b)) })
+		var unbind []bess.Change
+		for _, hk := range orphanHops {
+			old := b.appliedHops[hk]
+			unbind = append(unbind, bess.Change{
+				Resource: b.cfg.Router + "/neighbors",
+				Key:      bess.Fields(NextHopKey{ID: old.id}),
+				Value:    nil,
+			})
+		}
+		if err := b.ap.Apply(ctx, unbind...); err != nil {
+			return fmt.Errorf("routebridge: unbinding next hops: %w", err)
+		}
+		for _, hk := range orphanHops {
+			delete(b.appliedHops, hk)
+			delete(b.hopIDs, hk)
+		}
+	}
+	return nil
+}

@@ -100,7 +100,10 @@ lane shortens the resolver timers (reachable lifetime 1 s, three probes
   forwards non-IPv4 frames without a hop-count change. The deployed inner PDR
   fields are IPv4; outer transport routing supports IPv4 and IPv6.
 - Route resources are static graph configuration in this deployment. The UPF
-  has no routing protocol, RIB or PFCP-driven route update path.
+  has no routing protocol, RIB or PFCP-driven route update path. The optional
+  `cmd/routebridge` service mirrors Linux unicast routes (for example routes
+  selected by FRR) into one Router route domain; see
+  [route bridge](route-bridge.md).
 - `UpfArpResponder` answers IPv4 ARP for the N6 interface and active UE
   addresses. `Vif` answers Neighbor Solicitations for its own interface
   address; the graph does not provide proxy NDP for the UE pool.
