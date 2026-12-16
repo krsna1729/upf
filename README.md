@@ -275,8 +275,9 @@ See the [evidence register](docs/claims.md) for the latest test and lane results
   remain open (`status-38`).
 - Live deletion usage: the SMF received a termination usage report for the
   session's URR (`ci/session-report.sh`).
-- Real-SMF interop: stock free5GC v4.3.0, unshimmed, through establishment,
-  traffic and deletion for two UEs (`docs/interop.md`).
+- Real-SMF interop: stock free5GC v4.3.0, unshimmed, and OAI v2.2.2, through
+  establishment, traffic and deletion for two UEs; OAI's moving Recovery Time
+  Stamp is handled by a test-only peer shim (`docs/interop.md`).
 - Competitive mean over twelve compliance blocks: **90**.
 
 The register also includes the competitive matrix and its per-cell audit.
