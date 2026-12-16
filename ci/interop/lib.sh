@@ -23,11 +23,16 @@ export UPF_TARGET
 IX=${IX:-$ROOT/build/run/interop}
 STATE=$IX/state               # pid files, exit statuses, the picked ports
 LOGS=$IX/logs                 # one log per process / container
-CONF=$IX/conf                 # rendered NF configs (deploy/interop/free5gc/*.yaml with the @..@ filled in)
+CORE=${CORE:-free5gc}          # free5gc | oai (the 5GC SMF on N4)
+CONF=$IX/conf/$CORE           # rendered NF configs for the selected core
 CERT=$IX/cert                 # the free5gc-compose sample certs, fetched once
 BIN=$IX/bin
 
 PREFIX=upf-interop
+case "$CORE" in
+  free5gc|oai) ;;
+  *) echo "interop: CORE must be free5gc or oai" >&2; exit 2 ;;
+esac
 NET=$PREFIX-net
 BRIDGE=${BRIDGE:-upfinterop0}
 # A /24 of its own: not docker's default 172.17/16, not podman's 10.88/16, not
@@ -46,12 +51,29 @@ GRAPH=${GRAPH:-$DEFAULT_GRAPH}
 PLUG=${PLUG:-$ROOT/datapath/build}
 CERT_URL=https://raw.githubusercontent.com/free5gc/free5gc-compose/master/cert
 
-IMSI=${IMSI:-imsi-208930000000001}
-IMSI2=${IMSI2:-imsi-208930000000002}
+case "$CORE" in
+  free5gc)
+    DEFAULT_IMSI=imsi-208930000000001
+    DEFAULT_IMSI2=imsi-208930000000002
+    DEFAULT_PLMN=20893
+    GNB_ALIAS=gnb.free5gc.org
+    SMF_CTR=$PREFIX-smf ;;
+  oai)
+    DEFAULT_IMSI=imsi-208950000000001
+    DEFAULT_IMSI2=imsi-208950000000002
+    DEFAULT_PLMN=20895
+    GNB_ALIAS=gnb.oai
+    SMF_CTR=$PREFIX-oai-smf
+    OAI_IMAGE=${OAI_IMAGE:-oaisoftwarealliance/oai-smf:v2.2.2}
+    OAI_AMF_IMAGE=${OAI_AMF_IMAGE:-oaisoftwarealliance/oai-amf:v2.2.2}
+    MYSQL_IMAGE=${MYSQL_IMAGE:-mysql:9.0} ;;
+esac
+IMSI=${IMSI:-$DEFAULT_IMSI}
+IMSI2=${IMSI2:-$DEFAULT_IMSI2}
 # The second UE (ci/interop/ue.sh) is on by default; SECOND_UE=0 runs the
 # original one-UE environment.
 SECOND_UE=${SECOND_UE:-1}
-PLMN=${PLMN:-20893}
+PLMN=${PLMN:-$DEFAULT_PLMN}
 
 # DATAPLANE=1: real packets through bessd. Everything below is fixed -- names,
 # addresses, MACs -- so a run is the same run every time, and every piece is a

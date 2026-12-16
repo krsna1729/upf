@@ -16,6 +16,7 @@
 # already running. down.sh undoes exactly this.
 #
 #   ci/interop/up.sh
+#   CORE=oai ci/interop/up.sh   # OAI v2.2.2 simple AMF/SMF instead of free5GC
 #   SMF_NODE_ID_FQDN=1 ci/interop/up.sh   # the SMF's Node ID as its FQDN, as the stock config has it
 #   SHIM=1 ci/interop/up.sh                   # diagnostic: repair upfd's establishment response (n4shim)
 #   SUBSCRIBER=subscriber-flows.json ci/interop/up.sh   # two PCC flow rules: SDF filters and QER/QFI per rule
@@ -53,28 +54,61 @@ fi
 ip -4 addr show dev "$BRIDGE" 2>/dev/null | grep -q "inet $UPF_IP/" || die "$BRIDGE does not carry $UPF_IP"
 
 # --- certificates, configs ------------------------------------------------
-# The free5gc-compose sample certificates: public test material, fetched once.
-mkdir -p "$CERT"
-if [ ! -s "$CERT/root.pem" ]; then
-  for f in root nrf amf ausf nssf pcf smf udm udr chf; do
-    for e in pem key; do curl -fsS --max-time 30 "$CERT_URL/$f.$e" -o "$CERT/$f.$e" || die "fetching cert $f.$e"; done
-  done
-  log "fetched the sample certificates into $CERT"
-fi
-SMF_NODE_ID=$SMF_IP
-[ -n "${SMF_NODE_ID_FQDN:-}" ] && SMF_NODE_ID=smf.free5gc.org
-# The stock SMF reports usage every 10 s / 1000 bytes through URRs that carry
-# Measurement Information; URR_PERIOD=0 URR_THRESHOLD=0 makes it create none.
-URR_PERIOD=${URR_PERIOD:-10}
-URR_THRESHOLD=${URR_THRESHOLD:-1000}
 # The N3 address the SMF hands the gNB: the UPF's own, which with real packets
 # is the N3 port's address (.2), not the bridge's (.1, the host's, and N4's).
 UPF_N3=$UPF_IP
 [ -n "$DATAPLANE" ] && UPF_N3=$N3_IP
-for f in "$ROOT"/deploy/interop/free5gc/*.yaml; do
-  sed -e "s|@SMF_IP@|$SMF_IP|g" -e "s|@UPF_IP@|$UPF_IP|g" -e "s|@UPF_N3_IP@|$UPF_N3|g" -e "s|@SMF_NODE_ID@|$SMF_NODE_ID|g" \
-    -e "s|@URR_PERIOD@|$URR_PERIOD|g" -e "s|@URR_THRESHOLD@|$URR_THRESHOLD|g" "$f" >"$CONF/$(basename "$f")"
-done
+if [ "$CORE" = free5gc ]; then
+  # The free5gc-compose sample certificates: public test material, fetched once.
+  mkdir -p "$CERT"
+  if [ ! -s "$CERT/root.pem" ]; then
+    for f in root nrf amf ausf nssf pcf smf udm udr chf; do
+      for e in pem key; do curl -fsS --max-time 30 "$CERT_URL/$f.$e" -o "$CERT/$f.$e" || die "fetching cert $f.$e"; done
+    done
+    log "fetched the sample certificates into $CERT"
+  fi
+  SMF_NODE_ID=$SMF_IP
+  [ -n "${SMF_NODE_ID_FQDN:-}" ] && SMF_NODE_ID=smf.free5gc.org
+  # The stock SMF reports usage every 10 s / 1000 bytes through URRs that carry
+  # Measurement Information; URR_PERIOD=0 URR_THRESHOLD=0 makes it create none.
+  URR_PERIOD=${URR_PERIOD:-10}
+  URR_THRESHOLD=${URR_THRESHOLD:-1000}
+  for f in "$ROOT"/deploy/interop/free5gc/*.yaml; do
+    sed -e "s|@SMF_IP@|$SMF_IP|g" -e "s|@UPF_IP@|$UPF_IP|g" -e "s|@UPF_N3_IP@|$UPF_N3|g" -e "s|@SMF_NODE_ID@|$SMF_NODE_ID|g" \
+      -e "s|@URR_PERIOD@|$URR_PERIOD|g" -e "s|@URR_THRESHOLD@|$URR_THRESHOLD|g" "$f" >"$CONF/$(basename "$f")"
+  done
+elif [ "$CORE" = oai ]; then
+  # OAI's simple (no NRF) core: the AMF builds AKA vectors from the users
+  # table in MySQL, the SMF has its subscription and PCC rules locally and
+  # associates with the static UPF (this rig's upfd) on N4.
+  dk image inspect "$OAI_IMAGE" >/dev/null 2>&1 ||
+    { log "pulling $OAI_IMAGE"; dk pull "$OAI_IMAGE" >/dev/null || die "pulling $OAI_IMAGE failed"; }
+  dk image inspect "$OAI_AMF_IMAGE" >/dev/null 2>&1 ||
+    { log "pulling $OAI_AMF_IMAGE"; dk pull "$OAI_AMF_IMAGE" >/dev/null || die "pulling $OAI_AMF_IMAGE failed"; }
+  dk image inspect "$MYSQL_IMAGE" >/dev/null 2>&1 ||
+    { log "pulling $MYSQL_IMAGE"; dk pull "$MYSQL_IMAGE" >/dev/null || die "pulling $MYSQL_IMAGE failed"; }
+  mkdir -p "$CONF" "$BIN"
+  # OAI SMF v2.2.x stamps each Heartbeat Request with the current time rather
+  # than its start time, which upfd reads as a CP restart. Freeze time() only
+  # in that container until OAI fixes it.
+  OAI_TIME_SHIM=$BIN/oai-smf-recovery-time.so
+  read -ra oai_cc <<<"${CC:-cc}"
+  "${oai_cc[@]}" -shared -fPIC -O2 -o "$OAI_TIME_SHIM" "$ROOT/ci/interop/oai/smf_recovery_time.c" -ldl ||
+    die "building the OAI SMF recovery-time shim failed"
+  sed -e "s|@UPF_HOST@|upf.interop|g" "$ROOT/deploy/interop/oai/config.yaml" >"$CONF/oai-config.yaml"
+  sed -e "s|@GNB_ALIAS@|$GNB_ALIAS|g" -e "s|@AMF_HOST@|$PREFIX-oai-amf|g" \
+    "$ROOT/deploy/interop/oai/gnbcfg.yaml" >"$CONF/gnbcfg.yaml"
+  for n in 1 2; do
+    f="$ROOT/deploy/interop/oai/uecfg.yaml"
+    [ "$n" = 2 ] && f="$ROOT/deploy/interop/oai/uecfg2.yaml"
+    sup=$([ "$n" = 2 ] && echo "$IMSI2" || echo "$IMSI")
+    sed -e "s|@GNB_ALIAS@|$GNB_ALIAS|g" -e "s|@SUPI@|$sup|g" "$f" >"$CONF/uecfg$([ "$n" = 2 ] && echo 2).yaml"
+  done
+  sed -e "s|@IMSI_DB@|${IMSI#imsi-}|g" -e "s|@IMSI2_DB@|${IMSI2#imsi-}|g" \
+    "$ROOT/deploy/interop/oai/auth.sql" >"$CONF/oai-auth.sql"
+else
+  die "CORE=$CORE is not implemented"
+fi
 
 # --- the host firewall ----------------------------------------------------
 # The host's INPUT chain is policy DROP (ufw): a packet a container sends to the
@@ -195,60 +229,81 @@ capture n4 "$BRIDGE" "udp port 8805"
 [ -n "${SHIM:-}" ] && capture n4-upfd lo "udp port ${N4_UPFD##*:}"
 
 # --- the core -------------------------------------------------------------
-# core <nf> [extra docker args]: a free5gc NF with its config and the certs mounted
-core() {
-  local n=$1; shift
-  nf "$n" --user "$(id -u):$(id -g)" --network-alias "$n.free5gc.org" -e GIN_MODE=release -e DB_URI=mongodb://db/free5gc \
-    -v "$CONF/${n}cfg.yaml:/free5gc/config/${n}cfg.yaml:ro" -v "$CERT:/free5gc/cert" "$@" \
-    "free5gc/$n:$TAG" ./"$n" -c ./config/"${n}cfg.yaml"
-}
+if [ "$CORE" = free5gc ]; then
+  # core <nf> [extra docker args]: a free5gc NF with its config and the certs mounted
+  core() {
+    local n=$1; shift
+    nf "$n" --user "$(id -u):$(id -g)" --network-alias "$n.free5gc.org" -e GIN_MODE=release -e DB_URI=mongodb://db/free5gc \
+      -v "$CONF/${n}cfg.yaml:/free5gc/config/${n}cfg.yaml:ro" -v "$CERT:/free5gc/cert" "$@" \
+      "free5gc/$n:$TAG" ./"$n" -c ./config/"${n}cfg.yaml"
+  }
 
-nf db --network-alias db --tmpfs /data/db "$MONGO_IMAGE" mongod --port 27017
-wait_clog db "Waiting for connections" 60 || die "mongodb did not come up"
+  nf db --network-alias db --tmpfs /data/db "$MONGO_IMAGE" mongod --port 27017
+  wait_clog db "Waiting for connections" 60 || die "mongodb did not come up"
 
-core nrf
-wait_tcp "$(cip nrf)" 8000 30 || die "nrf did not listen"
-core udr
-core udm
-core ausf
-core nssf
-core pcf
-nf webui --user "$(id -u):$(id -g)" --network-alias webui -e GIN_MODE=release -v "$CONF/webuicfg.yaml:/free5gc/config/webuicfg.yaml:ro" \
-  -v "$CERT:/free5gc/cert" "free5gc/webui:$TAG" ./webui -c ./config/webuicfg.yaml
-wait_tcp "$(cip webui)" 5000 30 || die "webui did not listen"
-core chf
-core amf
-nf smf --user "$(id -u):$(id -g)" --network-alias smf.free5gc.org --ip "$SMF_IP" -e GIN_MODE=release \
-  -v "$CONF/smfcfg.yaml:/free5gc/config/smfcfg.yaml:ro" -v "$CONF/uerouting.yaml:/free5gc/config/uerouting.yaml:ro" \
-  -v "$CERT:/free5gc/cert" "free5gc/smf:$TAG" ./smf -c ./config/smfcfg.yaml -u ./config/uerouting.yaml
+  core nrf
+  wait_tcp "$(cip nrf)" 8000 30 || die "nrf did not listen"
+  core udr
+  core udm
+  core ausf
+  core nssf
+  core pcf
+  nf webui --user "$(id -u):$(id -g)" --network-alias webui -e GIN_MODE=release -v "$CONF/webuicfg.yaml:/free5gc/config/webuicfg.yaml:ro" \
+    -v "$CERT:/free5gc/cert" "free5gc/webui:$TAG" ./webui -c ./config/webuicfg.yaml
+  wait_tcp "$(cip webui)" 5000 30 || die "webui did not listen"
+  core chf
+  core amf
+  nf smf --user "$(id -u):$(id -g)" --network-alias smf.free5gc.org --ip "$SMF_IP" -e GIN_MODE=release \
+    -v "$CONF/smfcfg.yaml:/free5gc/config/smfcfg.yaml:ro" -v "$CONF/uerouting.yaml:/free5gc/config/uerouting.yaml:ro" \
+    -v "$CERT:/free5gc/cert" "free5gc/smf:$TAG" ./smf -c ./config/smfcfg.yaml -u ./config/uerouting.yaml
 
-# --- the subscriber -------------------------------------------------------
-# Through the WebUI's REST API (login, then POST /api/subscriber/<supi>/<plmn>);
-# the database starts empty on every fresh mongodb container.
-WEB=http://$(cip webui):5000
-TOKEN=""
-for _ in $(seq 1 30); do
-  TOKEN=$(curl -fsS --max-time 3 -H 'Content-Type: application/json' -d '{"username":"admin","password":"free5gc"}' \
-    "$WEB/api/login" 2>/dev/null | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p') || true
-  [ -n "$TOKEN" ] && break
-  sleep 1
-done
-[ -n "$TOKEN" ] || die "webui login failed ($WEB/api/login)"
-if curl -fsS --max-time 5 -H "Token: $TOKEN" "$WEB/api/subscriber" 2>/dev/null | grep -q "$IMSI"; then
-  log "subscriber $IMSI already provisioned"
+  # --- the subscriber -------------------------------------------------------
+  # Through the WebUI's REST API (login, then POST /api/subscriber/<supi>/<plmn>);
+  # the database starts empty on every fresh mongodb container.
+  WEB=http://$(cip webui):5000
+  TOKEN=""
+  for _ in $(seq 1 30); do
+    TOKEN=$(curl -fsS --max-time 3 -H 'Content-Type: application/json' -d '{"username":"admin","password":"free5gc"}' \
+      "$WEB/api/login" 2>/dev/null | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p') || true
+    [ -n "$TOKEN" ] && break
+    sleep 1
+  done
+  [ -n "$TOKEN" ] || die "webui login failed ($WEB/api/login)"
+  if curl -fsS --max-time 5 -H "Token: $TOKEN" "$WEB/api/subscriber" 2>/dev/null | grep -q "$IMSI"; then
+    log "subscriber $IMSI already provisioned"
+  else
+    code=$(curl -sS --max-time 10 -o "$LOGS/subscriber.out" -w '%{http_code}' -H "Token: $TOKEN" -H 'Content-Type: application/json' \
+      --data-binary @"$ROOT/deploy/interop/${SUBSCRIBER:-subscriber.json}" "$WEB/api/subscriber/$IMSI/$PLMN")
+    case "$code" in 200|201) log "subscriber $IMSI provisioned" ;; *) cat "$LOGS/subscriber.out" >&2; die "provisioning the subscriber: HTTP $code" ;; esac
+  fi
+  # The second UE's subscriber. It uses its own file: SUBSCRIBER=... overrides
+  # the first UE's subscription (the flow-rule arm), not this one.
+  if curl -fsS --max-time 5 -H "Token: $TOKEN" "$WEB/api/subscriber" 2>/dev/null | grep -q "$IMSI2"; then
+    log "subscriber $IMSI2 already provisioned"
+  else
+    code=$(curl -sS --max-time 10 -o "$LOGS/subscriber-2.out" -w '%{http_code}' -H "Token: $TOKEN" -H 'Content-Type: application/json' \
+      --data-binary @"$ROOT/deploy/interop/${SUBSCRIBER2:-subscriber-2.json}" "$WEB/api/subscriber/$IMSI2/$PLMN")
+    case "$code" in 200|201) log "subscriber $IMSI2 provisioned" ;; *) cat "$LOGS/subscriber-2.out" >&2; die "provisioning the second subscriber: HTTP $code" ;; esac
+  fi
+elif [ "$CORE" = oai ]; then
+  # MySQL holds the AMF's AKA rows; the AMF and SMF share the OAI config.
+  # No OAI UPF runs: SMF associates with this rig's upfd.
+  nf oai-mysql --network-alias mysql --tmpfs /var/lib/mysql \
+    -e MYSQL_DATABASE=oai_db -e MYSQL_USER=test -e MYSQL_PASSWORD=test -e MYSQL_ROOT_PASSWORD=linux \
+    -v "$CONF/oai-auth.sql:/docker-entrypoint-initdb.d/oai-auth.sql:ro" "$MYSQL_IMAGE"
+  # The image logs "ready for connections" for its temporary init server
+  # (port 0) too; the final server names port 3306.
+  wait_clog oai-mysql "ready for connections.*port: 3306" 60 || die "mysql did not come up"
+  nf oai-amf --network-alias oai-amf -v "$CONF/oai-config.yaml:/openair-amf/etc/config.yaml:ro" "$OAI_AMF_IMAGE"
+  wait_tcp "$(cip oai-amf)" 80 60 || die "OAI AMF did not listen"
+  nf oai-smf --network-alias oai-smf --add-host "upf.interop:$UPF_IP" \
+    -e LD_PRELOAD=/opt/oai-smf-recovery-time.so \
+    -v "$OAI_TIME_SHIM:/opt/oai-smf-recovery-time.so:ro" \
+    -v "$CONF/oai-config.yaml:/openair-smf/etc/config.yaml:ro" "$OAI_IMAGE"
+  wait_tcp "$(cip oai-smf)" 80 60 || die "OAI SMF did not listen"
+  log "OAI AMF and SMF started (subscribers $IMSI and $IMSI2)"
 else
-  code=$(curl -sS --max-time 10 -o "$LOGS/subscriber.out" -w '%{http_code}' -H "Token: $TOKEN" -H 'Content-Type: application/json' \
-    --data-binary @"$ROOT/deploy/interop/${SUBSCRIBER:-subscriber.json}" "$WEB/api/subscriber/$IMSI/$PLMN")
-  case "$code" in 200|201) log "subscriber $IMSI provisioned" ;; *) cat "$LOGS/subscriber.out" >&2; die "provisioning the subscriber: HTTP $code" ;; esac
-fi
-# The second UE's subscriber. It uses its own file: SUBSCRIBER=... overrides
-# the first UE's subscription (the flow-rule arm), not this one.
-if curl -fsS --max-time 5 -H "Token: $TOKEN" "$WEB/api/subscriber" 2>/dev/null | grep -q "$IMSI2"; then
-  log "subscriber $IMSI2 already provisioned"
-else
-  code=$(curl -sS --max-time 10 -o "$LOGS/subscriber-2.out" -w '%{http_code}' -H "Token: $TOKEN" -H 'Content-Type: application/json' \
-    --data-binary @"$ROOT/deploy/interop/${SUBSCRIBER2:-subscriber-2.json}" "$WEB/api/subscriber/$IMSI2/$PLMN")
-  case "$code" in 200|201) log "subscriber $IMSI2 provisioned" ;; *) cat "$LOGS/subscriber-2.out" >&2; die "provisioning the second subscriber: HTTP $code" ;; esac
+  die "CORE=$CORE is not implemented"
 fi
 
 # The SMF is ready when its N4 side has dialed the UPF: it starts the

@@ -1,4 +1,4 @@
-# Real-SMF interop: free5GC v4.3.0 against `upfd`
+# Real-SMF interop: free5GC v4.3.0 and OAI v2.2.2 against `upfd`
 
 Section references in this document are to the pinned 3GPP Release 16
 excerpts in `docs/spec/`; the claims register names the exact version and clause
@@ -12,6 +12,14 @@ Both UEs had distinct addresses. Each returned all 20 echoes, with 20
 additional packets in each direction's UPF counter. The capture contains
 two responses each for Establishment, Modification and Deletion. Both
 daemons shut down cleanly.
+
+**OAI rerun (2026-12-16):** `CORE=oai DATAPLANE=1 ci/interop/run.sh` reached
+stage (c) against OAI v2.2.2. Both UEs established (10.60.0.2 and 10.60.0.3),
+each returned all 20 echoes with `cnt_ul` and `cnt_dl` rising 0→20 and
+20→40, both PDU session releases were accepted by the SMF, and `upfd` and
+`bessd` shut down cleanly (evidence `runs/oai-full`). The same working tree
+also passes the stock free5GC `DATAPLANE=1` lane to stage (c), with both
+daemons shutting down cleanly (evidence `runs/free5gc-full`).
 
 No test of this repository had a real 5GC SMF on the other end of N4. This
 environment puts one there (free5GC's SMF, with the rest of the core and a
@@ -110,15 +118,47 @@ The SMF's PFCP stack is `github.com/wmnsk/go-pfcp` (v0.0.25 pre-release per its
 difference. Its source (`internal/pfcp/session.go`) is what the "missing
 mandatory IE(s)" line below was traced to.
 
+### OAI v2.2.2
+
+OpenAirInterface's simple (no NRF) profile needs MySQL plus the AMF and SMF:
+MySQL holds the AMF's AKA rows (`deploy/interop/oai/auth.sql`), and the AMF
+and SMF share one `deploy/interop/oai/config.yaml` (the stock config with the
+UPF host set to `upf.interop` and the SMF's subscription/PCC rules local). No
+OAI UPF runs; the SMF associates with this rig's `upfd` at
+`upf.interop:8805`. `CORE=oai` renders the two UEs' configs (`uecfg.yaml`,
+`uecfg2.yaml`) and starts `upf-interop-oai-mysql`, `upf-interop-oai-amf`,
+`upf-interop-oai-smf`.
+
+| image (pulled, `docker pull`) | digest |
+|---|---|
+| `oaisoftwarealliance/oai-smf:v2.2.2` | `sha256:6f7a499255d05c292611065e13e7022ebe5c65a55e90a75b0448578f6fb1518b` |
+| `oaisoftwarealliance/oai-amf:v2.2.2` | `sha256:2935c9a8b4720aeb55367ca9aa038ff2c98c3cf557572ad41db1caa0bb6c58ab` |
+| `mysql:9.0` | `sha256:92dc869678019f65d761155dacac660a904f6245bfe1b7997da0a73b2bfc68c9` |
+
+OAI SMF v2.2.2 puts the current wall clock in every Heartbeat Request's
+Recovery Time Stamp instead of its start time, so a strict UP function sees
+the stamp move after association and treats the CP function as restarted.
+`ci/interop/up.sh` compiles `ci/interop/oai/smf_recovery_time.c` and preloads
+it only into the OAI SMF container, freezing `time()` to its startup value.
+This is a test-only shim for the peer bug; it is not in `upfd`.
+
+The OAI SMF profile has `enable_usage_reporting: no` (stock): the OAI lane
+checks the association/heartbeats, two sessions with distinct UE addresses,
+both UEs' dataplane echoes and both session releases, but no Session Report
+Request. URR reporting is covered by the free5GC lane and the `internal/n4`
+tests.
+
 ## The environment
 
-Minimum chain that makes the SMF create a PFCP session: NRF, UDR, UDM, AUSF,
-NSSF, PCF, CHF, WebUI (subscriber provisioning, and CHF's CGF peer), AMF, SMF,
-MongoDB, one gNB, one UE. (free5GC's SMF starts charging toward CHF on every
-session, so the CHF is part of the minimum.) Configs are the free5gc-compose
-ones, in `deploy/interop/free5gc/`; changes from stock are the SMF's UPF
-address and Node ID (`@UPF_IP@`, `@SMF_IP@`, `@SMF_NODE_ID@`), one slice and
-one PDU session for the UE, and `urrPeriod/urrThreshold` made switchable.
+Minimum chain that makes the free5GC SMF create a PFCP session: NRF, UDR, UDM,
+AUSF, NSSF, PCF, CHF, WebUI (subscriber provisioning, and CHF's CGF peer), AMF,
+SMF, MongoDB, one gNB, one UE. (free5GC's SMF starts charging toward CHF on
+every session, so the CHF is part of the minimum.) Its configs are the
+free5gc-compose ones, in `deploy/interop/free5gc/`; changes from stock are the
+SMF's UPF address and Node ID (`@UPF_IP@`, `@SMF_IP@`, `@SMF_NODE_ID@`), one
+slice and one PDU session for the UE, and `urrPeriod/urrThreshold` made
+switchable. `CORE=oai` replaces that chain with the OAI simple profile
+(MySQL, OAI AMF, OAI SMF), configured in `deploy/interop/oai/`.
 
 ```mermaid
 flowchart LR
@@ -138,6 +178,10 @@ flowchart LR
     BRIDGE <--> CONTAINERS
 ```
 
+The diagram shows the free5GC chain. With `CORE=oai`, the SMF container is
+`upf-interop-oai-smf` on a dynamic address from the network's `.128/25`
+range (`10.77.88.130` in the 2026-12-16 run).
+
 | file | role |
 |---|---|
 | `ci/interop/lib.sh` | names, addresses, helpers; everything is prefixed `upf-interop-` |
@@ -148,12 +192,16 @@ flowchart LR
 | `ci/interop/run.sh` | down, up, stage a, b, (b2), b3 (second UE), c, report, down; prints `stage reached: x` and exits non-zero unless every stage passed (b2/b3: twenty echoes back and at least twenty packets on each of `cnt_ul`/`cnt_dl`; b3: two establishments with distinct UE addresses) |
 | `ci/interop/pfcpdump/` | pcap -> PFCP IE tree (tshark is not installed; `go-pfcp` decodes, the common UPF IEs are decoded bit by bit, every leaf also in hex) |
 | `ci/interop/n4shim/` | **diagnostic** relay used only with `SHIM=1` (below) |
-| `deploy/interop/free5gc/*.yaml`, `subscriber*.json` | NF configs, the subscriber |
+| `ci/interop/oai/smf_recovery_time.c` | test-only LD_PRELOAD shim for OAI SMF v2.2.2's moving Recovery Time Stamp |
+| `deploy/interop/free5gc/*.yaml`, `subscriber*.json` | NF configs, the subscribers |
+| `deploy/interop/oai/config.yaml`, `gnbcfg.yaml`, `uecfg*.yaml`, `auth.sql` | OAI simple-core configs, the gNB/UE configs and the IMSI rows |
 
 ```
-ci/interop/run.sh                                         # stock SMF, two UEs
+ci/interop/run.sh                                         # free5GC stock SMF, two UEs
+CORE=oai ci/interop/run.sh                                # OAI simple AMF/SMF, two UEs
 SECOND_UE=0 ci/interop/run.sh                             # the one-UE baseline
 DATAPLANE=1 ci/interop/run.sh                             # both UEs' data paths
+CORE=oai DATAPLANE=1 ci/interop/run.sh                    # OAI with both UEs' data paths
 LABEL=no-urr URR_PERIOD=0 URR_THRESHOLD=0 ci/interop/run.sh
 LABEL=x SHIM=1 URR_PERIOD=0 URR_THRESHOLD=0 ci/interop/run.sh        # diagnostic, reaches (c)
 SUBSCRIBER=subscriber-flows.json ...                      # two PCC rules: SDF filters, per-rule QER/URR

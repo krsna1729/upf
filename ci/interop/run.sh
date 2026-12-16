@@ -20,6 +20,7 @@
 # (SMF_NODE_ID_FQDN, URR_PERIOD/URR_THRESHOLD, SHIM, ...).
 #
 #   ci/interop/run.sh
+#   CORE=oai ci/interop/run.sh   # OAI v2.2.2 simple AMF/SMF
 #   LABEL=no-urr URR_PERIOD=0 URR_THRESHOLD=0 ci/interop/run.sh
 #   UPF_TARGET=appliance DATAPLANE=1 ci/interop/run.sh
 # Both real-dataplane arms require twenty successful echoes and at least
@@ -157,10 +158,14 @@ fi
 log "stage c: PDU session release"
 "$D/ue.sh" release || true
 sleep 10
-smflog=$(dk logs "$PREFIX-smf" 2>&1)
+smflog=$(dk logs "$SMF_CTR" 2>&1)
 want=1
 [ "$SECOND_UE" = 1 ] && want=2
-got=$(grep -c "Received PFCP Session Deletion Accepted Response" <<<"$smflog")
+case "$CORE" in
+  free5gc) pattern="Received PFCP Session Deletion Accepted Response" ;;
+  oai) pattern="PDU Session Release SM Context accepted by UPFs" ;;
+esac
+got=$(grep -cE "$pattern" <<<"$smflog")
 if [ "$got" -lt "$want" ]; then
   log "stage c FAILED: the SMF has $got accepted PDU session deletions, want $want"; RC=1; finish
 fi
