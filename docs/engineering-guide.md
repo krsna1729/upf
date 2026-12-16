@@ -323,9 +323,11 @@ The two `cmd/churnbench` rows were added on 2026-11-07, Go 1.27.2 at
 | `go internal/n4` | 32 | 5.2 | 20.0 |
 | `go-race internal/n4sim` | 32 | 15.1 | 19.9 |
 | `go-race internal/routing` | 32 | 15.5 | 20.8 |
+| `go-race internal/routebridge` | 32 | 21.4 | not measured (2026-12-16; cgroup peak only) |
 | `go cmd/n4bench` | 24 | 2.7 | 18.4 |
 | `go internal/n4sim` | 24 | 2.4 | 18.6 |
 | `go internal/routing` | 24 | 2.2 | 18.3 |
+| `go internal/routebridge` | 24 | 6.0 | not measured (2026-12-16; cgroup peak only) |
 | `go internal/scaletest` | 24 | 5.8 | 18.4 |
 
 The two rows above the ceiling have their reasons next to them in

@@ -256,6 +256,7 @@ as CI runs it, each test binary under its row.
 | `internal/n4/` | association, heartbeats, restart detection, reports, the PFCP state machine |
 | `internal/session/` | the compiler and model: PFCP objects → one BESS transaction |
 | `internal/routing/` | network instances, route domains, per-egress hops, ARP identity |
+| `cmd/routebridge/` | optional Linux netlink to BESS Router route-domain bridge |
 | `internal/bess/` | the SDK wrapper: resources, transactions, bootstrap, restart handling |
 | `datapath/` | the plugin: decap, encap, responder, counters, ARP, the keyed PDR matcher |
 | `deploy/` | the deployment graph and the lanes' graphs |
