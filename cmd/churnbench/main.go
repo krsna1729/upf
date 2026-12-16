@@ -790,9 +790,14 @@ func main() {
 		log.Fatal(err)
 	}
 	// UPF-initiated Requests go to the CP's registered PFCP port 8805
-	// (TS 29.244 4.2.2); bind a loopback address distinct from the other
-	// test packages' PFCP-port listeners.
-	conn, err := net.DialUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 8), Port: 8805}, remote)
+	// (TS 29.244 4.2.2). On loopback bind a distinct loopback address so
+	// parallel test packages cannot collide; otherwise let the kernel pick
+	// the source address for a remote target.
+	local := &net.UDPAddr{Port: 8805}
+	if ip4 := remote.IP.To4(); ip4 != nil && ip4.IsLoopback() {
+		local.IP = net.IPv4(127, 0, 0, 8)
+	}
+	conn, err := net.DialUDP("udp", local, remote)
 	if err != nil {
 		log.Fatal(err)
 	}
