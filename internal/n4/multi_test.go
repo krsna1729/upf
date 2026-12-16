@@ -227,8 +227,8 @@ func TestReportToUsesOwningAssociationAndRedirectsAfterHeartbeatFailure(t *testi
 		ReportTimeout:      200 * time.Millisecond,
 		ReportRetries:      1,
 	})
-	first := connect(t, addr)
-	second := connect(t, addr)
+	first := connectOn(t, addr, "127.0.0.2:8805")
+	second := connectOn(t, addr, "127.0.0.3:8805")
 	if got := associationCause(t, associatePeer(t, first, 1, "192.0.2.10", "set-a")); got != ie.CauseRequestAccepted {
 		t.Fatalf("first association cause = %d", got)
 	}
@@ -343,8 +343,8 @@ func TestReportGoesToTheAssociationThatOwnsTheSession(t *testing.T) {
 	h := newPeerRecorder()
 	h.reports[0x7123] = "192.0.2.11"
 	srv, addr := startServer(t, n4.Config{Sessions: h})
-	first := connect(t, addr)
-	second := connect(t, addr)
+	first := connectOn(t, addr, "127.0.0.2:8805")
+	second := connectOn(t, addr, "127.0.0.3:8805")
 	if got := associationCause(t, associatePeer(t, first, 1, "192.0.2.10", "smf-set.example")); got != ie.CauseRequestAccepted {
 		t.Fatalf("first association cause = %d", got)
 	}
