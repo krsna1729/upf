@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"slices"
 
+	"github.com/krsna1729/upf/internal/routing"
 	"github.com/wmnsk/go-pfcp/ie"
 )
 
@@ -36,17 +37,58 @@ func (p *pdrReq) parseUEAddress(i *ie.IE) error {
 	if err != nil {
 		return fmt.Errorf("UE IP address: %w", err)
 	}
-	if i.HasCHV4() || i.HasCHV6() {
-		return fmt.Errorf("%w: the UE IP address IE asks the UP function to allocate an address", errNotExpressible)
+	chv4, chv6 := i.HasCHV4(), i.HasCHV6()
+	// TS 29.244 8.2.62: the address field and its CHOOSE bit are exclusive,
+	// and IPv6D/IP6PL only qualify an IPv6 address or CHOOSE IPV6 request.
+	if chv4 && f.Flags&0x02 != 0 {
+		return fmt.Errorf("%w: CHV4 is set with the V4 bit", errNotExpressible)
+	}
+	if chv6 && f.Flags&0x01 != 0 {
+		return fmt.Errorf("%w: CHV6 is set with the V6 bit", errNotExpressible)
+	}
+	if (i.HasIPv6D() || i.HasIP6PL()) && f.Flags&0x01 == 0 && !chv6 {
+		return fmt.Errorf("%w: IPv6D or IP6PL is set without V6 or CHV6", errNotExpressible)
 	}
 	if p.hasUEIP && p.ueIPDst != i.HasSD() {
 		return fmt.Errorf("%w: UE IP address IEs in one PDI name different packet sides", errNotExpressible)
 	}
 	p.ueIPDst, p.hasUEIP = i.HasSD(), true
-	if len(f.IPv4Address) == 0 && len(f.IPv6Address) == 0 {
-		return fmt.Errorf("%w: the UE IP address IE carries no address", errNotExpressible)
+	if chv4 {
+		if len(f.IPv4Address) != 0 {
+			return fmt.Errorf("%w: CHV4 is set with an IPv4 address", errNotExpressible)
+		}
+		if p.ueIP.IsValid() {
+			return fmt.Errorf("%w: CHV4 is set with a provisioned IPv4 address", errNotExpressible)
+		}
+		p.chooseV4 = true
+	}
+	if chv6 {
+		if len(f.IPv6Address) != 0 || len(p.ue6) != 0 {
+			return fmt.Errorf("%w: CHV6 is set with a provisioned IPv6 prefix", errNotExpressible)
+		}
+		bits := 64
+		if i.HasIPv6D() && i.HasIP6PL() {
+			return fmt.Errorf("%w: inconsistent UE IPv6 prefix flags", errNotExpressible)
+		}
+		if i.HasIP6PL() {
+			return fmt.Errorf("%w: CHV6 with IP6PL needs the IP6PL feature", errNotExpressible)
+		}
+		if i.HasIPv6D() {
+			d := f.IPv6PrefixDelegationBits
+			if d >= 64 {
+				return fmt.Errorf("%w: invalid IPv6 delegation length %d", errNotExpressible, d)
+			}
+			bits = 64 - int(d)
+		}
+		if p.chooseV6 && p.chooseV6Bits != bits {
+			return fmt.Errorf("%w: a PDI asks for two IPv6 prefix lengths", errNotExpressible)
+		}
+		p.chooseV6, p.chooseV6Bits = true, bits
 	}
 	if len(f.IPv4Address) != 0 {
+		if p.chooseV4 {
+			return fmt.Errorf("%w: CHV4 is set with an IPv4 address", errNotExpressible)
+		}
 		a, ok := netip.AddrFromSlice(f.IPv4Address)
 		if !ok || !a.Is4() || a.IsUnspecified() {
 			return fmt.Errorf("%w: invalid IPv4 UE address %s", errNotExpressible, f.IPv4Address)
@@ -56,11 +98,17 @@ func (p *pdrReq) parseUEAddress(i *ie.IE) error {
 		}
 		p.ueIP = a
 	}
-	if (i.HasIPv6D() || i.HasIP6PL()) && (len(f.IPv6Address) == 0 || (i.HasIPv6D() && i.HasIP6PL())) {
-		return fmt.Errorf("%w: inconsistent UE IPv6 prefix flags", errNotExpressible)
+	if len(f.IPv4Address) == 0 && len(f.IPv6Address) == 0 && !chv4 && !chv6 {
+		return fmt.Errorf("%w: the UE IP address IE carries no address", errNotExpressible)
 	}
 	if len(f.IPv6Address) == 0 {
+		if !chv6 && (i.HasIPv6D() || i.HasIP6PL()) {
+			return fmt.Errorf("%w: inconsistent UE IPv6 prefix flags", errNotExpressible)
+		}
 		return nil
+	}
+	if p.chooseV6 {
+		return fmt.Errorf("%w: CHV6 is set with a provisioned IPv6 prefix", errNotExpressible)
 	}
 	a, ok := netip.AddrFromSlice(f.IPv6Address)
 	if !ok || !a.Is6() || a.Is4In6() || a.IsUnspecified() {
@@ -82,6 +130,9 @@ func (p *pdrReq) parseUEAddress(i *ie.IE) error {
 		}
 		bits = int(f.IPv6PrefixLength)
 	}
+	if i.HasIPv6D() && i.HasIP6PL() {
+		return fmt.Errorf("%w: inconsistent UE IPv6 prefix flags", errNotExpressible)
+	}
 	prefix := netip.PrefixFrom(a, bits).Masked()
 	if !slices.Contains(p.ue6, prefix) {
 		if len(p.ue6) == maxUEIPv6Prefixes {
@@ -90,6 +141,318 @@ func (p *pdrReq) parseUEAddress(i *ie.IE) error {
 		p.ue6 = append(p.ue6, prefix)
 	}
 	return nil
+}
+
+func (c *Compiler) ueInterface(instance string) (routing.Interface, error) {
+	if c.cfg.Instances == nil {
+		return routing.Interface{}, fmt.Errorf("%w: no network instance pool is configured for UE IP allocation", errNoResources)
+	}
+	ifc := c.cfg.Instances.Default()
+	if instance != "" {
+		found, ok := c.cfg.Instances.Lookup(instance)
+		if !ok {
+			return routing.Interface{}, fmt.Errorf("%w: the PDI names network instance %q, which is not configured", errNotExpressible, instance)
+		}
+		ifc = found
+	}
+	if len(ifc.Pool) == 0 {
+		return routing.Interface{}, fmt.Errorf("%w: network instance %q has no UE address pool", errNoResources, ifc.Instance)
+	}
+	return ifc, nil
+}
+
+// ueAllocKey identifies an address or prefix assigned from an instance's pool.
+// The owner is kept until the session releases it, so two sessions cannot be
+// handed the same one; it is a flat comparable key for O(1) probes under mu.
+type ueAllocKey struct {
+	instance string
+	family   uint8
+	addr     [16]byte
+	bits     uint8
+}
+
+func ue4Key(instance string, a netip.Addr) ueAllocKey {
+	var k ueAllocKey
+	k.instance, k.family, k.bits = instance, 4, 32
+	a4 := a.Unmap().As4()
+	copy(k.addr[:], a4[:])
+	return k
+}
+
+func ue6Key(instance string, prefix netip.Prefix) ueAllocKey {
+	var k ueAllocKey
+	k.instance, k.family, k.bits = instance, 6, uint8(prefix.Bits())
+	a16 := prefix.Addr().As16()
+	copy(k.addr[:], a16[:])
+	return k
+}
+
+func (c *Compiler) ueAllocFree(s *Session, key ueAllocKey) bool {
+	owner, used := c.ueAllocs[key]
+	return !used || owner == s.LocalSEID
+}
+
+func (c *Compiler) takeUEAlloc(s *Session, key ueAllocKey) {
+	if c.ueAllocs == nil {
+		c.ueAllocs = make(map[ueAllocKey]uint64)
+	}
+	c.ueAllocs[key] = s.LocalSEID
+	if !slices.Contains(s.rare().ueAllocs, key) {
+		s.rareMut().ueAllocs = append(s.rareMut().ueAllocs, key)
+	}
+}
+
+// allocatedInstance names the network instance a PDR names, resolving the
+// default for one that names none. c.cfg.Instances is non-nil on allocation.
+func (c *Compiler) allocatedInstance(p *pdr) string {
+	if c.cfg.Instances == nil {
+		return ""
+	}
+	if inst := c.ext(p).instance; inst != "" {
+		return inst
+	}
+	return c.cfg.Instances.Default().Instance
+}
+
+// existingAllocatedUE4 is a UE address this session already holds for the
+// interface: several PDRs that ask the UP function to choose one address name
+// the same address (TS 29.244 5.21.3.1).
+func (c *Compiler) existingAllocatedUE4(s *Session, ifc routing.Interface) (netip.Addr, bool) {
+	if c.cfg.Instances == nil {
+		return netip.Addr{}, false
+	}
+	for _, p := range pdrsInOrder(s) {
+		if !c.ext(p).chooseUE4 || !p.ueIP().IsValid() || !p.ueIP().Is4() {
+			continue
+		}
+		if c.allocatedInstance(p) == ifc.Instance {
+			return p.ueIP().Unmap(), true
+		}
+	}
+	return netip.Addr{}, false
+}
+
+func (c *Compiler) existingAllocatedUE6(s *Session, ifc routing.Interface, bits int) (netip.Prefix, bool) {
+	if c.cfg.Instances == nil {
+		return netip.Prefix{}, false
+	}
+	for _, p := range pdrsInOrder(s) {
+		if !c.ext(p).chooseUE6 || c.allocatedInstance(p) != ifc.Instance {
+			continue
+		}
+		for prefix := range c.st.ue6Prefixes(p.ue6) {
+			if prefix.Bits() == bits && prefix.Addr().Is6() {
+				return prefix, true
+			}
+		}
+	}
+	return netip.Prefix{}, false
+}
+
+// allocateUE4 chooses the IPv4 address a CHV4 PDI asks this UPF to assign from
+// the interface pool. The starting slot is derived from the local SEID and
+// probes past any address already assigned; a retransmission returns the
+// session's existing choice before probing, so it keeps the same address.
+func (c *Compiler) allocateUE4(s *Session, instance string) (netip.Addr, error) {
+	ifc, err := c.ueInterface(instance)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	if a, ok := c.existingAllocatedUE4(s, ifc); ok {
+		key := ue4Key(ifc.Instance, a)
+		if c.ueAllocFree(s, key) {
+			c.takeUEAlloc(s, key)
+		}
+		return a, nil
+	}
+	for _, pool := range ifc.Pool {
+		if !pool.IsValid() || !pool.Addr().Is4() || pool.Addr().Is4In6() {
+			continue
+		}
+		bits := pool.Bits()
+		var size, first, usable uint64
+		if bits == 0 {
+			size = uint64(1) << 32
+		} else {
+			size = uint64(1) << (32 - bits)
+		}
+		if bits < 31 {
+			first, usable = 1, size-2
+		} else {
+			first, usable = 0, size
+		}
+		if usable == 0 {
+			continue
+		}
+		start := s.LocalSEID % usable
+		limit := usable
+		if n := uint64(len(c.ueAllocs)) + 1; n < limit {
+			limit = n
+		}
+		base := pool.Masked().Addr().As4()
+		baseValue := binary.BigEndian.Uint32(base[:])
+		cur := start
+		for attempt := uint64(0); attempt < limit; attempt++ {
+			host := cur
+			if first != 0 {
+				host += first
+			}
+			var b [4]byte
+			binary.BigEndian.PutUint32(b[:], baseValue+uint32(host))
+			addr := netip.AddrFrom4(b)
+			if pool.Contains(addr) {
+				key := ue4Key(ifc.Instance, addr)
+				if c.ueAllocFree(s, key) {
+					c.takeUEAlloc(s, key)
+					return addr, nil
+				}
+			}
+			cur++
+			if cur == usable {
+				cur = 0
+			}
+		}
+	}
+	return netip.Addr{}, fmt.Errorf("%w: no IPv4 UE address is available in network instance %q", errNoResources, ifc.Instance)
+}
+
+// allocateUE6 chooses an IPv6 prefix of bits length (default /64) for a CHV6
+// PDI from a pool no longer than bits. The local SEID picks the starting
+// sub-prefix; an already assigned sub-prefix is skipped, and the session's
+// own existing choice is reused on a retransmission or modification.
+func (c *Compiler) allocateUE6(s *Session, instance string, bits int) (netip.Prefix, error) {
+	if bits == 0 {
+		bits = 64
+	}
+	if bits < 1 || bits > 64 {
+		return netip.Prefix{}, fmt.Errorf("%w: UE IPv6 allocation of /%d is not supported", errNotExpressible, bits)
+	}
+	ifc, err := c.ueInterface(instance)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	if prefix, ok := c.existingAllocatedUE6(s, ifc, bits); ok {
+		key := ue6Key(ifc.Instance, prefix)
+		if c.ueAllocFree(s, key) {
+			c.takeUEAlloc(s, key)
+		}
+		return prefix, nil
+	}
+	for _, pool := range ifc.Pool {
+		if !pool.IsValid() || !pool.Addr().Is6() || pool.Addr().Is4In6() || pool.Bits() > bits {
+			continue
+		}
+		spacing := bits - pool.Bits()
+		bounded := spacing < 64
+		var capacity uint64
+		if bounded {
+			capacity = uint64(1) << uint(spacing)
+		}
+		if bounded && capacity == 0 {
+			continue
+		}
+		start := uint64(0)
+		if bounded {
+			start = s.LocalSEID % capacity
+		}
+		limit := capacity
+		if !bounded {
+			limit = uint64(len(c.ueAllocs)) + 1
+		} else if n := uint64(len(c.ueAllocs)) + 1; n < limit {
+			limit = n
+		}
+		base := pool.Masked().Addr().As16()
+		baseHigh := binary.BigEndian.Uint64(base[:8])
+		cur := start
+		for attempt := uint64(0); attempt < limit; attempt++ {
+			high := baseHigh
+			if bits < 64 {
+				high |= cur << uint(64-bits)
+			} else {
+				high |= cur
+			}
+			a := base
+			binary.BigEndian.PutUint64(a[:8], high)
+			prefix := netip.PrefixFrom(netip.AddrFrom16(a), bits).Masked()
+			if pool.Contains(prefix.Addr()) {
+				key := ue6Key(ifc.Instance, prefix)
+				if c.ueAllocFree(s, key) {
+					c.takeUEAlloc(s, key)
+					return prefix, nil
+				}
+			}
+			if bounded {
+				cur++
+				if cur == capacity {
+					cur = 0
+				}
+			} else {
+				cur++
+			}
+		}
+	}
+	return netip.Prefix{}, fmt.Errorf("%w: no IPv6 /%d UE prefix is available in network instance %q", errNoResources, bits, ifc.Instance)
+}
+
+// releaseUEAllocs returns every UE address or prefix this session holds to
+// its interface pool. The caller holds c.mu.
+func (c *Compiler) releaseUEAllocs(s *Session) {
+	ext := s.ext
+	if ext == nil {
+		return
+	}
+	for _, key := range ext.ueAllocs {
+		if c.ueAllocs[key] == s.LocalSEID {
+			delete(c.ueAllocs, key)
+		}
+	}
+	ext.ueAllocs = nil
+	if len(c.ueAllocs) == 0 {
+		c.ueAllocs = nil
+	}
+}
+
+// dropUEAllocsAfter reverts allocations a refused modification appended to s
+// without touching the addresses the session already held. The caller holds
+// c.mu.
+func (c *Compiler) dropUEAllocsAfter(s *Session, n int) {
+	ext := s.ext
+	if ext == nil || len(ext.ueAllocs) <= n {
+		return
+	}
+	for _, key := range ext.ueAllocs[n:] {
+		if c.ueAllocs[key] == s.LocalSEID {
+			delete(c.ueAllocs, key)
+		}
+	}
+	ext.ueAllocs = ext.ueAllocs[:n]
+	if len(c.ueAllocs) == 0 {
+		c.ueAllocs = nil
+	}
+}
+
+// rebuildUEAllocs reconciles the pool ownership after a modification landed:
+// an address no PDR of the session names any more goes back to the pool. The
+// caller holds c.mu.
+func (c *Compiler) rebuildUEAllocs(s *Session) {
+	c.releaseUEAllocs(s)
+	if c.cfg.Instances == nil {
+		return
+	}
+	for _, p := range s.PDRs().all() {
+		instance := c.allocatedInstance(p)
+		ext := c.ext(p)
+		if ext.chooseUE4 && p.ueIP().IsValid() && p.ueIP().Is4() {
+			c.takeUEAlloc(s, ue4Key(instance, p.ueIP().Unmap()))
+		}
+		if ext.chooseUE6 {
+			for prefix := range c.st.ue6Prefixes(p.ue6) {
+				if prefix.Addr().Is6() {
+					c.takeUEAlloc(s, ue6Key(instance, prefix))
+				}
+			}
+		}
+	}
 }
 
 // IPv4-only sessions use no blob; list identity is independent of IE order.

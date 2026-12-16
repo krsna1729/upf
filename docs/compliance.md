@@ -103,8 +103,12 @@ is its only controller writer. That process can hold many independent
 PDU-session contexts at once. The Mode 5 fixture establishes S4 and S5 as
 separate CP F-SEIDs in the same compiler and common SMF/PSA (`ci/scenario`,
 driven by `ci/ifacepath` and `ci/vethlayout`); the N19 fixture adds S12, the
-group-level PFCP session, as a third F-SEID beside them. `internal/n4` accepts one CP-function
-association at a time and rejects a second (`TestSecondCPFunctionIsRejected`).
+group-level PFCP session, as a third F-SEID beside them. `internal/n4` accepts
+one CP-function association at a time unless the CP functions share one SMF Set
+ID (MPAS, TS 29.244 5.22.3); a second association from another set or without
+an SMF Set ID is rejected (`TestSecondCPFunctionIsRejected`). `upfd` advertises
+MPAS and UEIP only with configured address pools; its session layer allocates
+IPv4 and IPv6 prefixes for CHV4/CHV6 PDIs (`TestUPAllocatesUEAddressesFromTheNetworkInstancePool`).
 Do not run a second `upfd` against the same `bessd`: each startup sweep erases
 shared session-owned resources, and each compiler's ID and ownership state is
 process-local. `TestCHOOSEIDStateIsScopedToPFCPSession` checks that the same

@@ -204,13 +204,16 @@ type pdrReq struct {
 	// hasID says the PDR ID IE was there: 0 is a legal PDR ID (8.2.73's
 	// sixteen-bit field has no reserved value), so the flag and the value are
 	// two fields, the way the PDR's FAR reference is below.
-	hasID      bool
-	id         uint16
-	precedence uint32
-	srcIfc     uint8
-	ueIP       netip.Addr
-	ue6        []netip.Prefix
-	hasUEIP    bool
+	hasID        bool
+	id           uint16
+	precedence   uint32
+	srcIfc       uint8
+	ueIP         netip.Addr
+	ue6          []netip.Prefix
+	hasUEIP      bool
+	chooseV4     bool
+	chooseV6     bool
+	chooseV6Bits int // prefix length a CHV6 request asks for; 0 means /64
 	// ueIPDst is the PDI's 8.2.62 S/D bit: 1 names a destination IP address,
 	// 0 names a source IP address. It is distinct from PDR direction; Access
 	// traffic remains uplink even if this IE names a destination address.
@@ -602,7 +605,7 @@ func (c *Compiler) establish(req *message.SessionEstablishmentRequest, admit boo
 	// A retransmission of an establishment we already applied: answer as
 	// before rather than allocating a second session for it.
 	if s := c.findByCPPeer(peer, cpSEID); s != nil {
-		created := s.createdPDRs(c.cfg)
+		created := c.createdPDRs(s)
 		c.mu.Unlock()
 		c.log.Info("session: establishment repeated", "cp_seid", cpSEID, "seid", s.LocalSEID)
 		return c.establishResponse(req, s.CPSEID, s.LocalSEID, ie.CauseRequestAccepted, created)
@@ -760,7 +763,7 @@ func (c *Compiler) recoverEstablishment(req *message.SessionEstablishmentRequest
 	}
 	c.publishEstablishment(s, &original)
 	c.mu.Lock()
-	created := s.createdPDRs(c.cfg)
+	created := c.createdPDRs(s)
 	c.mu.Unlock()
 	return c.establishResponse(req, s.CPSEID, s.LocalSEID, ie.CauseRequestAccepted, created)
 }
@@ -887,7 +890,7 @@ func (c *Compiler) modify(req *message.SessionModificationRequest) message.Messa
 	// tunnel the SMF did not ask to create.
 	asked := map[uint16]bool{}
 	for _, p := range pdrs {
-		if p.hasFTEID && p.teid == 0 {
+		if (p.hasFTEID && p.teid == 0) || p.chooseV4 || p.chooseV6 {
 			asked[p.id] = true
 		}
 	}
@@ -973,7 +976,7 @@ func (c *Compiler) modify(req *message.SessionModificationRequest) message.Messa
 		return modifyResponse(req, hdr, compileCause(err), nil)
 	}
 	c.mu.Lock()
-	created := s.createdPDRsFor(c.cfg, asked)
+	created := c.createdPDRsFor(s, asked)
 	pdrCount := s.PDRs().len()
 	c.mu.Unlock()
 	if err := c.apply(context.Background(), s, changes); err != nil {
@@ -1628,6 +1631,20 @@ func (c *Compiler) merge(s *Session, pdrs []pdrReq, fars []farReq, bars []barReq
 		// A request may remove a PDR and create it again; the removal folded in
 		// above then says nothing about the PDR that is live now.
 		s.forgetRemoval(p.id)
+		if p.chooseV4 && !p.ueIP.IsValid() {
+			a, err := c.allocateUE4(s, p.instance)
+			if err != nil {
+				return fmt.Errorf("PDR %d: %w", p.id, err)
+			}
+			p.ueIP = a
+		}
+		if p.chooseV6 && len(p.ue6) == 0 {
+			prefix, err := c.allocateUE6(s, p.instance, p.chooseV6Bits)
+			if err != nil {
+				return fmt.Errorf("PDR %d: %w", p.id, err)
+			}
+			p.ue6 = []netip.Prefix{prefix}
+		}
 		pdr := &pdr{
 			id: p.id, precedence: p.precedence, srcIfc: p.srcIfc,
 			ue: ipOf(p.ueIP), hasUEIP: p.hasUEIP, ueIPDst: p.ueIPDst,
@@ -1660,7 +1677,8 @@ func (c *Compiler) merge(s *Session, pdrs []pdrReq, fars []farReq, bars []barReq
 		} else {
 			pdr.ue6 = c.st.ownUE6(s, p.ue6)
 			pdr.ext = c.st.ownExt(s, pdrExt{fteidIPv4: p.fteidIPv4, fteidIPv6: p.fteidIPv6,
-				instance: p.instance, reference: p.reference, qfis: string(p.qfis)})
+				instance: p.instance, reference: p.reference, qfis: string(p.qfis),
+				chooseUE4: p.chooseV4, chooseUE6: p.chooseV6})
 			pdr.sourceDataForwarding = p.sourceDataForwarding
 			pdr.sdfs = c.st.ownSDFs(s, p.sdfs)
 		}
@@ -3681,10 +3699,10 @@ func (c *Compiler) compileModel(s *Session, before *modelSnapshot, wantCreated b
 					changes = append(changes, bess.Change{Resource: c.teidRes(), Key: key.entry(), Value: bess.Fields(value)})
 				}
 			}
-			if wantCreated {
-				created = append(created, ie.NewCreatedPDR(
-					ie.NewPDRID(p.id), c.createdFTEID(p)))
-			}
+		}
+		ext := c.ext(p)
+		if wantCreated && (p.teid != 0 || ext.chooseUE4 || ext.chooseUE6) {
+			created = append(created, c.createdPDR(p))
 		}
 		r := rulesOf[p]
 		if r.err != nil {
@@ -4520,27 +4538,55 @@ func (p *pdr) matchValue(f Field, v ruleVariant, sd *sdfFilter) (match, bool, er
 
 // createdPDRsFor is the Created PDRs of a Modification Response: the tunnel of
 // each PDR whose PDI asked the UP function to choose it in this request.
-func (s *Session) createdPDRsFor(cfg Config, asked map[uint16]bool) []*ie.IE {
-	c := &Compiler{cfg: cfg}
+func (c *Compiler) createdPDRsFor(s *Session, asked map[uint16]bool) []*ie.IE {
 	var out []*ie.IE
 	for _, p := range pdrsInOrder(s) {
-		if p.teid != 0 && asked[p.id] {
-			out = append(out, ie.NewCreatedPDR(ie.NewPDRID(p.id), c.createdFTEID(p)))
+		ext := c.ext(p)
+		if (p.teid != 0 || ext.chooseUE4 || ext.chooseUE6) && asked[p.id] {
+			out = append(out, c.createdPDR(p))
 		}
 	}
 	return out
 }
 
 // createdPDRs is what the response re-states on a retransmission.
-func (s *Session) createdPDRs(cfg Config) []*ie.IE {
-	c := &Compiler{cfg: cfg}
+func (c *Compiler) createdPDRs(s *Session) []*ie.IE {
 	out := make([]*ie.IE, 0, s.PDRs().len())
 	for _, p := range pdrsInOrder(s) {
-		if p.teid != 0 {
-			out = append(out, ie.NewCreatedPDR(ie.NewPDRID(p.id), c.createdFTEID(p)))
+		ext := c.ext(p)
+		if p.teid != 0 || ext.chooseUE4 || ext.chooseUE6 {
+			out = append(out, c.createdPDR(p))
 		}
 	}
 	return out
+}
+
+// createdPDR builds one Created PDR (TS 29.244 7.5.2.1): the PDR ID, the
+// UP-chosen F-TEID when one exists, and the UE IP address or prefix when the
+// SMF asked the UP function to allocate it (CHV4/CHV6, 8.2.62).
+func (c *Compiler) createdPDR(p *pdr) *ie.IE {
+	children := []*ie.IE{ie.NewPDRID(p.id)}
+	if p.teid != 0 {
+		children = append(children, c.createdFTEID(p))
+	}
+	ext := c.ext(p)
+	if ext.chooseUE4 && p.ueIP().IsValid() {
+		children = append(children, ie.NewUEIPAddress(0x02, p.ueIP().String(), "", 0, 0))
+	}
+	if ext.chooseUE6 {
+		for prefix := range c.st.ue6Prefixes(p.ue6) {
+			flags := uint8(0x01) // V6
+			var delegation uint8
+			if prefix.Bits() < 64 {
+				// TS 29.244 8.2.62: IPv6D delegation bits, relative to /64.
+				flags |= 0x08
+				delegation = uint8(64 - prefix.Bits())
+			}
+			children = append(children, ie.NewUEIPAddress(flags, "", prefix.Addr().String(), delegation, 0))
+			break
+		}
+	}
+	return ie.NewCreatedPDR(children...)
 }
 
 // -- reading the request ------------------------------------------------------
@@ -5394,6 +5440,9 @@ func parsePDI(p *pdrReq, children []*ie.IE) error {
 			// parts) still pass.
 			return fmt.Errorf("%w: the PDI carries IE type %d, which this UP does not match on", errNotExpressible, c.Type)
 		}
+	}
+	if (p.chooseV4 || p.chooseV6) && p.instance == "" {
+		return fmt.Errorf("%w: a PDI requesting UE IP allocation needs a Network Instance (8.2.62)", errMandatoryIE)
 	}
 	return nil
 }

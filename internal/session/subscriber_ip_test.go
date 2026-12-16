@@ -28,7 +28,6 @@ func TestSubscriberIPv6PrefixForms(t *testing.T) {
 		{"unknown-local-choice", 0x41, 0, 0, ""},
 		{"too-wide", 0x41, 0, 129, ""},
 		{"delegation-too-large", 0x09, 65, 0, ""},
-		{"UP-allocation", 0x20, 0, 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var p pdrReq
@@ -68,6 +67,297 @@ func subscriberIPRequest(seid uint64, pdi *ie.IE, more ...*ie.IE) *message.Sessi
 			ie.NewForwardingParameters(ie.NewDestinationInterface(ie.DstInterfaceAccess))),
 	}
 	return message.NewSessionEstablishmentRequest(0, 0, seid, 1, 0, append(ies, more...)...)
+}
+
+func upAllocRequest(seid uint64, ue *ie.IE) *message.SessionEstablishmentRequest {
+	return message.NewSessionEstablishmentRequest(0, 0, seid, 1, 0,
+		ie.NewFSEID(seid, nil, nil),
+		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100),
+			ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceAccess),
+				ie.NewNetworkInstance("internet"),
+				testFTEID(0), ue),
+			ie.NewFARID(1)),
+		ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(applyForw),
+			ie.NewForwardingParameters(ie.NewDestinationInterface(ie.DstInterfaceCore),
+				ie.NewNetworkInstance("internet"))))
+}
+
+func createdUEIPs(t *testing.T, resp *message.SessionEstablishmentResponse) (netip.Addr, []netip.Prefix) {
+	t.Helper()
+	if len(resp.CreatedPDR) != 1 {
+		t.Fatalf("Created PDRs = %d, want 1", len(resp.CreatedPDR))
+	}
+	children, err := resp.CreatedPDR[0].CreatedPDR()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v4 netip.Addr
+	var v6 []netip.Prefix
+	for _, child := range children {
+		if child.Type != ie.UEIPAddress {
+			continue
+		}
+		f, err := child.UEIPAddress()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(f.IPv4Address) != 0 {
+			v4, _ = netip.AddrFromSlice(f.IPv4Address)
+		}
+		if len(f.IPv6Address) != 0 {
+			a, _ := netip.AddrFromSlice(f.IPv6Address)
+			bits := 64
+			if f.Flags&0x08 != 0 { // IPv6D
+				bits -= int(f.IPv6PrefixDelegationBits)
+			}
+			v6 = append(v6, netip.PrefixFrom(a, bits).Masked())
+		}
+	}
+	return v4, v6
+}
+
+func TestUPAllocatesUEAddressesFromTheNetworkInstancePool(t *testing.T) {
+	pools, err := routing.New([]routing.Interface{{
+		Instance: "internet", Domain: 0, NextHop: 1,
+		Pool: []netip.Prefix{
+			netip.MustParsePrefix("10.45.0.0/24"),
+			netip.MustParsePrefix("2001:db8:100::/56"),
+		},
+	}}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := subscriberIPConfig()
+	cfg.Instances = pools
+	rec := &recorder{}
+	c := New(cfg, rec, quietLogger())
+	req1 := upAllocRequest(0x8123, ie.NewUEIPAddress(0x30, "", "", 0, 0))
+	resp1, ok := c.Establish(req1).(*message.SessionEstablishmentResponse)
+	if !ok || cause(t, resp1) != ie.CauseRequestAccepted {
+		t.Fatalf("establishment was not accepted: %v", resp1)
+	}
+	v4a, v6a := createdUEIPs(t, resp1)
+	if !v4a.IsValid() || !netip.MustParsePrefix("10.45.0.0/24").Contains(v4a) {
+		t.Fatalf("allocated IPv4 = %v, want inside 10.45.0.0/24", v4a)
+	}
+	if len(v6a) != 1 || !netip.MustParsePrefix("2001:db8:100::/56").Contains(v6a[0].Addr()) || v6a[0].Bits() != 64 {
+		t.Fatalf("allocated IPv6 = %v, want a /64 inside 2001:db8:100::/56", v6a)
+	}
+
+	// A retransmission returns the address the session already holds.
+	again, ok := c.Establish(req1).(*message.SessionEstablishmentResponse)
+	if !ok || cause(t, again) != ie.CauseRequestAccepted {
+		t.Fatalf("retransmission was not accepted: %v", again)
+	}
+	v4aAgain, v6aAgain := createdUEIPs(t, again)
+	if v4aAgain != v4a || len(v6aAgain) != 1 || v6aAgain[0] != v6a[0] {
+		t.Fatalf("retransmission changed addresses %v/%v to %v/%v", v4a, v6a, v4aAgain, v6aAgain)
+	}
+
+	// Another session receives a different address and prefix from the pool.
+	req2 := upAllocRequest(0x8124, ie.NewUEIPAddress(0x30, "", "", 0, 0))
+	resp2, ok := c.Establish(req2).(*message.SessionEstablishmentResponse)
+	if !ok || cause(t, resp2) != ie.CauseRequestAccepted {
+		t.Fatalf("second establishment was not accepted: %v", resp2)
+	}
+	v4b, v6b := createdUEIPs(t, resp2)
+	if !v4b.IsValid() || !netip.MustParsePrefix("10.45.0.0/24").Contains(v4b) || v4b == v4a {
+		t.Fatalf("second allocated IPv4 = %v, want a different address inside 10.45.0.0/24", v4b)
+	}
+	if len(v6b) != 1 || !netip.MustParsePrefix("2001:db8:100::/56").Contains(v6b[0].Addr()) || v6b[0].Bits() != 64 || v6b[0] == v6a[0] {
+		t.Fatalf("second allocated IPv6 = %v, want a different /64 inside 2001:db8:100::/56", v6b)
+	}
+
+	// A modification asking for the same allocation reports the UE address in
+	// the Created PDR as TS 29.244 5.21.3.1 requires.
+	mod := message.NewSessionModificationRequest(0, 0, upFSEID(t, resp1), 2, 0,
+		ie.NewUpdatePDR(ie.NewPDRID(1),
+			ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceAccess),
+				ie.NewNetworkInstance("internet"),
+				testFTEID(0), ie.NewUEIPAddress(0x10, "", "", 0, 0))))
+	mresp, ok := c.Modify(mod).(*message.SessionModificationResponse)
+	if !ok || cause(t, mresp) != ie.CauseRequestAccepted {
+		t.Fatalf("modification was not accepted: %v", mresp)
+	}
+	if len(mresp.CreatedPDR) != 1 {
+		t.Fatalf("modification Created PDRs = %d, want 1", len(mresp.CreatedPDR))
+	}
+	children, err := mresp.CreatedPDR[0].CreatedPDR()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var modV4 netip.Addr
+	for _, child := range children {
+		if child.Type != ie.UEIPAddress {
+			continue
+		}
+		f, err := child.UEIPAddress()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(f.IPv4Address) != 0 {
+			modV4, _ = netip.AddrFromSlice(f.IPv4Address)
+		}
+	}
+	if modV4 != v4a {
+		t.Fatalf("modification UE address = %v, want the session's allocated %v", modV4, v4a)
+	}
+}
+
+func TestUPAllocationHonoursIPv6DelegationLength(t *testing.T) {
+	pools, err := routing.New([]routing.Interface{{
+		Instance: "internet", Domain: 0, NextHop: 1,
+		Pool: []netip.Prefix{netip.MustParsePrefix("2001:db8:100::/48")},
+	}}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := subscriberIPConfig()
+	cfg.Instances = pools
+	rec := &recorder{}
+	c := New(cfg, rec, quietLogger())
+	// CHV6 with IPv6D: 8 delegation bits means a /56 prefix.
+	req := upAllocRequest(0x8125, ie.NewUEIPAddress(0x28, "", "", 8, 0))
+	resp, ok := c.Establish(req).(*message.SessionEstablishmentResponse)
+	if !ok || cause(t, resp) != ie.CauseRequestAccepted {
+		t.Fatalf("establishment was not accepted: %v", resp)
+	}
+	children, err := resp.CreatedPDR[0].CreatedPDR()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, child := range children {
+		if child.Type != ie.UEIPAddress {
+			continue
+		}
+		f, err := child.UEIPAddress()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Flags&0x08 == 0 || f.IPv6PrefixDelegationBits != 8 || len(f.IPv6Address) == 0 {
+			t.Fatalf("Created PDR UE IP address = flags %#x delegation %d address %v, want IPv6D 8-bit delegation",
+				f.Flags, f.IPv6PrefixDelegationBits, f.IPv6Address)
+		}
+		a, _ := netip.AddrFromSlice(f.IPv6Address)
+		prefix := netip.PrefixFrom(a, 56).Masked()
+		if !netip.MustParsePrefix("2001:db8:100::/48").Contains(prefix.Addr()) {
+			t.Fatalf("allocated prefix %v is outside the /48 pool", prefix)
+		}
+		found = true
+	}
+	if !found {
+		t.Fatal("Created PDR has no UE IP address")
+	}
+}
+
+func TestUPAllocationReleasesOnDeletion(t *testing.T) {
+	pools, err := routing.New([]routing.Interface{{
+		Instance: "internet", Domain: 0, NextHop: 1,
+		Pool: []netip.Prefix{netip.MustParsePrefix("10.45.0.0/30")},
+	}}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := subscriberIPConfig()
+	cfg.Instances = pools
+	rec := &recorder{}
+	c := New(cfg, rec, quietLogger())
+	est := func(seid uint64) *message.SessionEstablishmentResponse {
+		resp, ok := c.Establish(upAllocRequest(seid, ie.NewUEIPAddress(0x10, "", "", 0, 0))).(*message.SessionEstablishmentResponse)
+		if !ok {
+			t.Fatalf("establishment %#x had no session response", seid)
+		}
+		return resp
+	}
+	resp1 := est(0x8131)
+	if got := cause(t, resp1); got != ie.CauseRequestAccepted {
+		t.Fatalf("first establishment cause = %d", got)
+	}
+	v4a, _ := createdUEIPs(t, resp1)
+	resp2 := est(0x8132)
+	if got := cause(t, resp2); got != ie.CauseRequestAccepted {
+		t.Fatalf("second establishment cause = %d", got)
+	}
+	v4b, _ := createdUEIPs(t, resp2)
+	if !v4a.IsValid() || !v4b.IsValid() || v4a == v4b {
+		t.Fatalf("allocated addresses %v and %v, want two different /30 hosts", v4a, v4b)
+	}
+	resp3 := est(0x8133)
+	if got := cause(t, resp3); got != ie.CauseNoResourcesAvailable {
+		t.Fatalf("establishment with the pool exhausted cause = %d, want no resources", got)
+	}
+	del := c.Delete(message.NewSessionDeletionRequest(0, 0, upFSEID(t, resp1), 1, 0))
+	if got := cause(t, del); got != ie.CauseRequestAccepted {
+		t.Fatalf("deletion cause = %d", got)
+	}
+	resp4 := est(0x8134)
+	if got := cause(t, resp4); got != ie.CauseRequestAccepted {
+		t.Fatalf("establishment after release cause = %d", got)
+	}
+	v4c, _ := createdUEIPs(t, resp4)
+	if !v4c.IsValid() || v4c == v4b {
+		t.Fatalf("address after release = %v, want the freed host distinct from %v", v4c, v4b)
+	}
+}
+
+func TestUPAllocationNeedsNetworkInstance(t *testing.T) {
+	pools, err := routing.New([]routing.Interface{{
+		Instance: "internet", Domain: 0, NextHop: 1,
+		Pool: []netip.Prefix{netip.MustParsePrefix("10.45.0.0/24")},
+	}}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := subscriberIPConfig()
+	cfg.Instances = pools
+	c := New(cfg, &recorder{}, quietLogger())
+	req := message.NewSessionEstablishmentRequest(0, 0, 0x8135, 1, 0,
+		ie.NewFSEID(0x8135, nil, nil),
+		ie.NewCreatePDR(ie.NewPDRID(1), ie.NewPrecedence(100),
+			ie.NewPDI(ie.NewSourceInterface(ie.SrcInterfaceAccess),
+				testFTEID(0), ie.NewUEIPAddress(0x10, "", "", 0, 0)),
+			ie.NewFARID(1)),
+		ie.NewCreateFAR(ie.NewFARID(1), ie.NewApplyAction(applyForw),
+			ie.NewForwardingParameters(ie.NewDestinationInterface(ie.DstInterfaceCore),
+				ie.NewNetworkInstance("internet"))))
+	resp, ok := c.Establish(req).(*message.SessionEstablishmentResponse)
+	if !ok || cause(t, resp) != ie.CauseMandatoryIEMissing {
+		t.Fatalf("allocation without Network Instance response = %v", resp)
+	}
+}
+
+func TestUEIPChooseRejectsInconsistentFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ies  []*ie.IE
+	}{
+		{"CHV4 with V4", []*ie.IE{ie.NewUEIPAddress(0x12, "10.45.0.2", "", 0, 0)}},
+		{"CHV6 with V6", []*ie.IE{ie.NewUEIPAddress(0x21, "", "2001:db8::1", 0, 0)}},
+		{"CHV6 with IP6PL", []*ie.IE{ie.NewUEIPAddress(0x60, "", "", 0, 0)}},
+		{"CHV4 then explicit V4", []*ie.IE{
+			ie.NewUEIPAddress(0x10, "", "", 0, 0),
+			ie.NewUEIPAddress(0x02, "10.45.0.2", "", 0, 0),
+		}},
+		{"CHV6 then explicit V6", []*ie.IE{
+			ie.NewUEIPAddress(0x20, "", "", 0, 0),
+			ie.NewUEIPAddress(0x01, "", "2001:db8::1", 0, 0),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var p pdrReq
+			for i, ue := range tc.ies {
+				err := p.parseUEAddress(ue)
+				if i == len(tc.ies)-1 {
+					if err == nil {
+						t.Fatal("accepted inconsistent UE IP CHOOSE flags")
+					}
+				} else if err != nil {
+					t.Fatalf("first IE rejected: %v", err)
+				}
+			}
+		})
+	}
 }
 
 func TestSubscriberIPv6SDFNarrowsOnlyItsFamilyAndKeepsPrecedence(t *testing.T) {

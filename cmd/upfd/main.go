@@ -436,18 +436,7 @@ func run() error {
 		// session layer at all and refuses every session request, and an
 		// association answer promising an F-TEID it cannot allocate would be a
 		// claim nothing behind it honours.
-		cfg.UPFunctionFeatures[0] = n4.FTUP
-		// MNOP (8.2.25 octet 7, bit 5): the session layer's reports carry the
-		// packet counts, so the feature is as real as the layer itself.
-		cfg.UPFunctionFeatures[2] |= n4.MNOP
-		// MPAS (8.2.25 octet 8, bit 1): several SMFs of one SMF set may hold
-		// associations with this session layer (TS 29.244 5.22.3).
-		cfg.UPFunctionFeatures[3] |= n4.MPAS
-		if hasEndMarker(graph) {
-			// EMPU advertises End Marker construction (TS 29.244 8.2.25) when
-			// the graph has the routed End Marker ports.
-			cfg.UPFunctionFeatures[1] |= n4.EMPU
-		}
+		cfg.UPFunctionFeatures = sessionUPFunctionFeatures(graph)
 		ready := []any{"bess", *bessAddr, "bess_version", client.Version(),
 			"daemon_epoch", client.Epoch(), "fteid_endpoints", graph.FTEIDEndpoints, "target", binding.Target}
 		if graph.Instances != nil {
@@ -1044,6 +1033,30 @@ func sendReports(ctx context.Context, sender reportSender, due []heldReport) []r
 	}
 	wg.Wait()
 	return out
+}
+
+// sessionUPFunctionFeatures advertises only the optional features the session
+// layer behind this connection implements. FTUP and MNOP follow the session
+// layer; UEIP and MPAS require a configured address pool because MPAS point 9
+// (TS 29.244 5.22.3) requires UP allocation; EMPU follows the routed End
+// Marker ports.
+func sessionUPFunctionFeatures(graph session.Config) [4]uint8 {
+	var features [4]uint8
+	features[0] = n4.FTUP
+	features[2] |= n4.MNOP
+	if graph.Instances != nil {
+		for _, ifc := range graph.Instances.Interfaces() {
+			if len(ifc.Pool) != 0 {
+				features[2] |= n4.UEIP
+				features[3] |= n4.MPAS
+				break
+			}
+		}
+	}
+	if hasEndMarker(graph) {
+		features[1] |= n4.EMPU
+	}
+	return features
 }
 
 // graphArgs is what graphConfig adds to the graph's binding from the flags:

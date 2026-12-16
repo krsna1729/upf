@@ -64,6 +64,11 @@ const (
 	// CP function and CP F-SEID, so several SMFs of one set may associate and
 	// transfer a session between them.
 	MPAS = 0x01
+	// UEIP is UE IP address/prefix allocation in the UP function (TS 29.244
+	// 8.2.25: octet 7, bit 3). MPAS requires it (5.22.3 point 9); the session
+	// layer allocates from the configured network-instance pools when a PDI
+	// carries CHV4 or CHV6 (8.2.62).
+	UEIP = 0x04
 )
 
 // Liveness parameters, as in common PFCP practice: ask after 10 s of silence,

@@ -32,7 +32,7 @@ The archive and excerpt hashes make the copies checkable:
 
 | Specification | Archive SHA-256 | Excerpt SHA-256 |
 |---|---|---|
-| TS 29.244 V16.9.1 | `88c0e4d30643bb49403214c09c749bd4c70da0ecbd32f6c9eb182b995da4dac7` | `f9f6852bc6f3cca0afc31018dddbde1a84c9454f5ef6c7b1ef2be25015f57fa3` |
+| TS 29.244 V16.9.1 | `88c0e4d30643bb49403214c09c749bd4c70da0ecbd32f6c9eb182b995da4dac7` | `5a878949f192db8b43b5249f71a0526438b9fa451526342ace9b8838689b83fe` |
 | TS 29.281 V16.2.0 | `1cd5d70ebbe60393c215cf259196e7ac18622bea540c8c12d80fefceb10fdece` | `0fe1face5e6e76953e3fd37e69f7270d8fe44d541c99fe71e7c002787a2f12d5` |
 | TS 38.415 V16.6.0 | `0a54fa84efb85eb7c377160e4458cb8cf90f91cce57f5598fd5f06da4c7c9f6f` | `c326a896f403343c981c91d92bb96c7ae24d8d54eaff747b69b490d962c296a8` |
 | TS 23.501 V16.9.0 | `c88a8dbc0d7cfb36b9c77140a5133649fcd02834c7b91a6943e5b58a7c086052` | `5c1cb69106a95154fa6d94ae7f6a21a12aec338389c865d90bac731cf7c2ae51` |
@@ -109,6 +109,8 @@ drops "3GPP" before two "TS" references; Release 20 is identical to 19.
 
 The 5.22 clause was added on 2026-12-16 for MPAS and was not part of that
 earlier comparison; it was read directly from the pinned V16.9.1 archive.
+Clause 5.21.3.1 was added the same day for UEIP allocation in the UP
+function and was read directly from the same archive.
 
 The other cited clauses changed very little: TS 29.281 7.3.1 gained
 "Recovery Time Stamp" in Release 17 and is otherwise stable through 19;

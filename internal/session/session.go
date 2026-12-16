@@ -651,7 +651,11 @@ type Compiler struct {
 	// rather than two more maps with an entry per session. It is a flat noscan
 	// index naming the owner by local SEID (fteidIndex), not a map holding a
 	// *Session the collector would follow for every key.
-	byFTEID  fteidIndex
+	byFTEID fteidIndex
+	// ueAllocs maps an allocated UE address or prefix in a network instance to
+	// the local SEID holding it. It is created only when the CP function asks
+	// the UP function to allocate, and is protected by mu.
+	ueAllocs map[ueAllocKey]uint64
 	actions  *idPool
 	policies *idPool
 	meters   *idPool
@@ -1046,6 +1050,10 @@ type sessionExt struct {
 	// are what AtsssSteer applies.
 	MARs map[uint16]*mar
 
+	// ueAllocs are the pool addresses or prefixes allocated for this session,
+	// so a release or rollback touches only this session's allocations.
+	ueAllocs []ueAllocKey
+
 	// chids stores the allocated endpoint, complete address-family set and TEID
 	// per CHOOSE ID (TS 29.244 8.2.3). All PDIs sharing an ID reuse precisely
 	// that selection, which remains reserved for a retry until no PDR names it.
@@ -1123,12 +1131,13 @@ func (rs *records) freeModel(ix *recIndex, pending *sessionChanges, removedQERs 
 // same way, the SMF's retry included. rollback hands its records to the
 // model; release frees them when the modification stands.
 type modelSnapshot struct {
-	ueIP   netip.Addr
-	writes uint64
-	ix     recIndex
-	rs     *records
-	bars   map[uint8]*bar
-	mars   map[uint16]*mar
+	ueIP        netip.Addr
+	ueAllocsLen int
+	writes      uint64
+	ix          recIndex
+	rs          *records
+	bars        map[uint8]*bar
+	mars        map[uint16]*mar
 
 	pending     *sessionChanges
 	removedQERs []uint32
@@ -1182,7 +1191,7 @@ func cloneEntries[K comparable, V any](m map[K]*V) map[K]*V {
 // having freed what it copied.
 func (s *Session) snapshot() (modelSnapshot, error) {
 	snap := modelSnapshot{
-		ueIP: s.UEIP, writes: s.writes, rs: s.rs,
+		ueIP: s.UEIP, ueAllocsLen: len(s.rare().ueAllocs), writes: s.writes, rs: s.rs,
 		bars: cloneEntries(s.rare().BARs), mars: cloneEntries(s.rare().MARs),
 	}
 	var err error
@@ -1223,6 +1232,7 @@ func (c *Compiler) rollback(s *Session, snap modelSnapshot) {
 		snap.release()
 		return
 	}
+	c.dropUEAllocsAfter(s, snap.ueAllocsLen)
 	// The failed model's records stay readable until the end, where they
 	// are freed: the ids below are released from them against the restored
 	// model.
@@ -1497,6 +1507,10 @@ type pdrExt struct {
 	// qfi field open -- the session's general rule for the flow -- and the
 	// rule then matches every QFI of it.
 	qfis string
+	// chooseUE4 and chooseUE6 say the SMF asked the UP function to allocate
+	// the address or prefix (CHV4/CHV6, 5.21.3), so the Created PDR reports
+	// it. They live off the ordinary PDR record in this rare extension.
+	chooseUE4, chooseUE6 bool
 }
 
 // ext is p's PDI extension; the zero one when it names none.
@@ -2858,6 +2872,7 @@ func (c *Compiler) settle(s *Session, snap *modelSnapshot) {
 		c.recs.pdrs.releaseAll(p.stale)
 		s.pending = nil
 	}
+	c.rebuildUEAllocs(s)
 	c.track(s)
 	c.updateTransportPaths(s)
 	if snap != nil {
@@ -2875,6 +2890,7 @@ func (c *Compiler) settle(s *Session, snap *modelSnapshot) {
 // only its reservation ends.
 func (c *Compiler) releaseSession(s *Session) {
 	c.clearTransportPaths(s)
+	c.releaseUEAllocs(s)
 	// The rule keys this session holds go with it: the deletion that called
 	// this erased them, and a claim kept past that would refuse another session
 	// the key for good. The keys are the session's own list, so a release costs
