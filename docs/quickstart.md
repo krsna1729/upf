@@ -160,7 +160,12 @@ UPF `e625edb`, BESS `0229926a`). That result does not verify a different candida
 OAI AMF and SMF v2.2.2, and the two IMSI rows from
 `deploy/interop/oai/auth.sql`; no free5GC certificates or WebUI are needed.
 The lane compiles `ci/interop/oai/smf_recovery_time.c` (a test-only shim for
-OAI SMF's moving Recovery Time Stamp; it is not in `upfd`). Run:
+OAI SMF's moving Recovery Time Stamp; it is not in `upfd`). **The shim is not
+a production fix:** its `LD_PRELOAD` freezes every `time()` caller inside the
+OAI SMF process, not only the Recovery Time Stamp; a stock OAI SMF v2.2.2
+without the shim sends a moving Recovery Time Stamp and hits an association
+drop on the first heartbeat from strict `upfd`. Keep `upfd` strict; use the
+shim only in this disposable lab. Run:
 
 ```sh
 CORE=oai UPF_TARGET=graph LABEL=oai-quickstart DATAPLANE=1 \

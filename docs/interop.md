@@ -140,7 +140,11 @@ Recovery Time Stamp instead of its start time, so a strict UP function sees
 the stamp move after association and treats the CP function as restarted.
 `ci/interop/up.sh` compiles `ci/interop/oai/smf_recovery_time.c` and preloads
 it only into the OAI SMF container, freezing `time()` to its startup value.
-This is a test-only shim for the peer bug; it is not in `upfd`.
+This is a test-only shim for the peer bug; it is not in `upfd`. Freezing
+`time()` globally also freezes other `time()` callers in that OAI SMF process,
+not only the Recovery Time Stamp; a stock OAI SMF without the shim sends a
+moving Recovery Time Stamp and drops its association with strict `upfd` on the
+first heartbeat. Do not weaken `upfd`'s default for the peer bug.
 
 The OAI SMF profile has `enable_usage_reporting: no` (stock): the OAI lane
 checks the association/heartbeats, two sessions with distinct UE addresses,
