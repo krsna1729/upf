@@ -119,6 +119,14 @@ else
   "$BESSCTL" -s "127.0.0.1:$BESS_PORT" status >/dev/null 2>&1 || { cat "$LOGS/bessd.log" >&2; die "bessd did not come up"; }
   "$BESSCTL" -s "127.0.0.1:$BESS_PORT" apply "$GRAPH" >/dev/null
   "$BESSCTL" -s "127.0.0.1:$BESS_PORT" resume >/dev/null
+  if [ -n "$DATAPLANE" ]; then
+    # bessd runs as root on this arm (AF_PACKET); its UnixSocketPort marker
+    # sockets are root-owned 0755, so the unprivileged upfd cannot connect.
+    # This rig's sockets live in its own state directory: hand them to the
+    # invoking user before upfd starts.
+    sudo -n chown "$(id -u):$(id -g)" "$STATE"/end-marker.sock.* ||
+      die "handing the marker sockets to $(id -un) failed"
+  fi
   log "bessd up on 127.0.0.1:$BESS_PORT, target $UPF_TARGET, graph $(basename "$GRAPH") applied"
 fi
 

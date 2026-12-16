@@ -167,7 +167,9 @@ and UDP 8805 on the bridge gateway only (`up.sh` refuses if 8805 is held on a
 wildcard or on that address); nothing in `/tmp`; docker is reached through
 `sudo -n -u $USER -g docker docker` when the shell lacks the group;
 `down.sh` removes only containers named `upf-interop-*` and the network
-`upf-interop-net`.
+`upf-interop-net`. With `DATAPLANE=1`, bessd runs as root and its
+graph-created marker sockets are root-owned; `up.sh` hands those socket files
+to the invoking user so the unprivileged `upfd` can connect.
 
 **One change to host state outside the project: an iptables rule.** The host's
 `INPUT` chain is policy DROP (ufw), so a container's datagram to the gateway
