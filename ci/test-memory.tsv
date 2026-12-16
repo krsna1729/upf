@@ -40,6 +40,7 @@ go       internal/bess        40      # 12.3 (session-live) / 27.9
 go       internal/n4          32      # 5.2 / 20.0
 go       internal/n4sim       24      # 2.4 / 18.6
 go       internal/routing     24      # 2.2 / 18.3
+go       internal/routebridge 24      # 6.0 (2026-12-16)
 go       internal/scaletest   24      # 5.8 / 18.4
 # above the ceiling: it holds 2.1M counted rules (~1.3 GB live heap, gctrace),
 # the compiler's own session model, because one reply of every rule passes the
@@ -56,6 +57,7 @@ go-race  internal/bess        64      # 34.1 / 49.7
 go-race  internal/n4          40      # 21.1 / 30.7
 go-race  internal/n4sim       32      # 15.1 / 19.9
 go-race  internal/routing     32      # 15.5 / 20.8
+go-race  internal/routebridge 32      # 21.4 (2026-12-16)
 go-race  internal/scaletest   40      # 27.1 / 31.0
 go-race  internal/session     504     # 301.0-399.0 / 317.6
 
