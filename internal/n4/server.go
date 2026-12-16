@@ -519,7 +519,10 @@ func (s *Server) handle(b []byte, from net.Addr) {
 		s.log.Warn("n4: malformed PFCP message", "from", from, "len", len(b), "err", err)
 		return
 	}
-	if msg.MessageType() != message.MsgTypeNodeReportResponse {
+	// A Heartbeat Response must reach onHeartbeatResponse while its request
+	// is still pending: noteActivity would clear pending first. Every other
+	// message from the peer proves the association alive on its own.
+	if t := msg.MessageType(); t != message.MsgTypeNodeReportResponse && t != message.MsgTypeHeartbeatResponse {
 		s.noteActivity(from)
 	}
 
@@ -651,7 +654,7 @@ func (s *Server) ReportTo(ctx context.Context, peer string, seid uint64, ies ...
 		s.mu.Unlock()
 		return ReportAnswer{}, errors.New("n4: the CP function's association ended")
 	}
-	to := target.addr
+	to := requestAddr(target.addr)
 	seq := s.nextSequence()
 	wait := &reportWait{got: make(chan ReportAnswer, 1), to: to, peer: target}
 	s.reports[seq] = wait
@@ -736,10 +739,16 @@ func (s *Server) onHeartbeatResponse(msg message.Message, from net.Addr) {
 	s.mu.Lock()
 	p := s.peerByAddrLocked(from)
 	matched := p != nil && p.pending != nil && p.pending.seq == msg.Sequence()
-	if matched {
+	if p != nil {
+		// Any answer from the peer proves the association alive, including a
+		// late answer to a request this node has already retried.
 		p.pending = nil
+		p.lastSeen = time.Now()
 	}
 	s.mu.Unlock()
+	if p != nil {
+		s.signal()
+	}
 	if !matched {
 		s.log.Debug("n4: unmatched heartbeat response", "from", from, "seq", msg.Sequence())
 	}
@@ -1069,14 +1078,40 @@ func peerKey(nodeID string, from net.Addr) string {
 	return from.String()
 }
 
-// peerByAddrLocked is the association whose UDP endpoint is from.
+// requestAddr is the UDP endpoint a UPF-initiated Request goes to: the
+// peer's address at the registered PFCP port (TS 29.244 4.2.2). The source
+// port of the peer's own Requests is locally allocated (4.2.2), so it is not
+// necessarily that port; a response to our Request comes from this one
+// (4.2.3).
+func requestAddr(a net.Addr) net.Addr {
+	ua, ok := a.(*net.UDPAddr)
+	if !ok || ua == nil {
+		return a
+	}
+	return &net.UDPAddr{IP: ua.IP, Port: pfcpRequestPort, Zone: ua.Zone}
+}
+
+// peerByAddrLocked is the association whose UDP endpoint is from: the
+// source of the peer's Requests (p.addr), or the PFCP port its Answers to
+// our Requests come from (requestAddr(p.addr)).
 func (s *Server) peerByAddrLocked(from net.Addr) *peer {
 	for _, p := range s.peers {
 		if sameAddr(p.addr, from) {
 			return p
 		}
 	}
-	return nil
+	var match *peer
+	for _, p := range s.peers {
+		if sameAddr(requestAddr(p.addr), from) {
+			// Two peers at one IP share its registered PFCP port, so an
+			// answer from that port cannot identify either of them.
+			if match != nil {
+				return nil
+			}
+			match = p
+		}
+	}
+	return match
 }
 
 // removePeerLocked ends p's association and signals the waiters of its reports.
@@ -1257,7 +1292,7 @@ func (s *Server) fire(peer *peer, act action) {
 			s.mu.Unlock()
 			return
 		}
-		to := peer.addr
+		to := requestAddr(peer.addr)
 		tries := 1
 		if peer.pending != nil {
 			tries = peer.pending.tries + 1
@@ -1278,7 +1313,7 @@ func (s *Server) fire(peer *peer, act action) {
 			s.mu.Unlock()
 			return
 		}
-		to := peer.addr
+		to := requestAddr(peer.addr)
 		tries := peer.pending.tries
 		key := peer.key
 		set := peer.smfSet

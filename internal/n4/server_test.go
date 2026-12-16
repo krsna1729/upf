@@ -102,6 +102,25 @@ func connect(t *testing.T, addr *net.UDPAddr) *net.UDPConn {
 	return conn
 }
 
+// connectOn dials addr from a fixed local UDP endpoint. A peer's Requests may
+// come from a locally allocated source port (TS 29.244 4.2.2); UPF-initiated
+// Requests go to its registered PFCP port 8805 (4.2.2) and its answers to ours
+// come back from that port (4.2.3). Tests that make the server initiate a
+// Request listen on that port, as a real CP function does.
+func connectOn(t *testing.T, addr *net.UDPAddr, local string) *net.UDPConn {
+	t.Helper()
+	laddr, err := net.ResolveUDPAddr("udp4", local)
+	if err != nil {
+		t.Fatalf("ResolveUDPAddr(%q): %v", local, err)
+	}
+	conn, err := net.DialUDP("udp4", laddr, addr)
+	if err != nil {
+		t.Fatalf("DialUDP from %s: %v", local, err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return conn
+}
+
 func sendMsg(t *testing.T, conn *net.UDPConn, m message.Message) {
 	t.Helper()
 	b := make([]byte, m.MarshalLen())
@@ -409,7 +428,7 @@ func TestHeartbeatInitiatorKeepsAssociationAlive(t *testing.T) {
 		HeartbeatTimeout: 30 * time.Millisecond,
 		HeartbeatRetries: 2,
 	})
-	conn := connect(t, addr)
+	conn := connectOn(t, addr, "127.0.0.1:8805")
 	associate(t, conn, 1)
 
 	// Answer every request for three intervals: the association must stand.
@@ -448,7 +467,7 @@ func TestHeartbeatInitiatorKeepsAssociationAlive(t *testing.T) {
 // Cause Report returns, and the usage it carried is what the SMF reads.
 func TestReportCarriesTheUsageAndTakesTheAnswer(t *testing.T) {
 	srv, addr := startServer(t, n4.Config{})
-	conn := connect(t, addr)
+	conn := connectOn(t, addr, "127.0.0.1:8805")
 	associate(t, conn, 1)
 
 	got := make(chan *message.SessionReportRequest, 1)
@@ -513,7 +532,7 @@ func TestReportCarriesTheUsageAndTakesTheAnswer(t *testing.T) {
 // dropping it here would leave the numbers a Session Modification set.
 func TestReportReturnsTheUpdateBARTheAnswerCarried(t *testing.T) {
 	srv, addr := startServer(t, n4.Config{})
-	conn := connect(t, addr)
+	conn := connectOn(t, addr, "127.0.0.1:8805")
 	associate(t, conn, 1)
 
 	go func() {
@@ -569,7 +588,7 @@ func TestReportReturnsTheUpdateBARTheAnswerCarried(t *testing.T) {
 // the usage it carried is not silently forgotten.
 func TestAnUnansweredReportIsRetriedAndFails(t *testing.T) {
 	srv, addr := startServer(t, n4.Config{ReportTimeout: 50 * time.Millisecond, ReportRetries: 3})
-	conn := connect(t, addr)
+	conn := connectOn(t, addr, "127.0.0.1:8805")
 	associate(t, conn, 1)
 
 	requests := make(chan message.Message, 8)
@@ -617,7 +636,7 @@ func TestAnUnansweredReportIsRetriedAndFails(t *testing.T) {
 
 func TestCloseUnblocksUnansweredReport(t *testing.T) {
 	srv, addr := startServer(t, n4.Config{ReportTimeout: time.Hour})
-	conn := connect(t, addr)
+	conn := connectOn(t, addr, "127.0.0.1:8805")
 	associate(t, conn, 1)
 
 	returned := make(chan error, 1)
@@ -675,7 +694,7 @@ func TestHeartbeatTimeoutEndsAssociation(t *testing.T) {
 		HeartbeatTimeout: 20 * time.Millisecond,
 		HeartbeatRetries: 2,
 	})
-	conn := connect(t, addr)
+	conn := connectOn(t, addr, "127.0.0.1:8805")
 	associate(t, conn, 1)
 
 	// The peer stays silent: the association must be given up on.

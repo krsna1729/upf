@@ -16,7 +16,7 @@ const pfcpRequestPort = 8805 // TS 29.244 4.2.2
 
 type nodeReportWait struct {
 	peer              *peer
-	to                net.UDPAddr
+	to                net.Addr
 	got               chan uint8
 	started, answered bool
 	expires           time.Time // final T1 deadline
@@ -83,8 +83,7 @@ func (s *Server) ReportPath(ctx context.Context, association uint64, remote neti
 		return 0, errors.New("n4: path report association is no longer active")
 	}
 	seq := s.nextSequence()
-	to := *p.addr.(*net.UDPAddr)
-	to.Port = pfcpRequestPort
+	to := requestAddr(p.addr)
 	wait := &nodeReportWait{peer: p, to: to, got: make(chan uint8, 1)}
 	if s.nodeReports == nil {
 		s.nodeReports = make(map[uint32]*nodeReportWait)
@@ -125,7 +124,7 @@ func (s *Server) ReportPath(ctx context.Context, association uint64, remote neti
 			return 0, errors.New("n4: path report association ended")
 		}
 		wait.started = true
-		_, writeErr := s.conn.WriteTo(wire, &wait.to)
+		_, writeErr := s.conn.WriteTo(wire, wait.to)
 		if try == s.cfg.ReportRetries {
 			wait.expires = time.Now().Add(s.cfg.ReportTimeout)
 		}
@@ -165,7 +164,7 @@ func (s *Server) onNodeReportResponse(resp *message.NodeReportResponse, from net
 	wait := s.nodeReports[resp.Sequence()]
 	now := time.Now()
 	if wait == nil || !wait.started || wait.answered || s.peers[wait.peer.key] != wait.peer ||
-		!sameAddr(&wait.to, from) || (!wait.expires.IsZero() && !now.Before(wait.expires)) ||
+		!sameAddr(wait.to, from) || (!wait.expires.IsZero() && !now.Before(wait.expires)) ||
 		(wait.peer.nodeID != "" && id != wait.peer.nodeID) {
 		return
 	}
