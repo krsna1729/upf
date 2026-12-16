@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -52,10 +53,53 @@ import (
 // graph answered 8 and then stalled for 30 s at a time).
 const kMaxInFlight = 32
 
+// kControlConnections is how many HTTP/2 transports carry the SDK's streams.
+// Each stream has its own reply path, and one HTTP/2 connection's reader and
+// flow-control window serialize replies; two transports let the daemon's
+// writes and Go's receives run in parallel without batching delays.
+const kControlConnections = 2
+
+type controllingConn interface {
+	grpc.ClientConnInterface
+	Close() error
+}
+
+// controlConns round-robins unary RPCs and new streams over several gRPC
+// connections to the same daemon. gRPC keeps one HTTP/2 transport per ClientConn,
+// so streams spread across these connections use independent readers and
+// flow-control windows. Close closes every connection.
+type controlConns struct {
+	conns []controllingConn
+	next  atomic.Uint64
+}
+
+func (p *controlConns) pick() controllingConn {
+	n := p.next.Add(1) - 1
+	return p.conns[n%uint64(len(p.conns))]
+}
+
+func (p *controlConns) Invoke(ctx context.Context, method string, args any, reply any, opts ...grpc.CallOption) error {
+	return p.pick().Invoke(ctx, method, args, reply, opts...)
+}
+
+func (p *controlConns) NewStream(ctx context.Context, desc *grpc.StreamDesc, method string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+	return p.pick().NewStream(ctx, desc, method, opts...)
+}
+
+func (p *controlConns) Close() error {
+	errs := make([]error, 0, len(p.conns))
+	for _, conn := range p.conns {
+		if err := conn.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Client is one bessd's control endpoint plus its schema.
 type Client struct {
 	sdk  *sdk.Client
-	conn *grpc.ClientConn
+	conn *controlConns
 
 	inFlight chan struct{}
 
@@ -70,24 +114,34 @@ type Client struct {
 // Dial connects to bessd's gRPC endpoint and reads its schema. Transactions
 // go over persistent streams, one per transaction the client lets in flight:
 // each stream carries one outstanding attempt with its own receipt, so the
-// bound and the stream count are the same number. opts carries, e.g., the
-// TLSCredentials of a TLS listener; without them the connection is plaintext.
+// bound and the stream count are the same number. The streams are spread over
+// two gRPC connections so their replies have independent transport readers.
+// opts carries, e.g., the TLSCredentials of a TLS listener; without them the
+// connections are plaintext.
 func Dial(ctx context.Context, target string, opts ...grpc.DialOption) (*Client, error) {
 	opts = append([]grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(sdk.MaxMessageBytes),
 			grpc.MaxCallSendMsgSize(sdk.MaxMessageBytes)),
 	}, opts...)
-	conn, err := grpc.NewClient(target, opts...)
-	if err != nil {
-		return nil, fmt.Errorf("bess: dial %s: %w", target, err)
+	conns := make([]controllingConn, 0, kControlConnections)
+	for range kControlConnections {
+		conn, err := grpc.NewClient(target, opts...)
+		if err != nil {
+			for _, prev := range conns {
+				prev.Close()
+			}
+			return nil, fmt.Errorf("bess: dial %s: %w", target, err)
+		}
+		conns = append(conns, conn)
 	}
-	client, err := sdk.NewClientWithTransactionStreams(conn, sdk.DefaultRetryPolicy(), kMaxInFlight)
+	pool := &controlConns{conns: conns}
+	client, err := sdk.NewClientWithTransactionStreams(pool, sdk.DefaultRetryPolicy(), kMaxInFlight)
 	if err != nil {
-		conn.Close()
+		pool.Close()
 		return nil, err
 	}
-	c := &Client{sdk: client, conn: conn, inFlight: make(chan struct{}, kMaxInFlight)}
+	c := &Client{sdk: client, conn: pool, inFlight: make(chan struct{}, kMaxInFlight)}
 	if err := c.Refresh(ctx); err != nil {
 		c.Close()
 		return nil, err
@@ -95,7 +149,7 @@ func Dial(ctx context.Context, target string, opts ...grpc.DialOption) (*Client,
 	return c, nil
 }
 
-// Close closes the connection.
+// Close closes the connections.
 func (c *Client) Close() error {
 	c.sdk.Close() // cancels the streams; the SDK borrows c.conn
 	return c.conn.Close()
