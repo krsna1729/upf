@@ -1390,9 +1390,12 @@ The walls, in order:
    incarnation's records are indistinguishable from this one's.
    The replay path is `upfd -checkpoint <path>`: a journal of the
    *applied* PFCP session messages, not a serialisation of the model, because
-   the messages are already the complete description of what a session is, any
+   messages are already the complete description of what a session is, any
    second format would be a second thing to keep in step with the first, and
-   replaying messages is what an SMF does. A record is written before the SMF is
+   replaying messages is what an SMF does. PFCP responses are not in the
+   journal, so each establishment and modification record also carries the
+   session's UP-allocated UE addresses and prefixes; replay consumes those
+   instead of choosing new ones. A record is written before the SMF is
    answered, so a change it was told about is in the file and a torn last line
    belongs to a message nobody was answered for -- which its own retransmission
    puts back. A restart sweeps first -- the dataplane's records are the graph's,
@@ -1420,6 +1423,8 @@ The walls, in order:
    modification at that SEID is accepted -- with the deleted session still gone
    and the journal unchanged by the replay),
    TestTheCheckpointIgnoresATornRecord, TestTheCheckpointRefusesCorruption,
+   TestUPAllocationsSurviveCheckpointReplay (a CHV4 session keeps the address
+   the checkpoint recorded after a predecessor is deleted),
    TestTheCheckpointStampSurvivesARestart,
    TestTheAssociationEndingClearsTheCheckpoint, and
    TestTheAssociationAnswerCarriesTheConfiguredRecoveryTimeStamp in
