@@ -789,7 +789,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	conn, err := net.DialUDP("udp", nil, remote)
+	// UPF-initiated Requests go to the CP's registered PFCP port 8805
+	// (TS 29.244 4.2.2); bind a loopback address distinct from the other
+	// test packages' PFCP-port listeners.
+	conn, err := net.DialUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 8), Port: 8805}, remote)
 	if err != nil {
 		log.Fatal(err)
 	}

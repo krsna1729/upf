@@ -1100,12 +1100,18 @@ func (s *Server) peerByAddrLocked(from net.Addr) *peer {
 			return p
 		}
 	}
+	var match *peer
 	for _, p := range s.peers {
 		if sameAddr(requestAddr(p.addr), from) {
-			return p
+			// Two peers at one IP share its registered PFCP port, so an
+			// answer from that port cannot identify either of them.
+			if match != nil {
+				return nil
+			}
+			match = p
 		}
 	}
-	return nil
+	return match
 }
 
 // removePeerLocked ends p's association and signals the waiters of its reports.

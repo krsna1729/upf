@@ -72,7 +72,13 @@ func TestLiveDownlinkReportReachesTheSMF(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolving %s: %v", target, err)
 	}
-	conn, err := net.DialUDP("udp", nil, raddr)
+	// UPF-initiated messages go to the CP function's registered PFCP port
+	// (TS 29.244 4.2.2), not the ephemeral port this client's Requests use.
+	laddr, err := net.ResolveUDPAddr("udp4", "127.0.0.5:8805")
+	if err != nil {
+		t.Fatalf("resolving local PFCP address: %v", err)
+	}
+	conn, err := net.DialUDP("udp", laddr, raddr)
 	if err != nil {
 		t.Fatalf("dialing %s: %v", target, err)
 	}

@@ -866,7 +866,11 @@ func (l *logCapture) log() string {
 // counters, Report sends, the SMF's response comes back, and the loop logs the
 // acknowledgement.
 func TestReportLoopSendsAReportTheSMFAcknowledges(t *testing.T) {
-	smf, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	// upfd sends UPF-initiated Requests to the CP's registered PFCP port
+	// 8805 (TS 29.244 4.2.2), not to the source port of our Requests. A
+	// loopback address distinct from the other test packages' PFCP-port
+	// listeners keeps packages run in parallel from colliding on it.
+	smf, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 4), Port: 8805})
 	if err != nil {
 		t.Fatalf("listening for the SMF: %v", err)
 	}
