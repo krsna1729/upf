@@ -436,15 +436,7 @@ func run() error {
 		// session layer at all and refuses every session request, and an
 		// association answer promising an F-TEID it cannot allocate would be a
 		// claim nothing behind it honours.
-		cfg.UPFunctionFeatures[0] = n4.FTUP
-		// MNOP (8.2.25 octet 7, bit 5): the session layer's reports carry the
-		// packet counts, so the feature is as real as the layer itself.
-		cfg.UPFunctionFeatures[2] |= n4.MNOP
-		if hasEndMarker(graph) {
-			// EMPU advertises End Marker construction (TS 29.244 8.2.25) when
-			// the graph has the routed End Marker ports.
-			cfg.UPFunctionFeatures[1] |= n4.EMPU
-		}
+		cfg.UPFunctionFeatures = sessionUPFunctionFeatures(graph)
 		ready := []any{"bess", *bessAddr, "bess_version", client.Version(),
 			"daemon_epoch", client.Epoch(), "fteid_endpoints", graph.FTEIDEndpoints, "target", binding.Target}
 		if graph.Instances != nil {
@@ -557,6 +549,20 @@ func run() error {
 // carry), and an error when it was not answered.
 type reportSender interface {
 	Report(ctx context.Context, cpSEID uint64, ies ...*ie.IE) (n4.ReportAnswer, error)
+}
+
+// peerReportSender is the association-aware form of reportSender. The session
+// layer knows which SMF owns a session; when two associations reuse a CP F-SEID,
+// only that key identifies the right SMF.
+type peerReportSender interface {
+	ReportTo(ctx context.Context, peer string, cpSEID uint64, ies ...*ie.IE) (n4.ReportAnswer, error)
+}
+
+func sendReport(ctx context.Context, sender reportSender, peer string, cpSEID uint64, ies ...*ie.IE) (n4.ReportAnswer, error) {
+	if s, ok := sender.(peerReportSender); ok && peer != "" {
+		return s.ReportTo(ctx, peer, cpSEID, ies...)
+	}
+	return sender.Report(ctx, cpSEID, ies...)
 }
 
 // reportQueueDepth bounds one session's reports waiting for an answer: a CP
@@ -897,7 +903,7 @@ func reportLoop(ctx context.Context, sessions *session.Compiler, sender reportSe
 			downlinks = sessions.EvaluateDownlinkArrivals(ctx, hints.actions)
 		}
 		for _, d := range downlinks {
-			answer, err := sender.Report(ctx, d.CPSEID, d.IEs()...)
+			answer, err := sendReport(ctx, sender, d.Peer, d.CPSEID, d.IEs()...)
 			if err != nil || answer.Cause != ie.CauseRequestAccepted {
 				reports.ddnFailed.Add(1)
 				log.Warn("downlink data report not delivered", "seid", d.SEID, "cp_seid", d.CPSEID,
@@ -1004,7 +1010,7 @@ func sendReports(ctx context.Context, sender reportSender, due []heldReport) []r
 		// is the identity the *receiver* looks the session up with: the CP
 		// F-SEID, not ours (TS 29.244 7.2.2.4.2).
 		r := due[i].report
-		answer, err := sender.Report(ctx, r.CPSEID, r.IEs()...)
+		answer, err := sendReport(ctx, sender, r.Peer, r.CPSEID, r.IEs()...)
 		out[i] = reportResult{answer: answer, err: err, tried: true}
 		return err == nil
 	}
@@ -1027,6 +1033,30 @@ func sendReports(ctx context.Context, sender reportSender, due []heldReport) []r
 	}
 	wg.Wait()
 	return out
+}
+
+// sessionUPFunctionFeatures advertises only the optional features the session
+// layer behind this connection implements. FTUP and MNOP follow the session
+// layer; UEIP and MPAS require a configured address pool because MPAS point 9
+// (TS 29.244 5.22.3) requires UP allocation; EMPU follows the routed End
+// Marker ports.
+func sessionUPFunctionFeatures(graph session.Config) [4]uint8 {
+	var features [4]uint8
+	features[0] = n4.FTUP
+	features[2] |= n4.MNOP
+	if graph.Instances != nil {
+		for _, ifc := range graph.Instances.Interfaces() {
+			if len(ifc.Pool) != 0 {
+				features[2] |= n4.UEIP
+				features[3] |= n4.MPAS
+				break
+			}
+		}
+	}
+	if hasEndMarker(graph) {
+		features[1] |= n4.EMPU
+	}
+	return features
 }
 
 // graphArgs is what graphConfig adds to the graph's binding from the flags:

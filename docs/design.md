@@ -547,7 +547,7 @@ Moving the pin is a decision, not a `go get`: read the diff of `message/` and
 
 ## Milestones
 
-1. **N4 node** — the PFCP socket, the association with one CP function, its
+1. **N4 node** — the PFCP socket, the association with one CP function (or several SMFs of one SMF set, TS 29.244 5.22.3), its
    liveness in both directions, and the dispatch to the session layer.
    *Proof:* an SMF associates, heartbeats, and is detected restarting; a
    session request it sends is answered with a Cause, never dropped.
@@ -693,7 +693,9 @@ The six labels in [the Release 16 role matrix](compliance.md#project-scenarios-a
 
 The matrix records the exact session, group, peer-UPF and temporary-tunnel scope. In brief: Mode 5 local switching uses separate member PDU-session N4 contexts under one SMF and common PSA; N19 between different PSAs uses a group-level N4 session beside the members (TS 23.502 §4.13.8.2.2). Mode 4 is an UL CL behind an existing I-UPF or a Source UL CL holding an N9 forwarding tunnel (TS 23.502 §§4.3.5.4 step 6, 4.3.5.7): both legs are N9, chosen by the 3GPP Interface Type. Mode 6 is temporary handover state; the lanes drive its N4 steps (TS 23.502 §4.9.1.3), not N2 signalling. Received End Markers are relayed through transit and forwarding tunnels by decap in the packet path, on the worker's next scheduler round and behind the G-PDUs ahead of them.
 
-One `upfd` owns one `bessd` graph and accepts one CP-function association at a time. That association may control many independent PDU-session contexts. `internal/n4` rejects a second CP function; running a second `upfd` against the same `bessd` is unsupported because each startup sweep clears session-owned resources and compiler IDs are process-local. These are runtime ownership constraints, not limits imposed by the 3GPP role model.
+One `upfd` owns one `bessd` graph and serves one CP function or several SMFs of one SMF set (TS 29.244 5.22.3, the MPAS feature). Each association has its own UDP endpoint, Node ID, SMF Set ID, heartbeat and generation; a second association without the same SMF Set ID is rejected, preserving the single-association mode. The session layer keys its CP F-SEID index by association and CP F-SEID, so two SMFs may reuse a CP F-SEID in their own associations, any SMF of the set may modify or delete a session, an association release ends only that association's sessions, and a heartbeat failure keeps its sessions while another SMF of the set remains (reports redirect to a live SMF of the set; sessions end only when the last SMF fails or releases). `ReportPeer` resolves a CP F-SEID to its owning association for Session Report Requests. Running a second `upfd` against the same `bessd` remains unsupported because each startup sweep clears session-owned resources and compiler IDs are process-local. These are runtime ownership constraints, not limits imposed by the 3GPP role model.
+
+MPAS requires UE IP address/prefix allocation by the UP function (TS 29.244 5.22.3 point 9), so `upfd` advertises MPAS and UEIP only when `-instances` configures at least one address pool, and refuses a CHV4/CHV6 PDI without a Network Instance. The session layer allocates a host IPv4 address, a /64 prefix, or an IPv6D shorter prefix from that instance's pool, keeps different-length IPv6 prefixes disjoint, holds the allocation against concurrent sessions, returns it in the Created PDR, and releases it when the session or its last PDR using it goes. The checkpoint records each session's allocations so a replay keeps the SMF-visible address. IP6PL is not advertised; a CHV6 request that sets IP6PL is refused.
 
 ### Outer Transport Routing After Encapsulation
 
@@ -1388,9 +1390,12 @@ The walls, in order:
    incarnation's records are indistinguishable from this one's.
    The replay path is `upfd -checkpoint <path>`: a journal of the
    *applied* PFCP session messages, not a serialisation of the model, because
-   the messages are already the complete description of what a session is, any
+   messages are already the complete description of what a session is, any
    second format would be a second thing to keep in step with the first, and
-   replaying messages is what an SMF does. A record is written before the SMF is
+   replaying messages is what an SMF does. PFCP responses are not in the
+   journal, so each establishment and modification record also carries the
+   session's UP-allocated UE addresses and prefixes; replay consumes those
+   instead of choosing new ones. A record is written before the SMF is
    answered, so a change it was told about is in the file and a torn last line
    belongs to a message nobody was answered for -- which its own retransmission
    puts back. A restart sweeps first -- the dataplane's records are the graph's,
@@ -1418,6 +1423,8 @@ The walls, in order:
    modification at that SEID is accepted -- with the deleted session still gone
    and the journal unchanged by the replay),
    TestTheCheckpointIgnoresATornRecord, TestTheCheckpointRefusesCorruption,
+   TestUPAllocationsSurviveCheckpointReplay (a CHV4 session keeps the address
+   the checkpoint recorded after a predecessor is deleted),
    TestTheCheckpointStampSurvivesARestart,
    TestTheAssociationEndingClearsTheCheckpoint, and
    TestTheAssociationAnswerCarriesTheConfiguredRecoveryTimeStamp in

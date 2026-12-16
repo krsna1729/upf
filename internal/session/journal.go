@@ -71,11 +71,81 @@ const journalLineLimit = 512 << 10
 // SEID is the local SEID the next session may take: a compacted journal no
 // longer names the SEIDs of the sessions it dropped, and a restart must not
 // hand one of them to a new session that a late retransmission could address.
+type journalAllocation struct {
+	Instance string `json:"instance"`
+	Prefix   string `json:"prefix"`
+}
+
+func journalAllocationOf(key ueAllocKey) journalAllocation {
+	if key.family == 4 {
+		var a4 [4]byte
+		copy(a4[:], key.addr[:4])
+		return journalAllocation{
+			Instance: key.instance,
+			Prefix:   netip.PrefixFrom(netip.AddrFrom4(a4), 32).String(),
+		}
+	}
+	prefix := netip.PrefixFrom(netip.AddrFrom16(key.addr), int(key.bits)).Masked()
+	return journalAllocation{Instance: key.instance, Prefix: prefix.String()}
+}
+
+func journalAllocationsFromKeys(keys []ueAllocKey) []journalAllocation {
+	out := make([]journalAllocation, 0, len(keys))
+	for _, key := range keys {
+		out = append(out, journalAllocationOf(key))
+	}
+	slices.SortFunc(out, func(a, b journalAllocation) int {
+		if a.Instance != b.Instance {
+			if a.Instance < b.Instance {
+				return -1
+			}
+			return 1
+		}
+		switch {
+		case a.Prefix < b.Prefix:
+			return -1
+		case a.Prefix > b.Prefix:
+			return 1
+		}
+		return 0
+	})
+	return out
+}
+
+func ueAllocKeysFromJournal(allocs []journalAllocation) ([]ueAllocKey, error) {
+	out := make([]ueAllocKey, 0, len(allocs))
+	for _, a := range allocs {
+		p, err := netip.ParsePrefix(a.Prefix)
+		if err != nil || !p.IsValid() {
+			return nil, fmt.Errorf("checkpoint UE allocation %q: %v", a.Prefix, err)
+		}
+		switch {
+		case p.Addr().Is4():
+			if p.Bits() != 32 {
+				return nil, fmt.Errorf("checkpoint UE IPv4 allocation %q is not a /32", a.Prefix)
+			}
+			out = append(out, ue4Key(a.Instance, p.Addr()))
+		case p.Addr().Is6() && !p.Addr().Is4In6():
+			if p.Bits() < 1 || p.Bits() > 64 {
+				return nil, fmt.Errorf("checkpoint UE IPv6 allocation %q is outside /1../64", a.Prefix)
+			}
+			out = append(out, ue6Key(a.Instance, p.Masked()))
+		default:
+			return nil, fmt.Errorf("checkpoint UE allocation %q is not IPv4 or IPv6", a.Prefix)
+		}
+	}
+	return out, nil
+}
+
 type journalRecord struct {
 	Kind  string    `json:"kind"`
 	Stamp time.Time `json:"stamp,omitempty"`
 	SEID  uint64    `json:"seid,omitempty"`
 	Msg   []byte    `json:"msg,omitempty"`
+	// Allocs is the session's UP-allocated UE addresses and prefixes after a
+	// session message. It is a pointer so an empty list is distinguishable
+	// from a record written before allocation existed.
+	Allocs *[]journalAllocation `json:"allocs,omitempty"`
 	// Binding is, on the stamp record, the digest of the graph binding the
 	// sessions were compiled under (Binding.Digest).
 	Binding string `json:"binding,omitempty"`
@@ -270,7 +340,7 @@ func (j *Journal) Close() error {
 // dataplane, and what the caller can still do is stop pretending the journal
 // describes it (Recovery says so afterwards, so the next restart advertises a
 // new Recovery Time Stamp and the SMF re-establishes).
-func (j *Journal) record(kind string, seid uint64, msg message.Message) error {
+func (j *Journal) record(kind string, seid uint64, msg message.Message, allocs []journalAllocation) error {
 	// A message is marshalled through the interface it arrives as: MarshalTo is
 	// the interface's own writer, and message.Parse is its reader, so a record
 	// is the bytes the SMF sent (header and all) rather than a shape of our own.
@@ -278,12 +348,19 @@ func (j *Journal) record(kind string, seid uint64, msg message.Message) error {
 	if err := msg.MarshalTo(raw); err != nil {
 		return fmt.Errorf("checkpoint %s: marshalling a %s: %w", j.path, kind, err)
 	}
+	rec := journalRecord{Kind: kind, SEID: seid, Msg: raw}
+	if kind == kindEstablish || kind == kindModify {
+		if allocs == nil {
+			allocs = []journalAllocation{}
+		}
+		rec.Allocs = &allocs
+	}
 	j.mu.Lock()
 	if j.broken {
 		j.mu.Unlock()
 		return nil
 	}
-	if err := j.writeLocked(journalRecord{Kind: kind, SEID: seid, Msg: raw}); err != nil {
+	if err := j.writeLocked(rec); err != nil {
 		j.broken = true
 		j.mu.Unlock()
 		return err
@@ -496,7 +573,11 @@ func writeFold(out io.Writer, fold *journalFold) (int64, error) {
 		return n, err
 	}
 	for _, s := range fold.inOrder() {
-		if err := put(journalRecord{Kind: kindEstablish, SEID: s.seid, Msg: s.msg}); err != nil {
+		allocs := s.allocs
+		if allocs == nil {
+			allocs = []journalAllocation{}
+		}
+		if err := put(journalRecord{Kind: kindEstablish, SEID: s.seid, Msg: s.msg, Allocs: &allocs}); err != nil {
 			return n, err
 		}
 	}
@@ -570,9 +651,10 @@ type journalFold struct {
 }
 
 type foldedSession struct {
-	seid uint64
-	at   int // the establishment's place among the records: the replay keeps the order
-	msg  []byte
+	seid   uint64
+	at     int // the establishment's place among the records: the replay keeps the order
+	msg    []byte
+	allocs []journalAllocation
 }
 
 // inOrder is the live sessions in the order they were established.
@@ -608,7 +690,11 @@ func foldJournal(path string, limit int64) (*journalFold, error) {
 		}
 		switch m := msg.(type) {
 		case *message.SessionEstablishmentRequest:
-			fold.sessions[rec.SEID] = &foldedSession{seid: rec.SEID, at: fold.records, msg: rec.Msg}
+			s := &foldedSession{seid: rec.SEID, at: fold.records, msg: rec.Msg}
+			if rec.Allocs != nil {
+				s.allocs = append([]journalAllocation(nil), (*rec.Allocs)...)
+			}
+			fold.sessions[rec.SEID] = s
 			fold.next = max(fold.next, rec.SEID+1)
 		case *message.SessionModificationRequest:
 			s := fold.sessions[rec.SEID]
@@ -622,6 +708,9 @@ func foldJournal(path string, limit int64) (*journalFold, error) {
 			foldModification(est, m)
 			if s.msg, err = est.Marshal(); err != nil {
 				return fmt.Errorf("checkpoint %s: %w", path, err)
+			}
+			if rec.Allocs != nil {
+				s.allocs = append([]journalAllocation(nil), (*rec.Allocs)...)
 			}
 		case *message.SessionDeletionRequest:
 			delete(fold.sessions, rec.SEID)
@@ -771,21 +860,29 @@ func foldFields(had []*ie.IE, in *ie.IE) []*ie.IE { return withFields(had, in.Ch
 // keeps the tunnel the PDR has.
 func foldPDR(had []*ie.IE, in *ie.IE) []*ie.IE {
 	out := slices.Clone(in.ChildIEs)
+	oldPDI := childOf(had, ie.PDI)
+	if childOf(out, ie.PDI) == nil {
+		// Table 7.5.4.2-1 NOTE 1: an Update PDR that leaves out the PDI
+		// keeps the stored PDI whole.
+		if oldPDI != nil {
+			out = append(out, oldPDI)
+		}
+		return out
+	}
 	var fteid *ie.IE
-	if pdi := childOf(had, ie.PDI); pdi != nil {
-		fteid = childOf(pdi.ChildIEs, ie.FTEID)
+	if oldPDI != nil {
+		fteid = childOf(oldPDI.ChildIEs, ie.FTEID)
 	}
 	if fteid == nil {
 		return out
 	}
-	var pdi []*ie.IE
 	if p := childOf(out, ie.PDI); p != nil {
 		if childOf(p.ChildIEs, ie.FTEID) != nil {
 			return out
 		}
-		pdi = p.ChildIEs
+		return withFields(out, []*ie.IE{ie.NewGroupedIE(ie.PDI, append(slices.Clone(p.ChildIEs), fteid)...)})
 	}
-	return withFields(out, []*ie.IE{ie.NewGroupedIE(ie.PDI, append(slices.Clone(pdi), fteid)...)})
+	return out
 }
 
 // foldFAR: the fields an update names replace the ones before them, and so do
@@ -931,8 +1028,22 @@ func (c *Compiler) Restore(j *Journal) error {
 			c.nextSEID = s.seid
 			c.mu.Unlock()
 		}
-		if got := answerCause(c.establish(req, false)); got != ie.CauseRequestAccepted {
-			return fmt.Errorf("checkpoint %s: replay of session %d was refused (cause %d)", j.path, s.seid, got)
+		allocKeys, err := ueAllocKeysFromJournal(s.allocs)
+		if err != nil {
+			return fmt.Errorf("checkpoint %s: %w", j.path, err)
+		}
+		c.mu.Lock()
+		c.restoreUEAllocs = allocKeys
+		c.mu.Unlock()
+		cause := answerCause(c.establish(req, false, 0))
+		c.mu.Lock()
+		c.restoreUEAllocs = nil
+		c.mu.Unlock()
+		if cause != ie.CauseRequestAccepted {
+			return fmt.Errorf("checkpoint %s: replay of session %d was refused (cause %d)", j.path, s.seid, cause)
+		}
+		if err := c.claimRestoredUEAllocs(s.seid, allocKeys); err != nil {
+			return fmt.Errorf("checkpoint %s: %w", j.path, err)
 		}
 		applied++
 	}

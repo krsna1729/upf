@@ -5,7 +5,7 @@ requirement, the evidence it cites and the last run's verdict are one record.
 Edit the JSON and re-run; never this file. Named tests and the narrative sit in
 the JSON, not here.
 
-**60 claims · 59 ok · 0 gap · 1 skip · 0 fail**
+**61 claims · 60 ok · 0 gap · 1 skip · 0 fail**
 
 `ok` proved by the evidence named · `gap` a documented missing capability ·
 `skip` needs an environment this run lacks · `FAIL` failed or missing evidence.
@@ -86,8 +86,9 @@ The code is not in question.
 - **status-49** · TS 38.415 V16.6.0 §5.5.3.1 — A PDU Session Container uses the ordinary G-PDU direction or DL type for indirect data forwarding · live test · lane
 - **status-29** · TS 38.415 V16.6.0 §5.5.3.3 — QFI 0 is valid; absence of a QFI is represented separately and omits the PDU Session Container · test · lane
 
-### Cross-cutting (no message) · 6 claims (6 ok)
+### Cross-cutting (no message) · 7 claims (7 ok)
 
+- **status-50** · TS 29.244 V16.9.1 §5.21.3.1 — the UP function allocates UE IPv4/IPv6 from the named Network Instance pool and reports and releases it · test ×9
 - **status-10** · TS 29.244 V16.9.1 · no clause — a restarted controller empties the predecessor's dataplane state · test ×7 · live test · lane
 - **status-12** · TS 29.244 V16.9.1 · no clause — one key is one rule: a live session's rule cannot be taken · test ×5
 - **status-13** · TS 29.244 V16.9.1 · no clause — the management surface: metrics as text, the rest as flags · test ×4

@@ -234,7 +234,7 @@ func TestAnUnansweredEstablishmentRecoversItsOriginalSession(t *testing.T) {
 				t.Fatalf("unanswered establishment should only own a reservation: %+v", s)
 			}
 			c.mu.Lock()
-			pending := c.establishing[cpSEID].session
+			pending := c.establishing[cpKey{0, cpSEID}].session
 			seid, teid := pending.LocalSEID, pending.PDRs().at(1).teid
 			c.mu.Unlock()
 			if teid == 0 {

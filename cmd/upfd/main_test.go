@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/krsna1729/upf/internal/n4"
 	"github.com/krsna1729/upf/internal/routing"
 	"github.com/krsna1729/upf/internal/session"
 )
@@ -131,6 +132,31 @@ func TestWithFlagsRefusesBadInput(t *testing.T) {
 // ports, an endpoint in a transport domain none serves is refused -- its
 // markers and Echo Requests would have no way out -- and EMPU follows the
 // ports.
+func TestSessionFeaturesRequirePoolsForUEIPAndMPAS(t *testing.T) {
+	cfg, b := bound()
+	plain, err := withFlags(cfg, b, validArgs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := sessionUPFunctionFeatures(plain)
+	if f[0] != n4.FTUP || f[1]&n4.EMPU != 0 || f[2]&n4.MNOP == 0 || f[2]&n4.UEIP != 0 || f[3]&n4.MPAS != 0 {
+		t.Fatalf("features without a pool = %v, want FTUP+MNOP only", f)
+	}
+	args := validArgs()
+	args.instances = "name=internet,domain=0,next-hop=1,pool=10.45.0.0/24"
+	args.fteidAddresses = entryList{
+		"endpoint=1,reference=n3,transport-domain=1,source=access,instance=internet,ipv4=192.0.2.9",
+	}
+	withPool, err := withFlags(cfg, b, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f = sessionUPFunctionFeatures(withPool)
+	if f[2]&n4.UEIP == 0 || f[3]&n4.MPAS == 0 {
+		t.Fatalf("features with a pool = %v, want UEIP and MPAS", f)
+	}
+}
+
 func TestEveryEndpointNeedsAMarkerPort(t *testing.T) {
 	cfg, b := bound()
 	cfg.EndMarker, b.MarkerDomains = "/run/upf-end-marker.sock", []uint32{1}

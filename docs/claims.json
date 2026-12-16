@@ -3083,6 +3083,71 @@
     },
     "state": "ok"
    }
+  },
+  {
+   "id": "status-50",
+   "scope": "status",
+   "evidence": [
+    "TestUPAllocatesUEAddressesFromTheNetworkInstancePool",
+    "TestUPAllocationHonoursIPv6DelegationLength",
+    "TestUPAllocationReleasesOnDeletion",
+    "TestUPAllocationStaysWhileInheritedPDRUsesIt",
+    "TestUPIPv6AllocationsDoNotOverlapAcrossPrefixLengths",
+    "TestUPAllocationsSurviveCheckpointReplay",
+    "TestUPAllocationNeedsNetworkInstance",
+    "TestUEIPChooseRejectsInconsistentFlags",
+    "TestSessionFeaturesRequirePoolsForUEIPAndMPAS"
+   ],
+   "part": "procedures",
+   "title": "the UP function allocates UE IPv4/IPv6 from the named Network Instance pool and reports and releases it",
+   "statement": "If the PDR(s) is created or modified successfully or the Traffic Endpoint(s) is created or modified successfully, the UP function shall always return the full list of UE IP address/prefix in the UE IP Address IE(s) it has assigned to the PDR(s) or to the Traffic Endpoint(s) in the PFCP Session Establishment Response or PFCP Session Modification Response.",
+   "detail": "A CHV4/CHV6 PDI names a Network Instance and receives a free pool address or prefix (IPv4 host, default /64, or an IPv6D shorter prefix) in the Created PDR; the session records ownership until deletion or the last PDR using it goes, rejects overlapping IPv6 prefixes of different lengths, and carries ownership in the checkpoint so replay keeps the SMF-visible address. IP6PL is not advertised and a CHV6 with IP6PL is refused. The UE IP Address parser also rejects the spare flag and trailing octets (8.2.62). upfd advertises UEIP and MPAS only when -instances configures a pool (TS 29.244 5.22.3 point 9).",
+   "group": "datapath and deployment",
+   "messages": [
+    "Cross-cutting (no message)"
+   ],
+   "message": "Cross-cutting (no message)",
+   "kind": "conformance",
+   "clause": "5.21.3.1",
+   "spec": "TS 29.244",
+   "spec_version": "16.9.1",
+   "release": "16",
+   "file": "docs/spec/29.244-v16.9.1.txt",
+   "message_spec": "",
+   "message_spec_version": "16.9.1",
+   "message_clause": "",
+   "result": {
+    "evidence": {
+     "TestUPAllocatesUEAddressesFromTheNetworkInstancePool": {
+      "state": "ok"
+     },
+     "TestUPAllocationHonoursIPv6DelegationLength": {
+      "state": "ok"
+     },
+     "TestUPAllocationReleasesOnDeletion": {
+      "state": "ok"
+     },
+     "TestUPAllocationStaysWhileInheritedPDRUsesIt": {
+      "state": "ok"
+     },
+     "TestUPIPv6AllocationsDoNotOverlapAcrossPrefixLengths": {
+      "state": "ok"
+     },
+     "TestUPAllocationsSurviveCheckpointReplay": {
+      "state": "ok"
+     },
+     "TestUPAllocationNeedsNetworkInstance": {
+      "state": "ok"
+     },
+     "TestUEIPChooseRejectsInconsistentFlags": {
+      "state": "ok"
+     },
+     "TestSessionFeaturesRequirePoolsForUEIPAndMPAS": {
+      "state": "ok"
+     }
+    },
+    "state": "ok"
+   }
   }
  ],
  "aliases": {

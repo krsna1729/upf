@@ -37,6 +37,8 @@ import (
 type Downlink struct {
 	SEID   uint64
 	CPSEID uint64
+	// Peer is the association key that owns the session.
+	Peer string
 	// PDRs are the service data flows the report names, in the order their
 	// rules are written.
 	PDRs []uint16
@@ -201,7 +203,7 @@ func (c *Compiler) evaluateDownlinks(ctx context.Context, actions []uint32) []Do
 			c.mu.Unlock()
 			continue
 		}
-		d := Downlink{SEID: seid, CPSEID: s.CPSEID}
+		d := Downlink{SEID: seid, CPSEID: s.CPSEID, Peer: c.peerNames[s.peerID()]}
 		for _, f := range flows {
 			// Not marked here: the caller confirms what the SMF took
 			// (ConfirmDownlinks), so a report nobody received is offered

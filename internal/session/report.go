@@ -153,7 +153,11 @@ const countChunk = 1 << 16
 type Report struct {
 	SEID   uint64 // the UP F-SEID, as the SMF knows it
 	CPSEID uint64 // the CP function's, for the message's F-SEID
-	URRID  uint32
+	// Peer is the association key that owns the session (the SMF's Node ID,
+	// else its endpoint). Reports for two associations that reused a CP F-SEID
+	// stay distinguishable.
+	Peer  string
+	URRID uint32
 
 	// Trigger is the reason this report is due. One reason is carried even
 	// where a window satisfies several (the SMF asked for whichever fires
@@ -1122,7 +1126,7 @@ func (c *Compiler) decide(s *Session, counts readings, markers map[endMarkerKey]
 		}
 		l := states[lead]
 		r := Report{
-			SEID: s.LocalSEID, CPSEID: s.CPSEID, URRID: l.uid,
+			SEID: s.LocalSEID, CPSEID: s.CPSEID, Peer: c.peerNames[s.peerID()], URRID: l.uid,
 			Trigger: l.trigger, Seqn: seqn,
 			Up: l.up, Down: l.down,
 			Duration: l.window, First: l.first, Last: l.last, Enforcing: s.URRs().at(l.uid).enforcing,

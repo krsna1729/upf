@@ -112,7 +112,8 @@ func TestInlineSessionWorkDrainsBeforeAssociationTeardown(t *testing.T) {
 	}
 	defer s.Close()
 	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8805}
-	s.peer = &peer{addr: addr, ended: make(chan struct{})}
+	p := &peer{key: addr.String(), addr: addr, ended: make(chan struct{})}
+	s.peers[p.key] = p
 	req := message.NewSessionEstablishmentRequest(0, 0, 0, 1, 0)
 	answered := make(chan struct{})
 	go func() {
@@ -122,7 +123,7 @@ func TestInlineSessionWorkDrainsBeforeAssociationTeardown(t *testing.T) {
 	<-h.entered
 	go func() {
 		s.mu.Lock()
-		s.endPeerLocked()
+		s.removePeerLocked(p)
 		s.mu.Unlock()
 		s.ended("heartbeat timeout")
 	}()
