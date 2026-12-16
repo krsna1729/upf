@@ -549,7 +549,7 @@ func TestTheJournalSharesItsFsyncs(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			if err := j.record(kindEstablish, uint64(n+1), establishment(uint64(0x9c00+n), "10.45.4.2")); err != nil {
+			if err := j.record(kindEstablish, uint64(n+1), establishment(uint64(0x9c00+n), "10.45.4.2"), nil); err != nil {
 				t.Error(err)
 			}
 		}()

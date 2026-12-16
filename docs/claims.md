@@ -88,7 +88,7 @@ The code is not in question.
 
 ### Cross-cutting (no message) · 7 claims (7 ok)
 
-- **status-50** · TS 29.244 V16.9.1 §5.21.3.1 — the UP function allocates UE IPv4/IPv6 from the named Network Instance pool and reports and releases it · test ×7
+- **status-50** · TS 29.244 V16.9.1 §5.21.3.1 — the UP function allocates UE IPv4/IPv6 from the named Network Instance pool and reports and releases it · test ×9
 - **status-10** · TS 29.244 V16.9.1 · no clause — a restarted controller empties the predecessor's dataplane state · test ×7 · live test · lane
 - **status-12** · TS 29.244 V16.9.1 · no clause — one key is one rule: a live session's rule cannot be taken · test ×5
 - **status-13** · TS 29.244 V16.9.1 · no clause — the management surface: metrics as text, the rest as flags · test ×4

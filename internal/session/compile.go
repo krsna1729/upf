@@ -782,7 +782,7 @@ func (c *Compiler) publishEstablishment(s *Session, req *message.SessionEstablis
 	ue, pdrCount := s.UEIP, s.PDRs().len()
 	c.mu.Unlock()
 	c.stats.established.Add(1)
-	c.checkpoint(kindEstablish, s.LocalSEID, req)
+	c.checkpoint(kindEstablish, s.LocalSEID, req, c.checkpointAllocs(s))
 	c.log.Info("session: established", "cp_seid", s.CPSEID, "seid", s.LocalSEID,
 		"ue_ip", ue.String(), "pdrs", pdrCount)
 }
@@ -1048,7 +1048,7 @@ func (c *Compiler) modify(req *message.SessionModificationRequest) message.Messa
 	}
 
 	c.log.Info("session: modified", "seid", seid, "pdrs", pdrCount, "changes", len(changes.resources))
-	c.checkpoint(kindModify, s.LocalSEID, req)
+	c.checkpoint(kindModify, s.LocalSEID, req, c.checkpointAllocs(s))
 	// The queried URRs' next window opens now that the SMF has what this one
 	// held; a request that failed above leaves it open, so the usage is
 	// reported by the next one.
@@ -1170,7 +1170,7 @@ func (c *Compiler) delete(req *message.SessionDeletionRequest) message.Message {
 		c.dropFlows(context.Background(), seid, held)
 	}
 	c.log.Info("session: deleted", "seid", seid)
-	c.checkpoint(kindDelete, seid, req)
+	c.checkpoint(kindDelete, seid, req, nil)
 	return deleteResponse(req, hdr, ie.CauseRequestAccepted, append(usage, rateReports...)...)
 }
 

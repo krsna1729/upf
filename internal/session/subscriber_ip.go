@@ -38,6 +38,9 @@ func (p *pdrReq) parseUEAddress(i *ie.IE) error {
 		return fmt.Errorf("UE IP address: %w", err)
 	}
 	chv4, chv6 := i.HasCHV4(), i.HasCHV6()
+	if f.Flags&0x80 != 0 {
+		return fmt.Errorf("%w: UE IP address IE sets the spare flag", errNotExpressible)
+	}
 	// TS 29.244 8.2.62: the address field and its CHOOSE bit are exclusive,
 	// and IPv6D/IP6PL only qualify an IPv6 address or CHOOSE IPV6 request.
 	if chv4 && f.Flags&0x02 != 0 {
@@ -48,6 +51,22 @@ func (p *pdrReq) parseUEAddress(i *ie.IE) error {
 	}
 	if (i.HasIPv6D() || i.HasIP6PL()) && f.Flags&0x01 == 0 && !chv6 {
 		return fmt.Errorf("%w: IPv6D or IP6PL is set without V6 or CHV6", errNotExpressible)
+	}
+	wantLen := 1
+	if f.Flags&0x02 != 0 {
+		wantLen += 4
+	}
+	if f.Flags&0x01 != 0 {
+		wantLen += 16
+	}
+	if i.HasIPv6D() {
+		wantLen++
+	}
+	if i.HasIP6PL() {
+		wantLen++
+	}
+	if len(i.Payload) != wantLen {
+		return fmt.Errorf("%w: UE IP address IE has %d trailing octets", errNotExpressible, len(i.Payload)-wantLen)
 	}
 	if p.hasUEIP && p.ueIPDst != i.HasSD() {
 		return fmt.Errorf("%w: UE IP address IEs in one PDI name different packet sides", errNotExpressible)
@@ -187,18 +206,140 @@ func ue6Key(instance string, prefix netip.Prefix) ueAllocKey {
 	return k
 }
 
+// ue6TrieNode is one node of a per-instance binary trie of allocated IPv6
+// prefixes. count is the number of allocations below the node, including one
+// ending at it; owner is the local SEID when a prefix ends at the node, zero
+// otherwise. Inserting and removing a /64 takes at most 64 steps and overlap
+// checks take the same path, independent of the number of sessions.
+type ue6TrieNode struct {
+	child [2]*ue6TrieNode
+	owner uint64
+	count int
+}
+
+func ue6Bit(addr [16]byte, depth int) byte {
+	return (addr[depth/8] >> (7 - uint(depth%8))) & 1
+}
+
+func (n *ue6TrieNode) insert(addr [16]byte, bits, depth int, owner uint64) {
+	n.count++
+	if depth == bits {
+		n.owner = owner
+		return
+	}
+	b := ue6Bit(addr, depth)
+	if n.child[b] == nil {
+		n.child[b] = &ue6TrieNode{}
+	}
+	n.child[b].insert(addr, bits, depth+1, owner)
+}
+
+func (n *ue6TrieNode) remove(addr [16]byte, bits, depth int) bool {
+	if n == nil || n.count == 0 {
+		return false
+	}
+	if depth == bits {
+		if n.owner == 0 {
+			return false
+		}
+		n.owner = 0
+		n.count--
+		return true
+	}
+	b := ue6Bit(addr, depth)
+	if !n.child[b].remove(addr, bits, depth+1) {
+		return false
+	}
+	if n.child[b].count == 0 {
+		n.child[b] = nil
+	}
+	n.count--
+	return true
+}
+
+// overlapBlockSize reports the number of candidate prefixes of length bits
+// that share the first allocated prefix overlapping the candidate. An
+// allocated ancestor of length d covers 2^(bits-d) candidates; an allocated
+// descendant leaves the candidate itself covered.
+func (n *ue6TrieNode) overlapBlockSize(addr [16]byte, bits int) (uint64, bool) {
+	if n == nil || n.count == 0 {
+		return 0, false
+	}
+	for depth := 0; ; depth++ {
+		if n.owner != 0 {
+			return uint64(1) << uint(bits-depth), true
+		}
+		if depth == bits {
+			if n.count > 0 {
+				return 1, true
+			}
+			return 0, false
+		}
+		n = n.child[ue6Bit(addr, depth)]
+		if n == nil || n.count == 0 {
+			return 0, false
+		}
+	}
+}
+
+func (c *Compiler) ue6Insert(key ueAllocKey, owner uint64) {
+	root := c.ue6Trie[key.instance]
+	if root == nil {
+		if c.ue6Trie == nil {
+			c.ue6Trie = make(map[string]*ue6TrieNode)
+		}
+		root = &ue6TrieNode{}
+		c.ue6Trie[key.instance] = root
+	}
+	root.insert(key.addr, int(key.bits), 0, owner)
+}
+
+func (c *Compiler) ue6Remove(key ueAllocKey) {
+	root := c.ue6Trie[key.instance]
+	if root == nil {
+		return
+	}
+	root.remove(key.addr, int(key.bits), 0)
+	if root.count == 0 {
+		delete(c.ue6Trie, key.instance)
+		if len(c.ue6Trie) == 0 {
+			c.ue6Trie = nil
+		}
+	}
+}
+
 func (c *Compiler) ueAllocFree(s *Session, key ueAllocKey) bool {
-	owner, used := c.ueAllocs[key]
-	return !used || owner == s.LocalSEID
+	if owner, used := c.ueAllocs[key]; used {
+		return owner == s.LocalSEID
+	}
+	if key.family == 6 {
+		if _, overlap := c.ue6Trie[key.instance].overlapBlockSize(key.addr, int(key.bits)); overlap {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Compiler) takeUEAlloc(s *Session, key ueAllocKey) {
 	if c.ueAllocs == nil {
 		c.ueAllocs = make(map[ueAllocKey]uint64)
 	}
+	if _, exists := c.ueAllocs[key]; !exists && key.family == 6 {
+		c.ue6Insert(key, s.LocalSEID)
+	}
 	c.ueAllocs[key] = s.LocalSEID
 	if !slices.Contains(s.rare().ueAllocs, key) {
 		s.rareMut().ueAllocs = append(s.rareMut().ueAllocs, key)
+	}
+}
+
+func (c *Compiler) releaseUEAlloc(s *Session, key ueAllocKey) {
+	if c.ueAllocs[key] != s.LocalSEID {
+		return
+	}
+	delete(c.ueAllocs, key)
+	if key.family == 6 {
+		c.ue6Remove(key)
 	}
 }
 
@@ -249,6 +390,62 @@ func (c *Compiler) existingAllocatedUE6(s *Session, ifc routing.Interface, bits 
 	return netip.Prefix{}, false
 }
 
+// restoredUE4For finds a checkpoint's recorded IPv4 allocation for instance.
+func (c *Compiler) restoredUE4For(instance string) (ueAllocKey, netip.Addr, bool) {
+	for _, key := range c.restoreUEAllocs {
+		if key.family == 4 && key.instance == instance {
+			a, _ := netip.AddrFromSlice(key.addr[:4])
+			return key, a, true
+		}
+	}
+	return ueAllocKey{}, netip.Addr{}, false
+}
+
+// restoredUE6For finds a checkpoint's recorded IPv6 allocation for instance
+// and prefix length. The folded establishment names no address the SMF was
+// given before the restart, so the checkpoint supplies it.
+func (c *Compiler) restoredUE6For(instance string, bits int) (ueAllocKey, netip.Prefix, bool) {
+	for _, key := range c.restoreUEAllocs {
+		if key.family == 6 && key.instance == instance && int(key.bits) == bits {
+			prefix := netip.PrefixFrom(netip.AddrFrom16(key.addr), bits).Masked()
+			return key, prefix, true
+		}
+	}
+	return ueAllocKey{}, netip.Prefix{}, false
+}
+
+func (c *Compiler) takeRestoredUEAlloc(s *Session, key ueAllocKey) error {
+	if !c.ueAllocFree(s, key) {
+		return fmt.Errorf("%w: checkpoint UE allocation conflicts with another session", errNoResources)
+	}
+	c.takeUEAlloc(s, key)
+	return nil
+}
+
+// claimRestoredUEAllocs restores ownership of every allocation the checkpoint
+// recorded for the session. A PDR with CHV4/CHV6 consumed its matching key
+// during replay; an allocation a PDR still names explicitly after a
+// modification was folded into the checkpoint did not, and is taken here so a
+// later session cannot be assigned the same address.
+func (c *Compiler) claimRestoredUEAllocs(seid uint64, keys []ueAllocKey) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.sessions[seid]
+	if s == nil {
+		return fmt.Errorf("%w: checkpoint session %d missing after replay", errNoResources, seid)
+	}
+	for _, key := range keys {
+		if !c.ueAllocFree(s, key) {
+			return fmt.Errorf("%w: checkpoint UE allocation conflicts with another session", errNoResources)
+		}
+		c.takeUEAlloc(s, key)
+	}
+	return nil
+}
+
 // allocateUE4 chooses the IPv4 address a CHV4 PDI asks this UPF to assign from
 // the interface pool. The starting slot is derived from the local SEID and
 // probes past any address already assigned; a retransmission returns the
@@ -262,6 +459,15 @@ func (c *Compiler) allocateUE4(s *Session, instance string) (netip.Addr, error) 
 		key := ue4Key(ifc.Instance, a)
 		if c.ueAllocFree(s, key) {
 			c.takeUEAlloc(s, key)
+		}
+		return a, nil
+	}
+	if key, a, ok := c.restoredUE4For(ifc.Instance); ok {
+		if !ifc.Serves(a) {
+			return netip.Addr{}, fmt.Errorf("%w: checkpoint UE IPv4 address %s is outside network instance %q", errNoResources, a, ifc.Instance)
+		}
+		if err := c.takeRestoredUEAlloc(s, key); err != nil {
+			return netip.Addr{}, err
 		}
 		return a, nil
 	}
@@ -338,6 +544,22 @@ func (c *Compiler) allocateUE6(s *Session, instance string, bits int) (netip.Pre
 		}
 		return prefix, nil
 	}
+	if key, prefix, ok := c.restoredUE6For(ifc.Instance, bits); ok {
+		allowed := false
+		for _, pool := range ifc.Pool {
+			if pool.Addr().Is6() && pool.Bits() <= bits && pool.Contains(prefix.Addr()) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return netip.Prefix{}, fmt.Errorf("%w: checkpoint UE IPv6 prefix %s is outside network instance %q", errNoResources, prefix, ifc.Instance)
+		}
+		if err := c.takeRestoredUEAlloc(s, key); err != nil {
+			return netip.Prefix{}, err
+		}
+		return prefix, nil
+	}
 	for _, pool := range ifc.Pool {
 		if !pool.IsValid() || !pool.Addr().Is6() || pool.Addr().Is4In6() || pool.Bits() > bits {
 			continue
@@ -355,11 +577,9 @@ func (c *Compiler) allocateUE6(s *Session, instance string, bits int) (netip.Pre
 		if bounded {
 			start = s.LocalSEID % capacity
 		}
-		limit := capacity
-		if !bounded {
-			limit = uint64(len(c.ueAllocs)) + 1
-		} else if n := uint64(len(c.ueAllocs)) + 1; n < limit {
-			limit = n
+		limit := uint64(len(c.ueAllocs)) + 1
+		if bounded && limit > capacity {
+			limit = capacity
 		}
 		base := pool.Masked().Addr().As16()
 		baseHigh := binary.BigEndian.Uint64(base[:8])
@@ -374,20 +594,24 @@ func (c *Compiler) allocateUE6(s *Session, instance string, bits int) (netip.Pre
 			a := base
 			binary.BigEndian.PutUint64(a[:8], high)
 			prefix := netip.PrefixFrom(netip.AddrFrom16(a), bits).Masked()
+			if pool.Contains(prefix.Addr()) && c.ueAllocFree(s, ue6Key(ifc.Instance, prefix)) {
+				c.takeUEAlloc(s, ue6Key(ifc.Instance, prefix))
+				return prefix, nil
+			}
+			block := uint64(1)
 			if pool.Contains(prefix.Addr()) {
-				key := ue6Key(ifc.Instance, prefix)
-				if c.ueAllocFree(s, key) {
-					c.takeUEAlloc(s, key)
-					return prefix, nil
+				if n, overlap := c.ue6Trie[ifc.Instance].overlapBlockSize(prefix.Addr().As16(), bits); overlap {
+					block = n
 				}
 			}
+			if bounded && block >= capacity {
+				break
+			}
+			advance := block - cur%block
 			if bounded {
-				cur++
-				if cur == capacity {
-					cur = 0
-				}
+				cur = (cur + advance) % capacity
 			} else {
-				cur++
+				cur += advance
 			}
 		}
 	}
@@ -402,9 +626,7 @@ func (c *Compiler) releaseUEAllocs(s *Session) {
 		return
 	}
 	for _, key := range ext.ueAllocs {
-		if c.ueAllocs[key] == s.LocalSEID {
-			delete(c.ueAllocs, key)
-		}
+		c.releaseUEAlloc(s, key)
 	}
 	ext.ueAllocs = nil
 	if len(c.ueAllocs) == 0 {
@@ -421,9 +643,7 @@ func (c *Compiler) dropUEAllocsAfter(s *Session, n int) {
 		return
 	}
 	for _, key := range ext.ueAllocs[n:] {
-		if c.ueAllocs[key] == s.LocalSEID {
-			delete(c.ueAllocs, key)
-		}
+		c.releaseUEAlloc(s, key)
 	}
 	ext.ueAllocs = ext.ueAllocs[:n]
 	if len(c.ueAllocs) == 0 {

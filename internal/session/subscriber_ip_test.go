@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"net/netip"
+	"path/filepath"
 	"testing"
 
 	"github.com/krsna1729/upf/internal/routing"
@@ -251,6 +252,44 @@ func TestUPAllocationHonoursIPv6DelegationLength(t *testing.T) {
 	}
 }
 
+func TestUPIPv6AllocationsDoNotOverlapAcrossPrefixLengths(t *testing.T) {
+	pools, err := routing.New([]routing.Interface{{
+		Instance: "internet", Domain: 0, NextHop: 1,
+		Pool: []netip.Prefix{netip.MustParsePrefix("2001:db8:100::/56")},
+	}}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := subscriberIPConfig()
+	cfg.Instances = pools
+	c := New(cfg, &recorder{}, quietLogger())
+	// /60 request (CHV6 + IPv6D with 4 delegation bits) at local SEID 1.
+	reqA := upAllocRequest(0x8151, ie.NewUEIPAddress(0x28, "", "", 4, 0))
+	respA, ok := c.Establish(reqA).(*message.SessionEstablishmentResponse)
+	if !ok || cause(t, respA) != ie.CauseRequestAccepted {
+		t.Fatalf("establishment for /60 was not accepted: %v", respA)
+	}
+	_, v6a := createdUEIPs(t, respA)
+	if len(v6a) != 1 || v6a[0].Bits() != 60 {
+		t.Fatalf("allocated IPv6 prefixes = %v, want one /60", v6a)
+	}
+	// A /64 starting at local SEID 18 lands inside that /60: the allocator
+	// must skip the whole /60 block and return a disjoint /64.
+	c.nextSEID = 18
+	reqB := upAllocRequest(0x8152, ie.NewUEIPAddress(0x20, "", "", 0, 0))
+	respB, ok := c.Establish(reqB).(*message.SessionEstablishmentResponse)
+	if !ok || cause(t, respB) != ie.CauseRequestAccepted {
+		t.Fatalf("establishment for /64 was not accepted: %v", respB)
+	}
+	_, v6b := createdUEIPs(t, respB)
+	if len(v6b) != 1 || v6b[0].Bits() != 64 {
+		t.Fatalf("allocated IPv6 prefixes = %v, want one /64", v6b)
+	}
+	if v6a[0].Contains(v6b[0].Addr()) || v6b[0].Contains(v6a[0].Addr()) {
+		t.Fatalf("allocated /60 %v and /64 %v overlap", v6a[0], v6b[0])
+	}
+}
+
 func TestUPAllocationReleasesOnDeletion(t *testing.T) {
 	pools, err := routing.New([]routing.Interface{{
 		Instance: "internet", Domain: 0, NextHop: 1,
@@ -353,6 +392,68 @@ func TestUPAllocationStaysWhileInheritedPDRUsesIt(t *testing.T) {
 	}
 }
 
+func TestUPAllocationsSurviveCheckpointReplay(t *testing.T) {
+	pools, err := routing.New([]routing.Interface{{
+		Instance: "internet", Domain: 0, NextHop: 1,
+		Pool: []netip.Prefix{netip.MustParsePrefix("10.45.0.0/30")},
+	}}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := subscriberIPConfig()
+	cfg.Instances = pools
+	j, _ := checkpointJournal(t, filepath.Join(t.TempDir(), "checkpoint"))
+	c := New(cfg, &recorder{}, quietLogger())
+	c.Checkpoint(j)
+	est := func(c *Compiler, seid uint64) *message.SessionEstablishmentResponse {
+		resp, ok := c.Establish(upAllocRequest(seid, ie.NewUEIPAddress(0x10, "", "", 0, 0))).(*message.SessionEstablishmentResponse)
+		if !ok || cause(t, resp) != ie.CauseRequestAccepted {
+			t.Fatalf("establishment %#x was not accepted: %v", seid, resp)
+		}
+		return resp
+	}
+	respA := est(c, 0x8161) // local SEID 1: .2
+	respB := est(c, 0x8162) // local SEID 2: .1
+	if got := cause(t, c.Delete(message.NewSessionDeletionRequest(0, 0, upFSEID(t, respB), 3, 0))); got != ie.CauseRequestAccepted {
+		t.Fatalf("deleting B answered cause %d", got)
+	}
+	respC := est(c, 0x8163) // local SEID 3 starts at .2, probes to .1
+	v4c, _ := createdUEIPs(t, respC)
+	if !v4c.IsValid() {
+		t.Fatal("C has no allocated IPv4 address")
+	}
+	if got := cause(t, c.Delete(message.NewSessionDeletionRequest(0, 0, upFSEID(t, respA), 4, 0))); got != ie.CauseRequestAccepted {
+		t.Fatalf("deleting A answered cause %d", got)
+	}
+	// Let the compaction write the folded establishment with C's allocation.
+	j.compactions.Wait()
+
+	c2 := New(cfg, &recorder{}, quietLogger())
+	c2.Checkpoint(j)
+	if err := c2.Restore(j); err != nil {
+		t.Fatalf("replaying the checkpoint: %v", err)
+	}
+	var restored netip.Addr
+	c2.mu.Lock()
+	if s := c2.sessions[3]; s != nil {
+		for _, p := range s.PDRs().all() {
+			if p.ueIP().IsValid() {
+				restored = p.ueIP()
+				break
+			}
+		}
+	}
+	c2.mu.Unlock()
+	if restored != v4c {
+		t.Fatalf("restored C address = %v, want the checkpoint's %v", restored, v4c)
+	}
+	respD := est(c2, 0x8164)
+	v4d, _ := createdUEIPs(t, respD)
+	if !v4d.IsValid() || v4d == v4c {
+		t.Fatalf("D address = %v, want the other /30 host distinct from restored C %v", v4d, v4c)
+	}
+}
+
 func TestUPAllocationNeedsNetworkInstance(t *testing.T) {
 	pools, err := routing.New([]routing.Interface{{
 		Instance: "internet", Domain: 0, NextHop: 1,
@@ -387,6 +488,8 @@ func TestUEIPChooseRejectsInconsistentFlags(t *testing.T) {
 		{"CHV4 with V4", []*ie.IE{ie.NewUEIPAddress(0x12, "10.45.0.2", "", 0, 0)}},
 		{"CHV6 with V6", []*ie.IE{ie.NewUEIPAddress(0x21, "", "2001:db8::1", 0, 0)}},
 		{"CHV6 with IP6PL", []*ie.IE{ie.NewUEIPAddress(0x60, "", "", 0, 0)}},
+		{"spare flag", []*ie.IE{ie.NewUEIPAddress(0x90, "", "", 0, 0)}},
+		{"trailing octet", []*ie.IE{ie.New(ie.UEIPAddress, []byte{0x10, 0})}},
 		{"CHV4 then explicit V4", []*ie.IE{
 			ie.NewUEIPAddress(0x10, "", "", 0, 0),
 			ie.NewUEIPAddress(0x02, "10.45.0.2", "", 0, 0),

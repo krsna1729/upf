@@ -654,14 +654,19 @@ type Compiler struct {
 	byFTEID fteidIndex
 	// ueAllocs maps an allocated UE address or prefix in a network instance to
 	// the local SEID holding it. It is created only when the CP function asks
-	// the UP function to allocate, and is protected by mu.
-	ueAllocs map[ueAllocKey]uint64
-	actions  *idPool
-	policies *idPool
-	meters   *idPool
-	rates    *idPool
-	teids    *idPool
-	contexts *idPool
+	// the UP function to allocate, and is protected by mu. ue6Trie indexes
+	// IPv6 allocations by prefix so prefixes of different lengths cannot
+	// overlap across sessions. restoreUEAllocs is set by Restore before one
+	// replayed establishment so allocation returns the checkpoint's address.
+	ueAllocs        map[ueAllocKey]uint64
+	ue6Trie         map[string]*ue6TrieNode
+	restoreUEAllocs []ueAllocKey
+	actions         *idPool
+	policies        *idPool
+	meters          *idPool
+	rates           *idPool
+	teids           *idPool
+	contexts        *idPool
 	// rateEpochs numbers each packet-rate configuration under mu, so a QER
 	// whose Packet Rate or seed changes restarts its quota's windows.
 	rateEpochs uint64
@@ -2105,7 +2110,7 @@ func (c *Compiler) endSessions(sessions []*Session, pending []*pendingEstablishm
 				// this one. When this leaves nothing standing, Reset below
 				// clears the whole file.
 				c.checkpoint(kindDelete, s.LocalSEID,
-					message.NewSessionDeletionRequest(0, 0, 0, 0, 0))
+					message.NewSessionDeletionRequest(0, 0, 0, 0, 0), nil)
 			}
 			s.writeMu.Unlock()
 			c.endedWith(s, reason, nil)
@@ -2259,11 +2264,18 @@ func (c *Compiler) Checkpoint(j *Journal) {
 // restart a reapply rather than a guess -- every change the SMF was told about
 // is in the file, and a record that was cut short belongs to a message nobody
 // was answered for, which the SMF retransmits.
-func (c *Compiler) checkpoint(kind string, seid uint64, msg message.Message) {
+func (c *Compiler) checkpointAllocs(s *Session) []journalAllocation {
+	c.mu.Lock()
+	keys := slices.Clone(s.rare().ueAllocs)
+	c.mu.Unlock()
+	return journalAllocationsFromKeys(keys)
+}
+
+func (c *Compiler) checkpoint(kind string, seid uint64, msg message.Message, allocs []journalAllocation) {
 	if c.journal == nil || c.restoring {
 		return
 	}
-	if err := c.journal.record(kind, seid, msg); err != nil {
+	if err := c.journal.record(kind, seid, msg, allocs); err != nil {
 		// The change is in the dataplane; the journal no longer describes it,
 		// so the next restart advertises a new Recovery Time Stamp and the SMF
 		// re-establishes. There is nothing else to undo here.
