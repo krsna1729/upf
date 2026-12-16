@@ -252,6 +252,7 @@ type Server struct {
 
 	mu          sync.Mutex
 	peers       map[string]*peer
+	failedSets  map[string]string // association key -> SMF Set ID when heartbeat lost but other SMFs remain
 	ending      bool
 	seq         uint32
 	generation  uint64
@@ -331,15 +332,16 @@ func New(cfg Config) (*Server, error) {
 		stamp = time.Now()
 	}
 	s := &Server{
-		cfg:      cfg,
-		log:      cfg.Logger,
-		nodeID:   nodeID(cfg.NodeID),
-		features: ie.NewUPFunctionFeatures(cfg.UPFunctionFeatures[0], cfg.UPFunctionFeatures[1], cfg.UPFunctionFeatures[2], cfg.UPFunctionFeatures[3]),
-		recovery: ie.NewRecoveryTimeStamp(stamp),
-		peers:    map[string]*peer{},
-		reports:  map[uint32]*reportWait{},
-		wake:     make(chan struct{}, 1),
-		done:     make(chan struct{}),
+		cfg:        cfg,
+		log:        cfg.Logger,
+		nodeID:     nodeID(cfg.NodeID),
+		features:   ie.NewUPFunctionFeatures(cfg.UPFunctionFeatures[0], cfg.UPFunctionFeatures[1], cfg.UPFunctionFeatures[2], cfg.UPFunctionFeatures[3]),
+		recovery:   ie.NewRecoveryTimeStamp(stamp),
+		peers:      map[string]*peer{},
+		failedSets: map[string]string{},
+		reports:    map[uint32]*reportWait{},
+		wake:       make(chan struct{}, 1),
+		done:       make(chan struct{}),
 	}
 	s.drained = sync.NewCond(&s.queuedMu)
 	if cfg.SessionWorkers > 1 {
@@ -575,41 +577,67 @@ func sequenceNumber(b []byte) uint32 {
 // The answer carries the Update BAR the response did, if any (5.2.4.1): the
 // session layer applies it to the session the report came from, so this call
 // returns it rather than reading it and dropping it.
-func (s *Server) reportPeer(seid uint64) (*peer, error) {
+func (s *Server) reportPeer(peerKey string, seid uint64) (*peer, bool, error) {
 	var key string
 	var resolved bool
-	if r, ok := s.cfg.Sessions.(ReportPeerResolver); ok {
+	if peerKey != "" {
+		key, resolved = peerKey, true
+	} else if r, ok := s.cfg.Sessions.(ReportPeerResolver); ok {
 		key, resolved = r.ReportPeer(seid)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if resolved {
+	find := func(key string) (*peer, bool) {
 		if p := s.peers[key]; p != nil && p.addr != nil {
-			return p, nil
+			return p, false
+		}
+		if set := s.failedSets[key]; set != "" {
+			for _, p := range s.peers {
+				if p.addr != nil && p.smfSet == set {
+					return p, true
+				}
+			}
+		}
+		return nil, false
+	}
+	if resolved {
+		if p, redirected := find(key); p != nil {
+			return p, redirected, nil
 		}
 	}
 	// One association is the pre-MPAS case; a report without an owning peer
 	// still has the only CP function to go to.
-	if len(s.peers) == 1 {
+	if !resolved && len(s.peers) == 1 {
 		for _, p := range s.peers {
 			if p.addr != nil {
-				return p, nil
+				return p, false, nil
 			}
 		}
 	}
 	if len(s.peers) == 0 {
 		// 7.5.8.2: a report exists on an association. Sending one to nobody
 		// would be a report the SMF never hears.
-		return nil, errors.New("n4: no CP function is associated")
+		return nil, false, errors.New("n4: no CP function is associated")
 	}
-	return nil, fmt.Errorf("n4: no association owns CP F-SEID %#x", seid)
+	return nil, false, fmt.Errorf("n4: no association owns CP F-SEID %#x", seid)
 }
 
+// Report sends a Session Report Request for the sole association, or for the
+// association that a legacy single-SEID resolver names. Callers that know the
+// session's owning association use ReportTo.
 func (s *Server) Report(ctx context.Context, seid uint64, ies ...*ie.IE) (ReportAnswer, error) {
+	return s.ReportTo(ctx, "", seid, ies...)
+}
+
+// ReportTo sends a Session Report Request through the association named by
+// peer. If that association failed its heartbeat while another SMF of the same
+// set remains, the report is redirected to that SMF with a zero header SEID and
+// the session's CP F-SEID in the request (TS 29.244 5.22.3 point 6).
+func (s *Server) ReportTo(ctx context.Context, peer string, seid uint64, ies ...*ie.IE) (ReportAnswer, error) {
 	if s.conn == nil {
 		return ReportAnswer{}, errors.New("n4: the socket is not bound")
 	}
-	target, err := s.reportPeer(seid)
+	target, redirect, err := s.reportPeer(peer, seid)
 	if err != nil {
 		return ReportAnswer{}, err
 	}
@@ -629,7 +657,13 @@ func (s *Server) Report(ctx context.Context, seid uint64, ies ...*ie.IE) (Report
 		s.mu.Unlock()
 	}()
 
-	req := message.NewSessionReportRequest(0, 0, seid, seq, 0, ies...)
+	headerSEID := seid
+	reqIEs := ies
+	if redirect {
+		headerSEID = 0
+		reqIEs = append([]*ie.IE{ie.NewFSEID(seid, nil, nil)}, ies...)
+	}
+	req := message.NewSessionReportRequest(0, 0, headerSEID, seq, 0, reqIEs...)
 	for try := 1; ; try++ {
 		s.reply(to, req)
 		select {
@@ -775,6 +809,10 @@ func (s *Server) onAssociationSetup(req *message.AssociationSetupRequest, from n
 	p.recovery, p.hasRecovery = recovery, hasRecovery
 	p.lastSeen = time.Now()
 	p.pending = nil
+	delete(s.failedSets, key)
+	if oldKey != "" {
+		delete(s.failedSets, oldKey)
+	}
 	s.mu.Unlock()
 	s.signal()
 
@@ -808,7 +846,26 @@ func (s *Server) onAssociationRelease(req *message.AssociationReleaseRequest, fr
 	}
 	id := p.nodeID
 	key := p.key
+	set := p.smfSet
 	s.removePeerLocked(p)
+	var failed []string
+	if set != "" {
+		still := false
+		for _, q := range s.peers {
+			if q.smfSet == set {
+				still = true
+				break
+			}
+		}
+		if !still {
+			for k, st := range s.failedSets {
+				if st == set {
+					failed = append(failed, k)
+					delete(s.failedSets, k)
+				}
+			}
+		}
+	}
 	s.mu.Unlock()
 	s.signal()
 
@@ -816,6 +873,9 @@ func (s *Server) onAssociationRelease(req *message.AssociationReleaseRequest, fr
 		s.nodeID, ie.NewCause(ie.CauseRequestAccepted)))
 	s.log.Info("n4: association released by the CP function", "node_id", id, "from", from)
 	s.endedFor(key, "association released by the CP function")
+	for _, k := range failed {
+		s.endedFor(k, "association released by the last SMF of its set")
+	}
 }
 
 func (s *Server) onSession(msg message.Message, from net.Addr) {
@@ -1216,13 +1276,43 @@ func (s *Server) fire(peer *peer, act action) {
 		to := peer.addr
 		tries := peer.pending.tries
 		key := peer.key
-		s.ending = true
+		set := peer.smfSet
+		otherOfSet := false
+		if set != "" {
+			for _, q := range s.peers {
+				if q != peer && q.smfSet == set {
+					otherOfSet = true
+					break
+				}
+			}
+		}
 		s.removePeerLocked(peer)
+		if otherOfSet {
+			s.failedSets[key] = set
+			s.mu.Unlock()
+			s.signal()
+			s.log.Warn("n4: PFCP peer gone; another SMF of its set remains",
+				"peer", to, "requests", tries, "smf_set", set)
+			return
+		}
+		ended := []string{key}
+		if set != "" {
+			for k, st := range s.failedSets {
+				if st == set {
+					ended = append(ended, k)
+					delete(s.failedSets, k)
+				}
+			}
+		}
+		s.ending = true
 		s.mu.Unlock()
 		s.signal()
 
+		reason := "heartbeat timeout: no answer to " + fmt.Sprint(tries) + " heartbeat requests"
 		s.log.Warn("n4: PFCP peer gone: no answer to heartbeats", "peer", to, "requests", tries)
-		s.endedFor(key, "heartbeat timeout: no answer to "+fmt.Sprint(tries)+" heartbeat requests")
+		for _, k := range ended {
+			s.endedFor(k, reason)
+		}
 		s.mu.Lock()
 		s.ending = false
 		s.mu.Unlock()

@@ -562,6 +562,20 @@ type reportSender interface {
 	Report(ctx context.Context, cpSEID uint64, ies ...*ie.IE) (n4.ReportAnswer, error)
 }
 
+// peerReportSender is the association-aware form of reportSender. The session
+// layer knows which SMF owns a session; when two associations reuse a CP F-SEID,
+// only that key identifies the right SMF.
+type peerReportSender interface {
+	ReportTo(ctx context.Context, peer string, cpSEID uint64, ies ...*ie.IE) (n4.ReportAnswer, error)
+}
+
+func sendReport(ctx context.Context, sender reportSender, peer string, cpSEID uint64, ies ...*ie.IE) (n4.ReportAnswer, error) {
+	if s, ok := sender.(peerReportSender); ok && peer != "" {
+		return s.ReportTo(ctx, peer, cpSEID, ies...)
+	}
+	return sender.Report(ctx, cpSEID, ies...)
+}
+
 // reportQueueDepth bounds one session's reports waiting for an answer: a CP
 // function that never answers cannot grow this node's memory past the sessions
 // it holds times this. Every session may hold reports -- a tick at the 1M
@@ -900,7 +914,7 @@ func reportLoop(ctx context.Context, sessions *session.Compiler, sender reportSe
 			downlinks = sessions.EvaluateDownlinkArrivals(ctx, hints.actions)
 		}
 		for _, d := range downlinks {
-			answer, err := sender.Report(ctx, d.CPSEID, d.IEs()...)
+			answer, err := sendReport(ctx, sender, d.Peer, d.CPSEID, d.IEs()...)
 			if err != nil || answer.Cause != ie.CauseRequestAccepted {
 				reports.ddnFailed.Add(1)
 				log.Warn("downlink data report not delivered", "seid", d.SEID, "cp_seid", d.CPSEID,
@@ -1007,7 +1021,7 @@ func sendReports(ctx context.Context, sender reportSender, due []heldReport) []r
 		// is the identity the *receiver* looks the session up with: the CP
 		// F-SEID, not ours (TS 29.244 7.2.2.4.2).
 		r := due[i].report
-		answer, err := sender.Report(ctx, r.CPSEID, r.IEs()...)
+		answer, err := sendReport(ctx, sender, r.Peer, r.CPSEID, r.IEs()...)
 		out[i] = reportResult{answer: answer, err: err, tried: true}
 		return err == nil
 	}

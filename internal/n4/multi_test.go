@@ -216,6 +216,117 @@ func TestSecondAssociationWithoutSMFSetIDIsRejected(t *testing.T) {
 	}
 }
 
+func TestReportToUsesOwningAssociationAndRedirectsAfterHeartbeatFailure(t *testing.T) {
+	h := newPeerRecorder()
+	srv, addr := startServer(t, n4.Config{
+		Sessions:           h,
+		UPFunctionFeatures: [4]uint8{0, 0, 0, n4.MPAS},
+		HeartbeatEvery:     30 * time.Millisecond,
+		HeartbeatTimeout:   30 * time.Millisecond,
+		HeartbeatRetries:   1,
+		ReportTimeout:      200 * time.Millisecond,
+		ReportRetries:      1,
+	})
+	first := connect(t, addr)
+	second := connect(t, addr)
+	if got := associationCause(t, associatePeer(t, first, 1, "192.0.2.10", "set-a")); got != ie.CauseRequestAccepted {
+		t.Fatalf("first association cause = %d", got)
+	}
+	if got := associationCause(t, associatePeer(t, second, 2, "192.0.2.11", "set-a")); got != ie.CauseRequestAccepted {
+		t.Fatalf("second association cause = %d", got)
+	}
+
+	// Keep the second SMF answering heartbeats while the first goes silent.
+	reportSeen := make(chan *message.SessionReportRequest, 1)
+	stop := make(chan struct{})
+	respDone := make(chan struct{})
+	go func() {
+		defer close(respDone)
+		reply := func(m message.Message) {
+			b := make([]byte, m.MarshalLen())
+			if err := m.MarshalTo(b); err == nil {
+				_, _ = second.Write(b)
+			}
+		}
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_ = second.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+			b := make([]byte, 8192)
+			n, err := second.Read(b)
+			if err != nil {
+				continue
+			}
+			m, err := message.Parse(b[:n])
+			if err != nil {
+				continue
+			}
+			switch req := m.(type) {
+			case *message.HeartbeatRequest:
+				reply(message.NewHeartbeatResponse(req.Sequence(), ie.NewRecoveryTimeStamp(time.Now())))
+			case *message.SessionReportRequest:
+				reportSeen <- req
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-respDone
+	}()
+
+	// Wait for the first SMF's heartbeat failure (30 ms + 30 ms) to be
+	// processed. Its sessions must remain because the second SMF is alive.
+	time.Sleep(400 * time.Millisecond)
+	if ended := h.endedSnapshot(); len(ended) != 0 {
+		t.Fatalf("heartbeat failure of one SMF ended sessions while another SMF of the set remained: %v", ended)
+	}
+
+	answerCh := make(chan error, 1)
+	go func() {
+		_, err := srv.ReportTo(context.Background(), "192.0.2.10", 0x7333,
+			ie.NewReportType(0, 0, 0, 1))
+		answerCh <- err
+	}()
+	var report *message.SessionReportRequest
+	select {
+	case report = <-reportSeen:
+	case <-time.After(2 * time.Second):
+		t.Fatal("redirected session report did not reach the other SMF")
+	}
+	if report.Header.SEID != 0 {
+		t.Fatalf("redirected report header SEID = %#x, want 0", report.Header.SEID)
+	}
+	if report.OldCPFSEID == nil {
+		t.Fatal("redirected report omitted the previous CP F-SEID")
+	}
+	if got, err := report.OldCPFSEID.FSEID(); err != nil || got.SEID != 0x7333 {
+		t.Fatalf("redirected report CP F-SEID = %+v, err %v, want SEID 0x7333", got, err)
+	}
+	if err := func() error {
+		resp := message.NewSessionReportResponse(0, 0, report.SEID(), report.Sequence(), 0,
+			ie.NewCause(ie.CauseRequestAccepted))
+		b, err := resp.Marshal()
+		if err != nil {
+			return err
+		}
+		_, err = second.Write(b)
+		return err
+	}(); err != nil {
+		t.Fatalf("answering the redirected report: %v", err)
+	}
+	select {
+	case err := <-answerCh:
+		if err != nil {
+			t.Fatalf("ReportTo after redirection: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ReportTo did not finish after the second SMF answered")
+	}
+}
+
 func TestTheMultipleAssociationFeatureIsAdvertisedAtItsBit(t *testing.T) {
 	_, addr := startServer(t, n4.Config{UPFunctionFeatures: [4]uint8{0, 0, 0, n4.MPAS}})
 	conn := connect(t, addr)

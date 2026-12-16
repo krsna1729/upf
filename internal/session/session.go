@@ -913,17 +913,26 @@ func (c *Compiler) peerIDFor(peer string) uint64 {
 func (c *Compiler) ReportPeer(cpSEID uint64) (string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	var found string
 	for id, m := range c.byCP {
 		if m == nil {
 			continue
 		}
-		if _, ok := m[cpSEID]; ok {
-			if name, ok := c.peerNames[uint64(id)]; ok {
-				return name, true
-			}
+		if _, ok := m[cpSEID]; !ok {
+			continue
 		}
+		name, ok := c.peerNames[uint64(id)]
+		if !ok {
+			continue
+		}
+		if found != "" {
+			// Two associations reused this CP F-SEID. A lookup without the
+			// session's association key cannot pick either one.
+			return "", false
+		}
+		found = name
 	}
-	return "", false
+	return found, found != ""
 }
 
 // ResponseSEID reads the peer's header identity from metadata without doing I/O.
@@ -2075,6 +2084,15 @@ func (c *Compiler) endSessions(sessions []*Session, pending []*pendingEstablishm
 		}
 		for _, s := range batch {
 			c.forget(s)
+			if c.journal != nil && !c.restoring {
+				// The checkpoint still holds this session's establishment. A
+				// delete record removes it from the fold, so a restart while
+				// another SMF of the set still has sessions does not replay
+				// this one. When this leaves nothing standing, Reset below
+				// clears the whole file.
+				c.checkpoint(kindDelete, s.LocalSEID,
+					message.NewSessionDeletionRequest(0, 0, 0, 0, 0))
+			}
 			s.writeMu.Unlock()
 			c.endedWith(s, reason, nil)
 		}

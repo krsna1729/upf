@@ -54,6 +54,7 @@ func (c *Compiler) errorReports(seid uint64, s *Session, indications map[uint32]
 	return []Report{{
 		SEID:   s.LocalSEID,
 		CPSEID: s.CPSEID,
+		Peer:   c.peerNames[s.peerID()],
 		Errors: owed,
 	}}
 }
