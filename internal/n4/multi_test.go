@@ -302,8 +302,9 @@ func TestReportToUsesOwningAssociationAndRedirectsAfterHeartbeatFailure(t *testi
 	if report.OldCPFSEID == nil {
 		t.Fatal("redirected report omitted the previous CP F-SEID")
 	}
-	if got, err := report.OldCPFSEID.FSEID(); err != nil || got.SEID != 0x7333 {
-		t.Fatalf("redirected report CP F-SEID = %+v, err %v, want SEID 0x7333", got, err)
+	if got, err := report.OldCPFSEID.FSEID(); err != nil || got.SEID != 0x7333 ||
+		!got.HasIPv4() || !got.IPv4Address.Equal(net.ParseIP("127.0.0.2")) {
+		t.Fatalf("redirected report CP F-SEID = %+v, err %v, want SEID 0x7333 and IPv4 127.0.0.2", got, err)
 	}
 	if err := func() error {
 		resp := message.NewSessionReportResponse(0, 0, report.SEID(), report.Sequence(), 0,

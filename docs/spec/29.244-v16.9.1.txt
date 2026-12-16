@@ -6,7 +6,7 @@ It is not the complete specification. Clause headings and body text are
 from the official archive converted to UTF-8; page breaks, tables of
 contents and uncited clauses are omitted.
 
-Clauses: 5.2.1, 5.2.1A, 5.2.2.2.1, 5.2.2.3.1, 5.4.5, 5.4.15, 5.10, 5.23, 7.5.2.2, 7.5.2.3, 7.5.2.5, 7.5.2.8, 7.5.4, 7.5.4.22, 7.5.5.4, 8.2.2, 8.2.3, 8.2.5, 8.2.24, 8.2.26, 8.2.41, 8.2.62, 8.2.63, 8.2.64, 8.2.68, 8.2.118, 8.2.139
+Clauses: 5.2.1, 5.2.1A, 5.2.2.2.1, 5.2.2.3.1, 5.4.5, 5.4.15, 5.10, 5.23, 7.5.2.2, 7.5.2.3, 7.5.2.5, 7.5.2.8, 7.5.4, 7.5.4.22, 7.5.5.4, 8.2.2, 8.2.3, 8.2.5, 8.2.24, 8.2.26, 8.2.37, 8.2.41, 8.2.62, 8.2.63, 8.2.64, 8.2.68, 8.2.118, 8.2.139
 Additional clauses: 4.2.2, 4.2.3, 4.3.2, 4.3.3, 5.14, 5.21.1, 5.21.2, 6.2.9, 6.4, 7.2.2.4.1, 7.4.5.1.1–7.4.5.1.3, 7.4.5.2.1, 8.2.69, 8.2.70
 
 5.2.1	General
@@ -1366,6 +1366,26 @@ The DUPL flag may be set with any of the DROP, FORW, BUFF and NOCP flags.
 The DFRN flag may only be set if the FORW flag is set.
 The EDRT flag may be set if the FORW flag is set.
 The DDPN flag may be set with any of the DROP and BUFF flags.
+
+8.2.37	F-SEID
+F-SEID is coded as depicted in Figure 8.2.37-1.
+
+		Bits	
+	Octets	8	7	6	5	4	3	2	1	
+	1 to 2	Type = 57 (decimal)	
+	3 to 4	Length = n	
+	5	Spare	Spare	Spare	Spare	Spare	Spare	V4	V6	
+	6 to 13	SEID 	
+	m to (m+3)	IPv4 address	
+	p to (p+15)	IPv6 address 	
+	k to (n+4)	These octet(s) is/are present only if explicitly specified	
+Figure 8.2.37-1: F-SEID
+The following flags are coded within Octet 5:
+-	Bit 1 – V6: If this bit is set to "1", then IPv6 address field shall be present in the F-SEID, otherwise the IPv6 address field is not present at all.
+-	Bit 2 – V4: If this bit is set to "1", then IPv4 address field shall be present in the F-SEID, otherwise the IPv4 address field is not present at all.
+-	Bit 3 to 8 are spare and reserved for future use.
+At least one of V4 and V6 shall be set to "1", and both may be set to "1".
+Octets "m to (m+3)" and/or "p to (p+15)" (IPv4 address / IPv6 address fields), if present, contain respective address values.
 
 8.2.41	Usage Report Trigger
 The Usage Report Trigger IE shall be encoded as shown in Figure 8.2.41-1. It indicates the trigger of the usage report.
