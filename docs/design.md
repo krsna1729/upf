@@ -256,7 +256,7 @@ costs the arms below are expected to confirm:
 | provisioned | extra work on a packet that uses it | on one that does not |
 |---|---|---|
 | FAR forward | none beyond the record read; the next hop is in the record | — |
-| outer header creation (GTP-U) | header write and the tunnel-table lookup: measured +63 cycles/pkt (below); outer UDP checksum 0, so no recompute | — |
+| outer header creation (GTP-U) | header write and the tunnel-table lookup: measured +63 cycles/pkt for IPv4 with its zero UDP checksum (below); outer IPv6 adds the mandatory UDP checksum | — |
 | QER MBR | token-bucket update | 0 |
 | QER gate closed | drop | 0 |
 | URR volume and time | two additions into worker-local counters (relaxed), plus the rule's stamp pair written once per batch that counted it (shared) | 0 |
