@@ -50,8 +50,13 @@ func ParseMessages(b []byte) ([]Event, bool, error) {
 	return parseMessages(b, 0)
 }
 
-func parseMessages(b []byte, wantSeq uint32) ([]Event, bool, error) {
-	var events []Event
+type wireEvent struct {
+	seq uint32
+	ev  Event
+}
+
+func parseRawMessages(b []byte) ([]wireEvent, bool, error) {
+	var events []wireEvent
 	var done bool
 	for off := 0; off < len(b); {
 		if len(b)-off < nlmsgHeaderLen {
@@ -66,9 +71,7 @@ func parseMessages(b []byte, wantSeq uint32) ([]Event, bool, error) {
 		payload := b[off+nlmsgHeaderLen : off+nlen]
 		off += align4(nlen)
 		if typ == nlmsgDone {
-			if wantSeq == 0 || seq == wantSeq {
-				done = true
-			}
+			done = true
 			continue
 		}
 		if typ == nlmsgError {
@@ -76,9 +79,6 @@ func parseMessages(b []byte, wantSeq uint32) ([]Event, bool, error) {
 				return nil, false, errors.New("routebridge: short netlink error")
 			}
 			errno := int32(binary.NativeEndian.Uint32(payload[:4]))
-			if wantSeq != 0 && seq != wantSeq {
-				continue
-			}
 			if errno < 0 {
 				return nil, false, fmt.Errorf("routebridge: netlink: %w", unix.Errno(-errno))
 			}
@@ -87,15 +87,26 @@ func parseMessages(b []byte, wantSeq uint32) ([]Event, bool, error) {
 		if typ != rtmNewRoute && typ != rtmDelRoute {
 			continue
 		}
-		if wantSeq != 0 && seq != wantSeq {
-			continue
-		}
 		route, ok, err := parseRoute(payload)
 		if err != nil {
 			return nil, false, err
 		}
 		if ok {
-			events = append(events, Event{Delete: typ == rtmDelRoute, Route: route})
+			events = append(events, wireEvent{seq: seq, ev: Event{Delete: typ == rtmDelRoute, Route: route}})
+		}
+	}
+	return events, done, nil
+}
+
+func parseMessages(b []byte, wantSeq uint32) ([]Event, bool, error) {
+	raw, done, err := parseRawMessages(b)
+	if err != nil {
+		return nil, false, err
+	}
+	var events []Event
+	for _, we := range raw {
+		if wantSeq == 0 || we.seq == wantSeq {
+			events = append(events, we.ev)
 		}
 	}
 	return events, done, nil
@@ -248,11 +259,17 @@ func (n *Netlink) sendDump() (uint32, error) {
 
 // Dump reads the current IPv4 and IPv6 route tables.
 func (n *Netlink) Dump() ([]Route, error) {
+	routes, _, err := n.dump()
+	return routes, err
+}
+
+func (n *Netlink) dump() ([]Route, []Event, error) {
 	seq, err := n.sendDump()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var routes []Route
+	var pending []Event
 	buf := make([]byte, 64*1024)
 	for {
 		nread, _, err := unix.Recvfrom(n.fd, buf, 0)
@@ -260,19 +277,25 @@ func (n *Netlink) Dump() ([]Route, error) {
 			if err == unix.EINTR {
 				continue
 			}
-			return nil, fmt.Errorf("routebridge: netlink dump read: %w", err)
+			return nil, nil, fmt.Errorf("routebridge: netlink dump read: %w", err)
 		}
-		events, done, err := parseMessages(buf[:nread], seq)
+		raw, done, err := parseRawMessages(buf[:nread])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		for _, ev := range events {
-			if !ev.Delete {
-				routes = append(routes, ev.Route)
+		for _, we := range raw {
+			if we.seq == seq {
+				if !we.ev.Delete {
+					routes = append(routes, we.ev.Route)
+				}
+				continue
 			}
+			// A subscribed notification raced the dump. Keep it so Run can
+			// apply it after the snapshot instead of losing it.
+			pending = append(pending, we.ev)
 		}
 		if done {
-			return routes, nil
+			return routes, pending, nil
 		}
 	}
 }
@@ -281,12 +304,17 @@ func (n *Netlink) Dump() ([]Route, error) {
 // route change to apply until ctx is canceled.
 func (n *Netlink) Run(ctx context.Context, replace func(context.Context, []Route) error,
 	apply func(context.Context, Event) error) error {
-	routes, err := n.Dump()
+	routes, pending, err := n.dump()
 	if err != nil {
 		return err
 	}
 	if err := replace(ctx, routes); err != nil {
 		return err
+	}
+	for _, ev := range pending {
+		if err := apply(ctx, ev); err != nil {
+			return err
+		}
 	}
 	buf := make([]byte, 64*1024)
 	fds := []unix.PollFd{{Fd: int32(n.fd), Events: unix.POLLIN}}

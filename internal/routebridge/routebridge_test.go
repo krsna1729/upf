@@ -222,3 +222,17 @@ func TestBridgeSkipsUnmappedInterface(t *testing.T) {
 		t.Fatalf("unmapped interface produced changes: %+v", ap.batches)
 	}
 }
+
+func TestParseRawMessagesKeepsNotificationSeqForDump(t *testing.T) {
+	dump := nlmsg(rtmNewRoute, 7, rtmsg(unix.AF_INET, 24, 254, rtnUnicast,
+		attr(unix.RTA_DST, []byte{192, 0, 2, 0})))
+	note := nlmsg(rtmDelRoute, 0, rtmsg(unix.AF_INET, 24, 254, rtnUnicast,
+		attr(unix.RTA_DST, []byte{192, 0, 2, 0})))
+	raw, _, err := parseRawMessages(append(dump, note...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != 2 || raw[0].seq != 7 || raw[0].ev.Delete || raw[1].seq != 0 || !raw[1].ev.Delete {
+		t.Fatalf("raw events = %+v", raw)
+	}
+}
