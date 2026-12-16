@@ -92,7 +92,8 @@ elif [ "$CORE" = oai ]; then
   # than its start time, which upfd reads as a CP restart. Freeze time() only
   # in that container until OAI fixes it.
   OAI_TIME_SHIM=$BIN/oai-smf-recovery-time.so
-  "${CC:-cc}" -shared -fPIC -O2 -o "$OAI_TIME_SHIM" "$ROOT/ci/interop/oai/smf_recovery_time.c" -ldl ||
+  read -ra oai_cc <<<"${CC:-cc}"
+  "${oai_cc[@]}" -shared -fPIC -O2 -o "$OAI_TIME_SHIM" "$ROOT/ci/interop/oai/smf_recovery_time.c" -ldl ||
     die "building the OAI SMF recovery-time shim failed"
   sed -e "s|@UPF_HOST@|upf.interop|g" "$ROOT/deploy/interop/oai/config.yaml" >"$CONF/oai-config.yaml"
   sed -e "s|@GNB_ALIAS@|$GNB_ALIAS|g" -e "s|@AMF_HOST@|$PREFIX-oai-amf|g" \
@@ -290,7 +291,9 @@ elif [ "$CORE" = oai ]; then
   nf oai-mysql --network-alias mysql --tmpfs /var/lib/mysql \
     -e MYSQL_DATABASE=oai_db -e MYSQL_USER=test -e MYSQL_PASSWORD=test -e MYSQL_ROOT_PASSWORD=linux \
     -v "$CONF/oai-auth.sql:/docker-entrypoint-initdb.d/oai-auth.sql:ro" "$MYSQL_IMAGE"
-  wait_clog oai-mysql "ready for connections" 60 || die "mysql did not come up"
+  # The image logs "ready for connections" for its temporary init server
+  # (port 0) too; the final server names port 3306.
+  wait_clog oai-mysql "ready for connections.*port: 3306" 60 || die "mysql did not come up"
   nf oai-amf --network-alias oai-amf -v "$CONF/oai-config.yaml:/openair-amf/etc/config.yaml:ro" "$OAI_AMF_IMAGE"
   wait_tcp "$(cip oai-amf)" 80 60 || die "OAI AMF did not listen"
   nf oai-smf --network-alias oai-smf --add-host "upf.interop:$UPF_IP" \

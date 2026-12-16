@@ -120,10 +120,11 @@ before continuing. Check out the UPF commit reported by `upfd -version` for
 a release, and run the lab commands from that checkout with `STAGE`, `PLUG`,
 `UPFD_BIN` and, for source builds, `DPDK_LIB` set as above.
 
-Use a disposable Linux lab VM. For free5GC you need rootful Docker, `sudo -n`
-for the script's privileged network and packet capture steps, Go 1.27.2 for
-the PFCP capture decoder, Python 3 with PyYAML for lab graph generation,
-curl, jq, iproute2, iptables, ethtool, tcpdump and `/dev/net/tun`. These
+Use a disposable Linux lab VM. For the included cores you need rootful Docker,
+`sudo -n` for the script's privileged network and packet capture steps, Go
+1.27.2 for the PFCP capture decoder, Python 3 with PyYAML for lab graph
+generation, curl, jq, iproute2, iptables, ethtool, tcpdump and `/dev/net/tun`;
+OAI also needs a C compiler (`cc`) for its test-only time shim. These
 are checkout lab dependencies, not dependencies of the packaged daemons.
 Keep the checkout and lab state in a short absolute path accessible to the
 dataplane and your user (Unix socket paths must fit within 108 bytes). The
@@ -152,6 +153,26 @@ Look under `build/run/interop/runs/free5gc-quickstart/` for the N4
 capture, summary, decode and daemon logs. The [recorded two-UE run](interop.md)
 reached stage (c) unshimmed and both daemons shut down cleanly (2026-11-29,
 UPF `e625edb`, BESS `0229926a`). That result does not verify a different candidate.
+
+### Observed: OAI v2.2.2
+
+`CORE=oai` selects OpenAirInterface's simple (no NRF) core: MySQL 9.0, the
+OAI AMF and SMF v2.2.2, and the two IMSI rows from
+`deploy/interop/oai/auth.sql`; no free5GC certificates or WebUI are needed.
+The lane compiles `ci/interop/oai/smf_recovery_time.c` (a test-only shim for
+OAI SMF's moving Recovery Time Stamp; it is not in `upfd`). Run:
+
+```sh
+CORE=oai UPF_TARGET=graph LABEL=oai-quickstart DATAPLANE=1 \
+  SECOND_UE=1 KEEP= ci/interop/run.sh
+```
+
+Look for **`stage reached: c`**, a zero exit status, and clean `upfd`/`bessd`
+shutdown; evidence is under `build/run/interop/runs/oai-quickstart/` and the
+[interop record](interop.md) gives the 2026-12-16 two-UE result. OAI's SMF
+profile has `enable_usage_reporting: no`, so this lane covers association,
+heartbeats, two sessions, both UEs' dataplane echoes and both releases, not
+Session Reports (the free5GC lane covers URR reporting).
 
 ### Unverified: Open5GS 5G SA
 

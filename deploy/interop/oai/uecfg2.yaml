@@ -37,7 +37,7 @@ uacAcc:
   class15: false
 
 # Initial PDU sessions to be established
-# One PDU session, on the slice smfcfg.yaml's UPF serves for 10.60.0.0/16.
+# One PDU session, on the slice deploy/interop/oai/config.yaml serves for 10.60.0.0/16.
 sessions:
   - type: "IPv4"
     apn: "oai"

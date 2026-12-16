@@ -126,7 +126,8 @@ and SMF share one `deploy/interop/oai/config.yaml` (the stock config with the
 UPF host set to `upf.interop` and the SMF's subscription/PCC rules local). No
 OAI UPF runs; the SMF associates with this rig's `upfd` at
 `upf.interop:8805`. `CORE=oai` renders the two UEs' configs (`uecfg.yaml`,
-`uecfg2.yaml`) and starts `oai-mysql`, `oai-amf`, `oai-smf`.
+`uecfg2.yaml`) and starts `upf-interop-oai-mysql`, `upf-interop-oai-amf`,
+`upf-interop-oai-smf`.
 
 | image (pulled, `docker pull`) | digest |
 |---|---|
@@ -176,6 +177,10 @@ flowchart LR
     BRIDGE <--> SMF
     BRIDGE <--> CONTAINERS
 ```
+
+The diagram shows the free5GC chain. With `CORE=oai`, the SMF container is
+`upf-interop-oai-smf` on a dynamic address from the network's `.128/25`
+range (`10.77.88.130` in the 2026-12-16 run).
 
 | file | role |
 |---|---|
