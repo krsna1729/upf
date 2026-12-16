@@ -107,16 +107,17 @@ std::expected<SessionValue::Pdr, std::string> DecodePdr(const upf::pb::UpfSessio
     return std::unexpected(std::format("PDR value and mask must be {} bytes", len));
   const auto *v = reinterpret_cast<const std::byte *>(in.value().data());
   const auto *m = reinterpret_cast<const std::byte *>(in.mask().data());
-  pdr.value.assign(v, v + len);
-  pdr.mask.assign(m, m + len);
+  std::memcpy(pdr.value.data(), v, len);
+  std::memcpy(pdr.mask.data(), m, len);
   for (size_t i = 0; i < len; ++i)
     if ((pdr.value[i] & ~pdr.mask[i]) != std::byte{0})
       return std::unexpected("PDR value has bits outside its mask");
-  std::vector<bool> ranged(widths.size(), false);
+  uint32_t ranged = 0;
   for (const auto &r : in.ranges()) {
     const size_t f = r.field();
-    if (f >= widths.size() || ranged[f]) return std::unexpected("invalid or duplicate range field");
-    ranged[f] = true;
+    if (f >= widths.size() || (ranged & (uint32_t{1} << f)) != 0)
+      return std::unexpected("invalid or duplicate range field");
+    ranged |= uint32_t{1} << f;
     size_t offset = 0;
     for (size_t i = 0; i < f; ++i) offset += widths[i];
     const uint64_t max = std::numeric_limits<uint64_t>::max() >> (64 - 8 * widths[f]);
@@ -189,6 +190,10 @@ upf::pb::FteidKey EncodeFteidKey(const upf::datapath::FteidId &id) {
 
 std::expected<SessionValue, std::string> DecodeSession(const upf::pb::UpfSession &in) {
   SessionValue v;
+  v.fteids.reserve(static_cast<size_t>(in.fteids_size()));
+  v.qers.reserve(static_cast<size_t>(in.qers_size()));
+  v.actions.reserve(static_cast<size_t>(in.actions_size()));
+  v.pdrs.reserve(static_cast<size_t>(in.pdrs_size()));
   for (const auto &f : in.fteids()) {
     auto id = DecodeFteidKey(f.key());
     if (!id) return std::unexpected("F-TEID: " + id.error());
@@ -274,16 +279,19 @@ size_t SessionResource::bytes() const noexcept {
 }
 
 std::string SessionResource::RuleKey(const SessionValue::Pdr &pdr) {
-  std::string key(reinterpret_cast<const char *>(pdr.mask.data()), pdr.mask.size());
-  key.append(reinterpret_cast<const char *>(pdr.value.data()), pdr.value.size());
+  const auto mask = pdr.mask_bytes();
+  const auto value = pdr.value_bytes();
+  std::string key(reinterpret_cast<const char *>(mask.data()), mask.size());
+  key.append(reinterpret_cast<const char *>(value.data()), value.size());
   key.append(reinterpret_cast<const char *>(pdr.ranges.data()), pdr.ranges.size() * sizeof(KeyRange));
   return key;
 }
 
 SessionResource::Rule::Rule(const SessionValue::Pdr &pdr) : dl(pdr.dl) {
-  const size_t len = pdr.mask.size();  // Validate checked the table's key width
-  std::memcpy(key.data(), pdr.mask.data(), len);
-  std::memcpy(key.data() + len, pdr.value.data(), len);
+  const auto mask = pdr.mask_bytes();
+  const auto value = pdr.value_bytes();
+  std::memcpy(key.data(), mask.data(), mask.size());
+  std::memcpy(key.data() + mask.size(), value.data(), value.size());
   if (!pdr.ranges.empty()) ranges = std::make_unique<std::vector<KeyRange>>(pdr.ranges);
 }
 
@@ -324,7 +332,6 @@ std::expected<std::vector<uint8_t>, std::string> SessionResource::Validate(const
   std::set<std::string> keys;
   for (const auto &p : v.pdrs) {
     const size_t len = KeyLen(p.dl);
-    if (p.mask.size() != len || p.value.size() != len) return std::unexpected("PDR key length differs from its table");
     if (len > Rule::kKeyBytes / 2) return std::unexpected("PDR key exceeds the session-major field layout");
     if (!bess::IsValidGateValue(p.gate)) return std::unexpected("invalid PDR gate");
     if (!keys.insert(std::string(p.dl ? "d" : "u") + RuleKey(p)).second)
@@ -681,7 +688,7 @@ std::expected<dp::Resource::Reservation, std::string> SessionResource::Reserve(c
   rules.reserve(v->pdrs.size());
   for (const auto &p : v->pdrs) {
     Rule rule(p);
-    const auto found = TableOf(p.dl).FindRule(p.mask, p.value, p.ranges);
+    const auto found = TableOf(p.dl).FindRule(p.mask_bytes(), p.value_bytes(), p.ranges);
     if ((found && SessionOf(found->result_id) != session && !(live && std::ranges::any_of(
              m.rules, [&](const Rule &o) { return o == rule; }))) ||
         tx_rules_.contains((p.dl ? "d" : "u") + RuleKey(p)))
@@ -845,7 +852,7 @@ std::expected<dp::Resource::Reservation, std::string> SessionResource::Reserve(c
   }
   for (const auto &p : v->pdrs) {
     const uint32_t result = p.action == SessionValue::kNoAction ? 0 : ResultOf(session, version, p.action);
-    auto prepared = TableOf(p.dl).PrepareUpsert(p.mask, p.value, p.priority, p.gate, result, p.ranges);
+    auto prepared = TableOf(p.dl).PrepareUpsert(p.mask_bytes(), p.value_bytes(), p.priority, p.gate, result, p.ranges);
     if (!prepared) {
       using R = Table::UpsertResult;
       const R e = prepared.error();

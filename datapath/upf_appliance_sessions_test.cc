@@ -186,9 +186,13 @@ std::array<std::byte, upf::appliance::kPdrUlBytes> UlKey(uint8_t host) {
 
 SessionValue::Pdr UlPdr(uint8_t action, uint8_t host = 2, int64_t priority = 100) {
   const auto key = UlKey(host);
-  return {.dl = false, .mask = std::vector<std::byte>(key.size(), std::byte{0xff}),
-          .value = std::vector<std::byte>(key.begin(), key.end()), .priority = priority,
-          .gate = 0, .action = action};
+  SessionValue::Pdr pdr;
+  pdr.mask.fill(std::byte{0xff});
+  std::memcpy(pdr.value.data(), key.data(), key.size());
+  pdr.priority = priority;
+  pdr.gate = 0;
+  pdr.action = action;
+  return pdr;
 }
 
 upf::appliance::Tunnel MakeTunnel(uint32_t teid, uint16_t marking) {
@@ -205,9 +209,13 @@ SessionValue Counted(uint32_t i, uint32_t route_domain = 1) {
   key[1] = std::byte(i >> 16); key[2] = std::byte(i >> 8); key[3] = std::byte(i);
   SessionValue v;
   v.actions = {{.action_id = 0x10000 + i, .route_domain = route_domain, .count = true}};
-  v.pdrs = {{.dl = false, .mask = std::vector<std::byte>(key.size(), std::byte{0xff}),
-             .value = std::vector<std::byte>(key.begin(), key.end()), .priority = 100, .gate = 0,
-             .action = 0}};
+  SessionValue::Pdr pdr;
+  pdr.mask.fill(std::byte{0xff});
+  std::memcpy(pdr.value.data(), key.data(), key.size());
+  pdr.priority = 100;
+  pdr.gate = 0;
+  pdr.action = 0;
+  v.pdrs = {std::move(pdr)};
   return v;
 }
 
@@ -538,8 +546,8 @@ TEST(SessionStore, CellsAndBucketsFollowIdentityNotPosition) {
   // history; back to UL resumes the UL bank.
   SessionValue down = Image(false, meter::TrTcmSpec{1000, 1500, 1000, 1500});
   down.pdrs[0].dl = true;
-  down.pdrs[0].mask.assign(upf::appliance::kPdrDlBytes, std::byte{0xff});
-  down.pdrs[0].value.assign(upf::appliance::kPdrDlBytes, std::byte{0});
+  down.pdrs[0].mask.fill(std::byte{0xff});
+  down.pdrs[0].value.fill(std::byte{0});
   ASSERT_TRUE(Applied(s.Put(down)));
   EXPECT_EQ(Packets(*s.sessions, kId, true), 0u);
   EXPECT_EQ(Packets(*s.sessions, kId, false), 7u);
@@ -732,7 +740,7 @@ TEST(SessionStore, RangedRuleKeysSurviveReadbackAndReplacement) {
   EXPECT_EQ(wire.pdrs(0).ranges(0).low(), 1001u);
   EXPECT_EQ(wire.pdrs(0).ranges(0).high(), 2000u);
   ASSERT_TRUE(Applied(s.Apply(dp::Op::Erase(s.sessions->name(), dp::EncodeKey(kSession)))));
-  EXPECT_FALSE(s.ul->FindRule(pdr.mask, pdr.value, pdr.ranges));
+  EXPECT_FALSE(s.ul->FindRule(pdr.mask_bytes(), pdr.value_bytes(), pdr.ranges));
 }
 
 TEST(SessionStore, ActionIdsStayInsideTheActionIdSpace) {

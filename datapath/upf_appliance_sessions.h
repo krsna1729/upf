@@ -171,11 +171,18 @@ struct SessionValue {
   };
   struct Pdr {
     bool dl = false;
-    std::vector<std::byte> mask, value;
+    std::array<std::byte, kPdrDlBytes> mask{}, value{};
     std::vector<bess::classifier::ConcurrentMaskedTable::KeyRange> ranges;
     int64_t priority = 0;
     uint16_t gate = 0;
     uint8_t action = kNoAction;  // 0-based; kNoAction only with the drop gate
+
+    std::span<const std::byte> mask_bytes() const noexcept {
+      return {mask.data(), dl ? kPdrDlBytes : kPdrUlBytes};
+    }
+    std::span<const std::byte> value_bytes() const noexcept {
+      return {value.data(), dl ? kPdrDlBytes : kPdrUlBytes};
+    }
   };
   std::vector<Fteid> fteids;
   std::vector<Qer> qers;

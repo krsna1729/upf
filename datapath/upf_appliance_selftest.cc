@@ -121,9 +121,13 @@ CommandResponse UpfAppliance::SessionSelfTest(const std::array<std::byte, kPdrUl
   v.fteids = {{fteid, {0, kId}}};
   v.qers = {{.qer_id = 1, .spec = meter::TrTcmSpec{1000, 1000, 1000, 1000}}};
   v.actions = {{.action_id = kId, .qer = {1, 0}, .count = true}};
-  v.pdrs = {{.dl = false, .mask = std::vector<std::byte>(kPdrUlBytes, std::byte{0xff}),
-             .value = std::vector<std::byte>(key.begin(), key.end()),
-             .priority = 100, .gate = 0, .action = 0}};
+  SessionValue::Pdr pdr;
+  pdr.mask.fill(std::byte{0xff});
+  std::memcpy(pdr.value.data(), key.data(), key.size());
+  pdr.priority = 100;
+  pdr.gate = 0;
+  pdr.action = 0;
+  v.pdrs = {std::move(pdr)};
   const dp::Resource *const owned[] = {sessions_.get(), meters_.get()};
   const auto apply = [&](dp::Op op) {
     return init_context().resources().ApplyOwned(owned, std::array{std::move(op)});
