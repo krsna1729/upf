@@ -22,25 +22,20 @@ type nodeReportWait struct {
 	expires           time.Time // final T1 deadline
 }
 
-// Association identifies the SMF association that owns the sessions and node
-// reports. Zero means there is no ready association; a restart or a release
-// invalidates the old generation even when the SMF reuses the same endpoint.
+// Association identifies an SMF association that owns node reports. Zero
+// means there is no ready association; a restart or a release invalidates the
+// old generation even when the SMF reuses the same endpoint. With several
+// SMFs of one set, this is one of the ready associations; a path report's
+// association names the one to which it is sent.
 func (s *Server) Association() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.peer == nil || !s.peer.ready {
-		return 0
+	for _, p := range s.peers {
+		if p.ready {
+			return p.generation
+		}
 	}
-	return s.peer.generation
-}
-
-// endPeerLocked invalidates any outstanding node reports before another
-// association can reuse the endpoint.
-func (s *Server) endPeerLocked() {
-	if s.peer != nil {
-		close(s.peer.ended)
-	}
-	s.peer, s.pending = nil, nil
+	return 0
 }
 
 // ReportPath sends a UPFR or UPRR to the SMF that owned the path transition
@@ -76,8 +71,14 @@ func (s *Server) ReportPath(ctx context.Context, association uint64, remote neti
 	}
 
 	s.mu.Lock()
-	p := s.peer
-	if p == nil || !p.ready || p.generation != association {
+	var p *peer
+	for _, candidate := range s.peers {
+		if candidate.ready && candidate.generation == association {
+			p = candidate
+			break
+		}
+	}
+	if p == nil {
 		s.mu.Unlock()
 		return 0, errors.New("n4: path report association is no longer active")
 	}
@@ -119,7 +120,7 @@ func (s *Server) ReportPath(ctx context.Context, association uint64, remote neti
 			s.mu.Unlock()
 			return <-wait.got, nil
 		}
-		if s.peer != p {
+		if s.peers[p.key] != p {
 			s.mu.Unlock()
 			return 0, errors.New("n4: path report association ended")
 		}
@@ -163,13 +164,13 @@ func (s *Server) onNodeReportResponse(resp *message.NodeReportResponse, from net
 	defer s.mu.Unlock()
 	wait := s.nodeReports[resp.Sequence()]
 	now := time.Now()
-	if wait == nil || !wait.started || wait.answered || s.peer != wait.peer ||
+	if wait == nil || !wait.started || wait.answered || s.peers[wait.peer.key] != wait.peer ||
 		!sameAddr(&wait.to, from) || (!wait.expires.IsZero() && !now.Before(wait.expires)) ||
 		(wait.peer.nodeID != "" && id != wait.peer.nodeID) {
 		return
 	}
 	wait.answered = true
 	wait.got <- cause
-	s.lastSeen, s.pending = now, nil
+	wait.peer.lastSeen, wait.peer.pending = now, nil
 	s.signal()
 }

@@ -440,6 +440,9 @@ func run() error {
 		// MNOP (8.2.25 octet 7, bit 5): the session layer's reports carry the
 		// packet counts, so the feature is as real as the layer itself.
 		cfg.UPFunctionFeatures[2] |= n4.MNOP
+		// MPAS (8.2.25 octet 8, bit 1): several SMFs of one SMF set may hold
+		// associations with this session layer (TS 29.244 5.22.3).
+		cfg.UPFunctionFeatures[3] |= n4.MPAS
 		if hasEndMarker(graph) {
 			// EMPU advertises End Marker construction (TS 29.244 8.2.25) when
 			// the graph has the routed End Marker ports.

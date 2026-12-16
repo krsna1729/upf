@@ -549,17 +549,26 @@ var urrUnsupported = map[ie.IEType]string{
 
 // Establish implements n4.SessionHandler.
 func (c *Compiler) Establish(req *message.SessionEstablishmentRequest) message.Message {
-	resp := c.establish(req, true)
+	return c.establishCounted(0, req, true)
+}
+
+// EstablishFrom implements n4.PeerSessionHandler for an association key.
+func (c *Compiler) EstablishFrom(peer string, req *message.SessionEstablishmentRequest) message.Message {
+	return c.establishCounted(c.peerIDFor(peer), req, true)
+}
+
+func (c *Compiler) establishCounted(peer uint64, req *message.SessionEstablishmentRequest, admit bool) message.Message {
+	resp := c.establish(req, admit, peer)
 	if answerCause(resp) != ie.CauseRequestAccepted {
 		c.stats.refused.Add(1)
 	}
 	return resp
 }
 
-// establish is the establishment itself; Establish counts what it answered.
-// admit says whether a new session is put to Config.Admit: a checkpoint replay
-// (Restore) is the SMF's existing session, not a new one.
-func (c *Compiler) establish(req *message.SessionEstablishmentRequest, admit bool) message.Message {
+// establish is the establishment itself; establishCounted counts what it
+// answered. admit says whether a new session is put to Config.Admit: a
+// checkpoint replay (Restore) is the SMF's existing session, not a new one.
+func (c *Compiler) establish(req *message.SessionEstablishmentRequest, admit bool, peer uint64) message.Message {
 	ies := establishmentIEs(req)
 	cpSEID, err := cpFSEID(ies)
 	if err != nil {
@@ -592,13 +601,14 @@ func (c *Compiler) establish(req *message.SessionEstablishmentRequest, admit boo
 	c.mu.Lock()
 	// A retransmission of an establishment we already applied: answer as
 	// before rather than allocating a second session for it.
-	if s := c.findByCP(cpSEID); s != nil {
+	if s := c.findByCPPeer(peer, cpSEID); s != nil {
 		created := s.createdPDRs(c.cfg)
 		c.mu.Unlock()
 		c.log.Info("session: establishment repeated", "cp_seid", cpSEID, "seid", s.LocalSEID)
 		return c.establishResponse(req, s.CPSEID, s.LocalSEID, ie.CauseRequestAccepted, created)
 	}
-	if pending := c.establishing[cpSEID]; pending != nil {
+	key := cpKey{peer, cpSEID}
+	if pending := c.establishing[key]; pending != nil {
 		c.mu.Unlock()
 		return c.recoverEstablishment(req, pending)
 	}
@@ -632,6 +642,9 @@ func (c *Compiler) establish(req *message.SessionEstablishmentRequest, admit boo
 		LocalSEID: local,
 		CPSEID:    cpSEID,
 		rs:        &c.recs,
+	}
+	if peer != 0 {
+		s.rareMut().peer = peer
 	}
 	if err := c.merge(s, pdrs, fars, bars, qers, urrs, mars, removals{}); err != nil {
 		c.log.Warn("session: cannot carry the establishment request",
@@ -675,13 +688,13 @@ func (c *Compiler) establish(req *message.SessionEstablishmentRequest, admit boo
 			}
 			c.mu.Lock()
 			if c.establishing == nil {
-				c.establishing = make(map[uint64]*pendingEstablishment)
+				c.establishing = make(map[cpKey]*pendingEstablishment)
 			}
 			pending := &pendingEstablishment{
 				session: s, request: raw, sequence: req.Sequence(), err: err,
 			}
 			pending.queue = c.establishmentQueue.PushBack(pending)
-			c.establishing[cpSEID] = pending
+			c.establishing[key] = pending
 			c.mu.Unlock()
 			releaseReservation = false
 		}
@@ -758,10 +771,10 @@ func (c *Compiler) publishEstablishment(s *Session, req *message.SessionEstablis
 	c.mu.Lock()
 	c.sessions[s.LocalSEID] = s
 	s.rewrite = false // the original complete write is now confirmed
-	c.unreserveEstablishment(s.CPSEID)
+	c.unreserveEstablishment(s)
 	c.track(s)
 	c.updateTransportPaths(s)
-	c.byCP[s.CPSEID] = s.LocalSEID
+	c.byCPForLocked(s.peerID())[s.CPSEID] = s.LocalSEID
 	c.st.trim(s)
 	ue, pdrCount := s.UEIP, s.PDRs().len()
 	c.mu.Unlock()
@@ -775,6 +788,17 @@ func (c *Compiler) publishEstablishment(s *Session, req *message.SessionEstablis
 // validated in full; unchanged immutable selectors and resource values do not
 // need to be materialized again for the graph or masked appliance.
 func (c *Compiler) Modify(req *message.SessionModificationRequest) message.Message {
+	return c.modifyCounted(req)
+}
+
+// ModifyFrom implements n4.PeerSessionHandler. MPAS lets any SMF of the same
+// SMF set modify a session (TS 29.244 5.22.3); the server admits only
+// associations of that set.
+func (c *Compiler) ModifyFrom(_ string, req *message.SessionModificationRequest) message.Message {
+	return c.modifyCounted(req)
+}
+
+func (c *Compiler) modifyCounted(req *message.SessionModificationRequest) message.Message {
 	resp := c.modify(req)
 	if answerCause(resp) == ie.CauseRequestAccepted {
 		c.stats.modified.Add(1)
@@ -1035,6 +1059,15 @@ func (c *Compiler) modify(req *message.SessionModificationRequest) message.Messa
 
 // Delete implements n4.SessionHandler.
 func (c *Compiler) Delete(req *message.SessionDeletionRequest) message.Message {
+	return c.deleteCounted(req)
+}
+
+// DeleteFrom implements n4.PeerSessionHandler; see ModifyFrom.
+func (c *Compiler) DeleteFrom(_ string, req *message.SessionDeletionRequest) message.Message {
+	return c.deleteCounted(req)
+}
+
+func (c *Compiler) deleteCounted(req *message.SessionDeletionRequest) message.Message {
 	resp := c.delete(req)
 	switch answerCause(resp) {
 	case ie.CauseRequestAccepted:

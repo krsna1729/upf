@@ -931,7 +931,7 @@ func (c *Compiler) Restore(j *Journal) error {
 			c.nextSEID = s.seid
 			c.mu.Unlock()
 		}
-		if got := answerCause(c.establish(req, false)); got != ie.CauseRequestAccepted {
+		if got := answerCause(c.establish(req, false, 0)); got != ie.CauseRequestAccepted {
 			return fmt.Errorf("checkpoint %s: replay of session %d was refused (cause %d)", j.path, s.seid, got)
 		}
 		applied++

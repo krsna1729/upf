@@ -626,9 +626,12 @@ type Compiler struct {
 
 	mu               sync.Mutex
 	sessions         map[uint64]*Session
-	byCP             map[uint64]uint64                // local SEIDs by CP F-SEID: an establishment's retransmission, found without a walk (noscan)
-	reservedSessions uint32                           // preparing or unanswered establishments; protected by mu
-	establishing     map[uint64]*pendingEstablishment // unresolved establishments, by CP F-SEID
+	byCP             []map[uint64]uint64             // local SEIDs by CP F-SEID, one map per association (0 is the first): an establishment's retransmission, found without a walk (noscan)
+	reservedSessions uint32                          // preparing or unanswered establishments; protected by mu
+	establishing     map[cpKey]*pendingEstablishment // unresolved establishments, by association and CP F-SEID
+	peerIDs          map[string]uint64               // CP association key (Node ID, else endpoint) to numeric id
+	peerNames        map[uint64]string               // numeric id back to the association key
+	nextPeer         uint64
 
 	establishmentQueue list.List // pending only, rotated under mu to avoid starving later receipts
 	// measured tracks URR membership for activity polling and rare End Marker
@@ -789,18 +792,20 @@ func New(cfg Config, ap Applier, log *slog.Logger) *Compiler {
 		rateLimit = cfg.NativePacketRateCapacity + 1
 	}
 	c := &Compiler{
-		cfg:      cfg,
-		target:   newTarget(cfg),
-		ap:       ap,
-		log:      log,
-		sessions: map[uint64]*Session{},
-		byCP:     map[uint64]uint64{},
-		nextSEID: 1,
-		actions:  newIDPool(cfg.MaxActions, cfg.IDReuseDelay),
-		policies: newIDPool(cfg.MaxPolicies, cfg.IDReuseDelay),
-		meters:   newIDPool(cfg.MaxMeters, cfg.IDReuseDelay),
-		rates:    newIDPool(rateLimit, cfg.IDReuseDelay),
-		teids:    newIDPool(cfg.MaxTEIDs, teidReuseDelay),
+		cfg:       cfg,
+		target:    newTarget(cfg),
+		ap:        ap,
+		log:       log,
+		sessions:  map[uint64]*Session{},
+		byCP:      []map[uint64]uint64{{}},
+		peerIDs:   map[string]uint64{},
+		peerNames: map[uint64]string{},
+		nextSEID:  1,
+		actions:   newIDPool(cfg.MaxActions, cfg.IDReuseDelay),
+		policies:  newIDPool(cfg.MaxPolicies, cfg.IDReuseDelay),
+		meters:    newIDPool(cfg.MaxMeters, cfg.IDReuseDelay),
+		rates:     newIDPool(rateLimit, cfg.IDReuseDelay),
+		teids:     newIDPool(cfg.MaxTEIDs, teidReuseDelay),
 		// A context never reaches the wire (GtpuDecap writes it, the PDR key
 		// matches it), so it may be reused at once -- and over a 2^31 space a
 		// grace would hold every release until a walk that never ends.
@@ -828,12 +833,97 @@ func New(cfg Config, ap Applier, log *slog.Logger) *Compiler {
 	return c
 }
 
+// cpKey is one CP function's identity for a session: the association's
+// numeric id (the CP Node ID, or endpoint when none was sent) and the SMF's
+// CP F-SEID. Two SMFs of one set may allocate the same SEID only in different
+// SMFs, so both parts are needed. Numeric peer ids keep the map noscan.
+type cpKey struct {
+	peer, seid uint64
+}
+
+func (s *Session) peerID() uint64 {
+	if s.ext != nil {
+		return s.ext.peer
+	}
+	return 0
+}
+
+func (c *Compiler) keyOf(s *Session) cpKey { return cpKey{s.peerID(), s.CPSEID} }
+
 // findByCP is the session the SMF's F-SEID names; the caller holds the lock.
 func (c *Compiler) findByCP(cpSEID uint64) *Session {
-	if seid, ok := c.byCP[cpSEID]; ok {
+	return c.findByCPPeer(0, cpSEID)
+}
+
+func (c *Compiler) findByCPPeer(peer, cpSEID uint64) *Session {
+	if peer >= uint64(len(c.byCP)) || c.byCP[peer] == nil {
+		return nil
+	}
+	if seid, ok := c.byCP[peer][cpSEID]; ok {
 		return c.sessions[seid]
 	}
 	return nil
+}
+
+// byCPForLocked returns the association's CP F-SEID index, allocating it on
+// first use. The caller holds c.mu.
+func (c *Compiler) byCPForLocked(peer uint64) map[uint64]uint64 {
+	for uint64(len(c.byCP)) <= peer {
+		c.byCP = append(c.byCP, nil)
+	}
+	if c.byCP[peer] == nil {
+		c.byCP[peer] = make(map[uint64]uint64)
+	}
+	return c.byCP[peer]
+}
+
+// peerIDFor returns the numeric id of an association key, assigning one on
+// first use. The first association gets 0 so a single-SMF session needs no
+// extension; further SMFs of the set get 1, 2, ... . The caller must not hold
+// c.mu.
+func (c *Compiler) peerIDFor(peer string) uint64 {
+	if peer == "" {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if id, ok := c.peerIDs[peer]; ok {
+		return id
+	}
+	var id uint64
+	if len(c.peerIDs) != 0 {
+		if c.nextPeer == 0 {
+			c.nextPeer = 1
+		}
+		id = c.nextPeer
+		c.nextPeer++
+	}
+	if c.peerIDs == nil {
+		c.peerIDs = make(map[string]uint64)
+		c.peerNames = make(map[uint64]string)
+	}
+	c.peerIDs[peer] = id
+	c.peerNames[id] = peer
+	return id
+}
+
+// ReportPeer implements n4.ReportPeerResolver: the association key that owns
+// the session named by cpSEID. SMFs of one set allocate unique CP F-SEIDs, so
+// one lookup over the (few) associations finds it without a per-session map.
+func (c *Compiler) ReportPeer(cpSEID uint64) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id, m := range c.byCP {
+		if m == nil {
+			continue
+		}
+		if _, ok := m[cpSEID]; ok {
+			if name, ok := c.peerNames[uint64(id)]; ok {
+				return name, true
+			}
+		}
+	}
+	return "", false
 }
 
 // ResponseSEID reads the peer's header identity from metadata without doing I/O.
@@ -960,6 +1050,12 @@ type sessionExt struct {
 	// to the pool would be one another session may police with while this
 	// one still names it.
 	removedQERs []uint32
+
+	// peer is the numeric association id of the SMF that established the
+	// session, when it is not the first association (zero). It stays in the
+	// rare extension so an ordinary session's struct keeps its 144-byte size
+	// class.
+	peer uint64
 }
 
 // noSessionExt is what rare reads for a session without an extension. Its maps
@@ -1880,7 +1976,8 @@ func (c *Compiler) reapEstablishments(ctx context.Context) {
 }
 
 // AssociationEnded implements n4.SessionHandler: no session of the association
-// is valid any more, so the dataplane's session state goes with it.
+// is valid any more, so the dataplane's session state goes with it. It clears
+// every session, the legacy single-association entry point.
 func (c *Compiler) AssociationEnded(reason string) {
 	c.mu.Lock()
 	sessions := make([]*Session, 0, len(c.sessions))
@@ -1894,7 +1991,44 @@ func (c *Compiler) AssociationEnded(reason string) {
 		pending = append(pending, p)
 	}
 	c.mu.Unlock()
+	c.endSessions(sessions, pending, reason)
+}
 
+// AssociationEndedFrom implements n4.PeerSessionHandler: the sessions of one
+// CP function end with its association; sessions controlled by another SMF of
+// the same set remain (TS 29.244 5.22.3).
+func (c *Compiler) AssociationEndedFrom(peer, reason string) {
+	if peer == "" {
+		c.AssociationEnded(reason)
+		return
+	}
+	c.mu.Lock()
+	id, ok := c.peerIDs[peer]
+	if !ok {
+		c.mu.Unlock()
+		return
+	}
+	sessions := make([]*Session, 0, len(c.sessions))
+	if id < uint64(len(c.byCP)) && c.byCP[id] != nil {
+		for _, seid := range c.byCP[id] {
+			if s := c.sessions[seid]; s != nil {
+				sessions = append(sessions, s)
+			}
+		}
+	}
+	// scale: at most MaxSessions reservations; only unresolved establishments
+	// enter this index, never the live session set.
+	pending := make([]*pendingEstablishment, 0, len(c.establishing))
+	for key, p := range c.establishing {
+		if key.peer == id {
+			pending = append(pending, p)
+		}
+	}
+	c.mu.Unlock()
+	c.endSessions(sessions, pending, reason)
+}
+
+func (c *Compiler) endSessions(sessions []*Session, pending []*pendingEstablishment, reason string) {
 	// The sessions leave in transactions of up to sweepBatch changes rather
 	// than one each: the end runs in the N4 read loop, and a million sessions
 	// at one round trip each held it -- the SMF's heartbeats unanswered -- for
@@ -1963,9 +2097,15 @@ func (c *Compiler) AssociationEnded(reason string) {
 	if c.journal != nil {
 		// The sessions the journal describes went with the association: a later
 		// restart must not replay them for a CP function that considers them
-		// void.
-		if err := c.journal.Reset(); err != nil {
-			c.log.Warn("session: could not clear the checkpoint", "reason", reason, "error", err)
+		// void. When another SMF of the set still holds sessions, keep the
+		// journal; resetting it would discard theirs too.
+		c.mu.Lock()
+		remaining := len(c.sessions) + len(c.establishing)
+		c.mu.Unlock()
+		if remaining == 0 {
+			if err := c.journal.Reset(); err != nil {
+				c.log.Warn("session: could not clear the checkpoint", "reason", reason, "error", err)
+			}
 		}
 	}
 }
@@ -2034,7 +2174,7 @@ func (c *Compiler) finishEstablishmentErase(ctx context.Context, pending *pendin
 func (c *Compiler) discardEstablishment(pending *pendingEstablishment) {
 	s := pending.session
 	c.mu.Lock()
-	c.unreserveEstablishment(s.CPSEID)
+	c.unreserveEstablishment(s)
 	c.releaseSession(s)
 	c.mu.Unlock()
 }
@@ -2042,13 +2182,14 @@ func (c *Compiler) discardEstablishment(pending *pendingEstablishment) {
 // unreserveEstablishment releases the pending index entry and admission
 // slot after a refusal, confirmed erase, or promotion. The caller holds mu
 // and the session's write lock.
-func (c *Compiler) unreserveEstablishment(cpSEID uint64) {
+func (c *Compiler) unreserveEstablishment(s *Session) {
+	key := c.keyOf(s)
 	c.reservedSessions--
-	if p := c.establishing[cpSEID]; p != nil {
+	if p := c.establishing[key]; p != nil {
 		p.settled = true
 		c.establishmentQueue.Remove(p.queue)
 		p.queue = nil
-		delete(c.establishing, cpSEID)
+		delete(c.establishing, key)
 		if len(c.establishing) == 0 {
 			c.establishing = nil
 		}
@@ -2382,8 +2523,9 @@ func (c *Compiler) forget(s *Session) {
 	c.mu.Lock()
 	delete(c.sessions, s.LocalSEID)
 	c.usage.timers.set(s.LocalSEID, time.Time{})
-	if c.byCP[s.CPSEID] == s.LocalSEID {
-		delete(c.byCP, s.CPSEID)
+	peer := s.peerID()
+	if peer < uint64(len(c.byCP)) && c.byCP[peer] != nil && c.byCP[peer][s.CPSEID] == s.LocalSEID {
+		delete(c.byCP[peer], s.CPSEID)
 	}
 	c.releaseSession(s)
 	c.mu.Unlock()

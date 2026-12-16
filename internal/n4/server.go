@@ -1,14 +1,16 @@
 // Package n4 terminates PFCP (3GPP TS 29.244) on the N4 interface.
 //
-// It owns the UDP socket, the association with one CP function, and the
-// liveness of that association. The wire format itself is the pinned
+// It owns the UDP socket, the associations with CP functions, and the
+// liveness of those associations. The wire format itself is the pinned
 // github.com/wmnsk/go-pfcp library's; this package adds what that library
 // deliberately leaves to its users: the node-level state machine and the
 // dispatch to a session layer.
 //
-// One UP function serves one CP function at a time. Node-level messages
-// (Association Setup, Association Release, Heartbeat) are handled here;
-// session-level messages go to the SessionHandler.
+// An SMF set may hold one association per SMF with the UP function
+// (TS 29.244 5.22.3, the MPAS feature). Node-level messages (Association
+// Setup, Association Release, Heartbeat) are handled here; session-level
+// messages go to the SessionHandler. A single association without an SMF Set
+// ID keeps the pre-MPAS behaviour: a second CP function is rejected.
 package n4
 
 import (
@@ -57,6 +59,11 @@ const (
 	// carries the packet counts, and a URR's Measurement Information MNOP flag
 	// asks for what the counters already hold.
 	MNOP = 0x10
+	// MPAS is multiple PFCP associations to the SMFs in an SMF set (TS 29.244
+	// 8.2.25: octet 8, bit 1; 5.22.3). The session layer keys its sessions by
+	// CP function and CP F-SEID, so several SMFs of one set may associate and
+	// transfer a session between them.
+	MPAS = 0x01
 )
 
 // Liveness parameters, as in common PFCP practice: ask after 10 s of silence,
@@ -100,6 +107,26 @@ type SessionHandler interface {
 	// is valid any more: the association was released or timed out, or the CP
 	// function restarted (its recovery time stamp moved).
 	AssociationEnded(reason string)
+}
+
+// PeerSessionHandler is the association-aware form of SessionHandler. peer is
+// the association's key: the CP function's Node ID when it sent one, otherwise
+// the UDP endpoint it came from. A server uses these methods when its session
+// layer implements them, so each association's messages carry the CP function
+// that sent them and AssociationEndedFrom ends only that association's
+// sessions (TS 29.244 5.22.3).
+type PeerSessionHandler interface {
+	EstablishFrom(peer string, req *message.SessionEstablishmentRequest) message.Message
+	ModifyFrom(peer string, req *message.SessionModificationRequest) message.Message
+	DeleteFrom(peer string, req *message.SessionDeletionRequest) message.Message
+	AssociationEndedFrom(peer, reason string)
+}
+
+// ReportPeerResolver lets a session layer name the association a session's CP
+// F-SEID belongs to, so a Session Report Request reaches that SMF when several
+// SMFs of one set are associated.
+type ReportPeerResolver interface {
+	ReportPeer(cpSEID uint64) (peer string, ok bool)
 }
 
 // Config configures a Server.
@@ -168,15 +195,20 @@ type Config struct {
 	Logger *slog.Logger
 }
 
-// peer is the associated CP function.
+// peer is one associated CP function: one SMF of an SMF set, or the sole CP
+// function in the pre-MPAS single-association mode.
 type peer struct {
+	key         string // association key: Node ID, else endpoint
 	addr        net.Addr
 	nodeID      string
+	smfSet      string // SMF Set ID (TS 29.244 8.2.2A), empty before MPAS
 	recovery    time.Time
 	hasRecovery bool
 	generation  uint64
 	ready       bool
 	ended       chan struct{}
+	lastSeen    time.Time
+	pending     *pending
 }
 
 // pending is a heartbeat request this node sent and has no answer to yet.
@@ -204,7 +236,9 @@ type ReportAnswer struct {
 // every other message here it is this node's own transaction, and the answer is
 // handed to the Report call that is waiting for it rather than to a handler.
 type reportWait struct {
-	got chan ReportAnswer // the CP function's answer, buffered once
+	got  chan ReportAnswer // the CP function's answer, buffered once
+	to   net.Addr          // the association's address when the report was sent
+	peer *peer
 }
 
 // Server is a PFCP node on the N4 interface.
@@ -217,10 +251,8 @@ type Server struct {
 	recovery *ie.IE
 
 	mu          sync.Mutex
-	peer        *peer
+	peers       map[string]*peer
 	ending      bool
-	lastSeen    time.Time
-	pending     *pending
 	seq         uint32
 	generation  uint64
 	nodeReports map[uint32]*nodeReportWait
@@ -248,6 +280,7 @@ type Server struct {
 type sessionWork struct {
 	msg  message.Message
 	from net.Addr
+	peer string // association key
 }
 
 // sessionQueue bounds each worker's backlog. A full queue refuses the request
@@ -303,6 +336,7 @@ func New(cfg Config) (*Server, error) {
 		nodeID:   nodeID(cfg.NodeID),
 		features: ie.NewUPFunctionFeatures(cfg.UPFunctionFeatures[0], cfg.UPFunctionFeatures[1], cfg.UPFunctionFeatures[2], cfg.UPFunctionFeatures[3]),
 		recovery: ie.NewRecoveryTimeStamp(stamp),
+		peers:    map[string]*peer{},
 		reports:  map[uint32]*reportWait{},
 		wake:     make(chan struct{}, 1),
 		done:     make(chan struct{}),
@@ -378,15 +412,20 @@ func (s *Server) Addr() net.Addr {
 	return s.conn.LocalAddr()
 }
 
-// Peer reports the associated CP function: its Node ID as it reported it, its
+// Peer reports an associated CP function: its Node ID as it reported it, its
 // address, and whether an association exists.
 func (s *Server) Peer() (nodeID string, addr net.Addr, associated bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.peer == nil {
-		return "", nil, false
+	for _, p := range s.peers {
+		if p.ready {
+			return p.nodeID, p.addr, true
+		}
 	}
-	return s.peer.nodeID, s.peer.addr, true
+	for _, p := range s.peers {
+		return p.nodeID, p.addr, true
+	}
+	return "", nil, false
 }
 
 // Serve handles messages until Close. Listen must have been called.
@@ -422,7 +461,7 @@ func (s *Server) sessionWorker(q <-chan sessionWork) {
 	for {
 		select {
 		case w := <-q:
-			s.answerSession(w.msg, w.from)
+			s.answerSession(w.msg, w.from, w.peer)
 			s.sessionAnswered()
 		case <-s.done:
 			return
@@ -487,7 +526,7 @@ func (s *Server) handle(b []byte, from net.Addr) {
 	case message.MsgTypeAssociationReleaseRequest:
 		s.onAssociationRelease(msg.(*message.AssociationReleaseRequest), from)
 	case message.MsgTypeSessionReportResponse:
-		s.onReportResponse(msg.(*message.SessionReportResponse))
+		s.onReportResponse(msg.(*message.SessionReportResponse), from)
 	case message.MsgTypeNodeReportResponse:
 		s.onNodeReportResponse(msg.(*message.NodeReportResponse), from)
 	case message.MsgTypeSessionEstablishmentRequest,
@@ -536,20 +575,52 @@ func sequenceNumber(b []byte) uint32 {
 // The answer carries the Update BAR the response did, if any (5.2.4.1): the
 // session layer applies it to the session the report came from, so this call
 // returns it rather than reading it and dropping it.
+func (s *Server) reportPeer(seid uint64) (*peer, error) {
+	var key string
+	var resolved bool
+	if r, ok := s.cfg.Sessions.(ReportPeerResolver); ok {
+		key, resolved = r.ReportPeer(seid)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if resolved {
+		if p := s.peers[key]; p != nil && p.addr != nil {
+			return p, nil
+		}
+	}
+	// One association is the pre-MPAS case; a report without an owning peer
+	// still has the only CP function to go to.
+	if len(s.peers) == 1 {
+		for _, p := range s.peers {
+			if p.addr != nil {
+				return p, nil
+			}
+		}
+	}
+	if len(s.peers) == 0 {
+		// 7.5.8.2: a report exists on an association. Sending one to nobody
+		// would be a report the SMF never hears.
+		return nil, errors.New("n4: no CP function is associated")
+	}
+	return nil, fmt.Errorf("n4: no association owns CP F-SEID %#x", seid)
+}
+
 func (s *Server) Report(ctx context.Context, seid uint64, ies ...*ie.IE) (ReportAnswer, error) {
 	if s.conn == nil {
 		return ReportAnswer{}, errors.New("n4: the socket is not bound")
 	}
-	s.mu.Lock()
-	if s.peer == nil || s.peer.addr == nil {
-		s.mu.Unlock()
-		// 7.5.8.2: a report exists on an association. Sending one to nobody
-		// would be a report the SMF never hears.
-		return ReportAnswer{}, errors.New("n4: no CP function is associated")
+	target, err := s.reportPeer(seid)
+	if err != nil {
+		return ReportAnswer{}, err
 	}
-	to := s.peer.addr
+	s.mu.Lock()
+	if s.peers[target.key] != target || target.addr == nil {
+		s.mu.Unlock()
+		return ReportAnswer{}, errors.New("n4: the CP function's association ended")
+	}
+	to := target.addr
 	seq := s.nextSequence()
-	wait := &reportWait{got: make(chan ReportAnswer, 1)}
+	wait := &reportWait{got: make(chan ReportAnswer, 1), to: to, peer: target}
 	s.reports[seq] = wait
 	s.mu.Unlock()
 	defer func() {
@@ -568,6 +639,8 @@ func (s *Server) Report(ctx context.Context, seid uint64, ies ...*ie.IE) (Report
 			return ReportAnswer{}, fmt.Errorf("n4: session report for SEID %d: %w", seid, ctx.Err())
 		case <-s.done:
 			return ReportAnswer{}, errors.New("n4: server closed")
+		case <-target.ended:
+			return ReportAnswer{}, errors.New("n4: the CP function's association ended")
 		case <-time.After(s.cfg.ReportTimeout):
 			if try >= s.cfg.ReportRetries {
 				return ReportAnswer{}, fmt.Errorf("n4: no answer to the session report for SEID %d after %d requests",
@@ -585,7 +658,7 @@ func (s *Server) Report(ctx context.Context, seid uint64, ies ...*ie.IE) (Report
 // next one. The Update BAR the response may carry (5.2.4.1) goes with the
 // answer: it is an instruction that belongs to the session the report named,
 // and dropping it here would leave the numbers a Session Modification set.
-func (s *Server) onReportResponse(resp *message.SessionReportResponse) {
+func (s *Server) onReportResponse(resp *message.SessionReportResponse, from net.Addr) {
 	cause := uint8(ie.CauseRequestRejected)
 	if resp.Cause != nil {
 		if v, err := resp.Cause.Cause(); err == nil {
@@ -595,9 +668,9 @@ func (s *Server) onReportResponse(resp *message.SessionReportResponse) {
 	s.mu.Lock()
 	wait := s.reports[resp.Sequence()]
 	s.mu.Unlock()
-	if wait == nil {
+	if wait == nil || (wait.to != nil && !sameAddr(wait.to, from)) {
 		s.log.Info("n4: a session report response arrived with no report waiting for it",
-			"seq", resp.Sequence(), "cause", causeName(cause))
+			"from", from, "seq", resp.Sequence(), "cause", causeName(cause))
 		return
 	}
 	select {
@@ -622,9 +695,10 @@ func (s *Server) onHeartbeat(req *message.HeartbeatRequest, from net.Addr) {
 
 func (s *Server) onHeartbeatResponse(msg message.Message, from net.Addr) {
 	s.mu.Lock()
-	matched := s.pending != nil && s.pending.seq == msg.Sequence()
+	p := s.peerByAddrLocked(from)
+	matched := p != nil && p.pending != nil && p.pending.seq == msg.Sequence()
 	if matched {
-		s.pending = nil
+		p.pending = nil
 	}
 	s.mu.Unlock()
 	if !matched {
@@ -644,79 +718,114 @@ func (s *Server) onAssociationSetup(req *message.AssociationSetupRequest, from n
 			recovery, hasRecovery = ts, true
 		}
 	}
+	smfSet := ""
+	if req.SMFSetID != nil {
+		if got, err := req.SMFSetID.SMFSetID(); err == nil {
+			smfSet = got
+		}
+	}
+	key := peerKey(id, from)
+	reject := func(why string, args ...any) {
+		s.mu.Unlock()
+		s.log.Warn(why, append(args, "from", from, "node_id", id, "smf_set", smfSet)...)
+		s.reply(from, message.NewAssociationSetupResponse(req.Sequence(),
+			s.nodeID, ie.NewCause(ie.CauseRequestRejected)))
+	}
 
 	s.mu.Lock()
 	if s.ending {
-		s.mu.Unlock()
-		s.reply(from, message.NewAssociationSetupResponse(req.Sequence(),
-			s.nodeID, ie.NewCause(ie.CauseRequestRejected)))
+		reject("n4: association setup while an association is ending: rejected")
 		return
 	}
-	if s.peer != nil && !sameAddr(s.peer.addr, from) {
-		associated := s.peer.nodeID
-		s.mu.Unlock()
-		s.log.Warn("n4: association setup from a second CP function: rejected",
-			"from", from, "node_id", id, "associated_node_id", associated)
-		s.reply(from, message.NewAssociationSetupResponse(req.Sequence(),
-			s.nodeID, ie.NewCause(ie.CauseRequestRejected)))
+	if other := s.peerByAddrLocked(from); other != nil && other.key != key {
+		reject("n4: association setup from an already-associated endpoint with another Node ID: rejected",
+			"associated_node_id", other.nodeID)
 		return
 	}
-	restarted := s.peer != nil && s.peer.hasRecovery && hasRecovery && recovery.After(s.peer.recovery)
-	changedID := s.peer != nil && s.peer.nodeID != "" && id != "" && s.peer.nodeID != id
-	if s.peer == nil || restarted || changedID {
-		s.endPeerLocked()
+	p := s.peers[key]
+	restarted := p != nil && p.hasRecovery && hasRecovery && recovery.After(p.recovery)
+	if p != nil && p.smfSet != smfSet {
+		reject("n4: association setup changed the SMF Set ID: rejected")
+		return
+	}
+	// A second association must be an SMF of the same SMF set (TS 29.244
+	// 5.22.3): without an SMF Set ID there is no set to share, which keeps the
+	// single-association behaviour this node had before MPAS.
+	if p == nil {
+		for _, other := range s.peers {
+			if smfSet == "" || other.smfSet != smfSet {
+				reject("n4: association setup from a second CP function without the same SMF Set ID: rejected",
+					"associated_node_id", other.nodeID, "associated_smf_set", other.smfSet)
+				return
+			}
+		}
+	}
+	oldKey := ""
+	if p != nil && restarted {
+		oldKey = p.key
+		s.removePeerLocked(p)
+		p = nil
+	}
+	if p == nil {
 		s.generation++
-		s.peer = &peer{addr: from, generation: s.generation, ended: make(chan struct{})}
+		p = &peer{key: key, generation: s.generation, ended: make(chan struct{})}
+		s.peers[key] = p
 	}
-	p := s.peer
-	p.nodeID, p.recovery, p.hasRecovery = id, recovery, hasRecovery
-	s.lastSeen = time.Now()
-	s.pending = nil
+	p.addr, p.nodeID, p.smfSet = from, id, smfSet
+	p.recovery, p.hasRecovery = recovery, hasRecovery
+	p.lastSeen = time.Now()
+	p.pending = nil
 	s.mu.Unlock()
 	s.signal()
 
 	if restarted {
 		s.log.Warn("n4: CP function restarted: recovery time stamp moved", "node_id", id, "from", from)
-		s.ended("CP function restarted (recovery time stamp moved)")
-	} else if changedID {
-		s.ended("CP function Node ID changed")
+		s.endedFor(oldKey, "CP function restarted (recovery time stamp moved)")
 	}
 	// The mandatory IEs of the response (TS 29.244 7.4.4.2): Node ID, Cause,
 	// Recovery Time Stamp, and the UP function's features.
 	s.reply(from, message.NewAssociationSetupResponse(req.Sequence(),
 		s.nodeID, ie.NewCause(ie.CauseRequestAccepted), s.recovery, s.features))
 	s.mu.Lock()
-	if s.peer == p {
+	if s.peers[key] == p {
 		p.ready = true
 	}
 	s.mu.Unlock()
 	s.signal()
-	s.log.Info("n4: association established", "node_id", id, "from", from, "has_recovery_time_stamp", hasRecovery)
+	s.log.Info("n4: association established", "node_id", id, "from", from,
+		"smf_set", smfSet, "has_recovery_time_stamp", hasRecovery, "associations", len(s.peers))
 }
 
 func (s *Server) onAssociationRelease(req *message.AssociationReleaseRequest, from net.Addr) {
 	s.mu.Lock()
-	if s.peer == nil || !sameAddr(s.peer.addr, from) {
+	p := s.peerByAddrLocked(from)
+	if p == nil {
 		s.mu.Unlock()
 		s.log.Warn("n4: association release from an unassociated peer: rejected", "from", from)
 		s.reply(from, message.NewAssociationReleaseResponse(req.Sequence(),
 			s.nodeID, ie.NewCause(ie.CauseRequestRejected)))
 		return
 	}
-	id := s.peer.nodeID
-	s.endPeerLocked()
+	id := p.nodeID
+	key := p.key
+	s.removePeerLocked(p)
 	s.mu.Unlock()
 	s.signal()
 
 	s.reply(from, message.NewAssociationReleaseResponse(req.Sequence(),
 		s.nodeID, ie.NewCause(ie.CauseRequestAccepted)))
 	s.log.Info("n4: association released by the CP function", "node_id", id, "from", from)
-	s.ended("association released by the CP function")
+	s.endedFor(key, "association released by the CP function")
 }
 
 func (s *Server) onSession(msg message.Message, from net.Addr) {
 	s.mu.Lock()
-	associated := s.peer != nil && sameAddr(s.peer.addr, from)
+	p := s.peerByAddrLocked(from)
+	associated := p != nil
+	peerKey := ""
+	if associated {
+		peerKey = p.key
+	}
 	if associated && s.cfg.Sessions != nil {
 		// Admit under the association lock so liveness cannot end the
 		// association between accepting the message and counting it.
@@ -733,7 +842,7 @@ func (s *Server) onSession(msg message.Message, from net.Addr) {
 		s.rejectSession(msg, from, msg.SEID(), ie.CauseRequestRejected, "no session layer")
 	case s.work != nil:
 		select {
-		case s.work[sessionKey(msg)%uint64(len(s.work))] <- sessionWork{msg: msg, from: from}:
+		case s.work[sessionKey(msg)%uint64(len(s.work))] <- sessionWork{msg: msg, from: from, peer: peerKey}:
 			return
 		case <-s.done:
 		default:
@@ -745,7 +854,7 @@ func (s *Server) onSession(msg message.Message, from net.Addr) {
 		}
 		s.sessionAnswered()
 	default:
-		s.answerSession(msg, from)
+		s.answerSession(msg, from, peerKey)
 		s.sessionAnswered()
 	}
 }
@@ -760,9 +869,9 @@ func (s *Server) sessionAnswered() {
 
 // answerSession hands a session message to the session layer and sends its
 // answer.
-func (s *Server) answerSession(msg message.Message, from net.Addr) {
+func (s *Server) answerSession(msg message.Message, from net.Addr, peer string) {
 	txtrace.Mark(context.Background(), "bess.pfcp_enter", "")
-	resp := s.dispatchSession(msg)
+	resp := s.dispatchSession(peer, msg)
 	txtrace.Mark(context.Background(), "bess.pfcp_leave", "")
 	if resp == nil {
 		s.log.Warn("n4: session message produced no response",
@@ -786,8 +895,19 @@ func sessionKey(msg message.Message) uint64 {
 	return msg.SEID()
 }
 
-func (s *Server) dispatchSession(msg message.Message) message.Message {
+func (s *Server) dispatchSession(peer string, msg message.Message) message.Message {
 	h := s.cfg.Sessions
+	if ph, ok := h.(PeerSessionHandler); ok {
+		switch req := msg.(type) {
+		case *message.SessionEstablishmentRequest:
+			return ph.EstablishFrom(peer, req)
+		case *message.SessionModificationRequest:
+			return ph.ModifyFrom(peer, req)
+		case *message.SessionDeletionRequest:
+			return ph.DeleteFrom(peer, req)
+		}
+		return nil
+	}
 	switch req := msg.(type) {
 	case *message.SessionEstablishmentRequest:
 		return h.Establish(req)
@@ -846,49 +966,95 @@ func (s *Server) rejectSession(req message.Message, from net.Addr, headerSEID ui
 // Association Setup Request rebuilds the association.
 func (s *Server) checkRestart(from net.Addr, ts time.Time) {
 	s.mu.Lock()
-	if s.peer == nil || !sameAddr(s.peer.addr, from) || !s.peer.hasRecovery || !ts.After(s.peer.recovery) {
+	p := s.peerByAddrLocked(from)
+	if p == nil || !p.hasRecovery || !ts.After(p.recovery) {
 		s.mu.Unlock()
 		return
 	}
-	id := s.peer.nodeID
-	s.endPeerLocked()
+	id, key := p.nodeID, p.key
+	s.removePeerLocked(p)
 	s.mu.Unlock()
 	s.signal()
 
 	s.log.Warn("n4: CP function restarted: recovery time stamp moved", "node_id", id, "from", from)
-	s.ended("CP function restarted (recovery time stamp moved)")
+	s.endedFor(key, "CP function restarted (recovery time stamp moved)")
 }
 
-// noteActivity records a message from the associated peer: the association is
+// noteActivity records a message from an associated peer: the association is
 // alive, so an outstanding heartbeat needs no answer.
 func (s *Server) noteActivity(from net.Addr) {
 	s.mu.Lock()
-	if s.peer != nil && sameAddr(s.peer.addr, from) {
-		s.lastSeen = time.Now()
-		s.pending = nil
+	if p := s.peerByAddrLocked(from); p != nil {
+		p.lastSeen = time.Now()
+		p.pending = nil
 	}
 	s.mu.Unlock()
 	s.signal()
 }
 
-func (s *Server) ended(reason string) {
-	if s.cfg.Sessions == nil {
-		return
+// peerKey is the association key: the CP function's Node ID when it sent one,
+// otherwise the UDP endpoint it came from.
+func peerKey(nodeID string, from net.Addr) string {
+	if nodeID != "" {
+		return nodeID
 	}
+	if from == nil {
+		return ""
+	}
+	return from.String()
+}
+
+// peerByAddrLocked is the association whose UDP endpoint is from.
+func (s *Server) peerByAddrLocked(from net.Addr) *peer {
+	for _, p := range s.peers {
+		if sameAddr(p.addr, from) {
+			return p
+		}
+	}
+	return nil
+}
+
+// removePeerLocked ends p's association and signals the waiters of its reports.
+// The caller holds s.mu.
+func (s *Server) removePeerLocked(p *peer) {
+	if s.peers[p.key] == p {
+		delete(s.peers, p.key)
+	}
+	close(p.ended)
+}
+
+func (s *Server) waitDrained() bool {
 	// Every session message read before the end is answered first, as the
 	// read loop alone would have: the ones it reads after are refused, the
 	// peer being gone.
 	s.queuedMu.Lock()
+	defer s.queuedMu.Unlock()
 	for s.queued > 0 {
 		select {
 		case <-s.done:
-			s.queuedMu.Unlock()
-			return
+			return false
 		default:
 		}
 		s.drained.Wait()
 	}
-	s.queuedMu.Unlock()
+	return true
+}
+
+func (s *Server) endedFor(key, reason string) {
+	if s.cfg.Sessions == nil || !s.waitDrained() {
+		return
+	}
+	if ph, ok := s.cfg.Sessions.(PeerSessionHandler); ok {
+		ph.AssociationEndedFrom(key, reason)
+		return
+	}
+	s.cfg.Sessions.AssociationEnded(reason)
+}
+
+func (s *Server) ended(reason string) {
+	if s.cfg.Sessions == nil || !s.waitDrained() {
+		return
+	}
 	s.cfg.Sessions.AssociationEnded(reason)
 }
 
@@ -948,9 +1114,9 @@ const (
 // HeartbeatRetries unanswered requests (TS 29.244 7.4.1).
 func (s *Server) liveness() {
 	for {
-		act, wait := s.plan(time.Now())
+		p, act, wait := s.plan(time.Now())
 		if act != actionNone {
-			s.fire(act)
+			s.fire(p, act)
 			continue
 		}
 		var timer *time.Timer
@@ -977,46 +1143,62 @@ func (s *Server) liveness() {
 	}
 }
 
-// plan returns the next liveness step and how long to wait for it. A negative
-// wait means there is nothing to wait for.
-func (s *Server) plan(now time.Time) (action, time.Duration) {
+// plan returns the association and next liveness step, and how long to wait
+// for it. A negative wait means there is nothing to wait for.
+func (s *Server) plan(now time.Time) (*peer, action, time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.peer == nil || !s.peer.ready {
-		return actionNone, -1
-	}
-	if p := s.pending; p != nil {
-		elapsed := now.Sub(p.sentAt)
-		if elapsed < s.cfg.HeartbeatTimeout {
-			return actionNone, s.cfg.HeartbeatTimeout - elapsed
+	var soon *peer
+	var soonWait time.Duration
+	for _, p := range s.peers {
+		if p == nil || !p.ready {
+			continue
 		}
-		if p.tries >= s.cfg.HeartbeatRetries {
-			return actionDead, 0
+		var act action
+		var wait time.Duration
+		if hb := p.pending; hb != nil {
+			elapsed := now.Sub(hb.sentAt)
+			if elapsed < s.cfg.HeartbeatTimeout {
+				act, wait = actionNone, s.cfg.HeartbeatTimeout-elapsed
+			} else if hb.tries >= s.cfg.HeartbeatRetries {
+				act = actionDead
+			} else {
+				act = actionHeartbeat
+			}
+		} else if silent := now.Sub(p.lastSeen); silent < s.cfg.HeartbeatEvery {
+			act, wait = actionNone, s.cfg.HeartbeatEvery-silent
+		} else {
+			act = actionHeartbeat
 		}
-		return actionHeartbeat, 0
+		if act != actionNone {
+			return p, act, 0
+		}
+		if soon == nil || wait < soonWait {
+			soon, soonWait = p, wait
+		}
 	}
-	if silent := now.Sub(s.lastSeen); silent < s.cfg.HeartbeatEvery {
-		return actionNone, s.cfg.HeartbeatEvery - silent
+	if soon == nil {
+		return nil, actionNone, -1
 	}
-	return actionHeartbeat, 0
+	return soon, actionNone, soonWait
 }
 
-func (s *Server) fire(act action) {
+func (s *Server) fire(peer *peer, act action) {
 	switch act {
 	case actionHeartbeat:
 		s.mu.Lock()
-		if s.peer == nil || !s.peer.ready {
+		if s.peers[peer.key] != peer || !peer.ready {
 			s.mu.Unlock()
 			return
 		}
-		to := s.peer.addr
+		to := peer.addr
 		tries := 1
-		if s.pending != nil {
-			tries = s.pending.tries + 1
+		if peer.pending != nil {
+			tries = peer.pending.tries + 1
 		}
 		seq := s.nextSequence()
-		s.pending = &pending{seq: seq, sentAt: time.Now(), tries: tries}
+		peer.pending = &pending{seq: seq, sentAt: time.Now(), tries: tries}
 		s.mu.Unlock()
 
 		s.log.Debug("n4: heartbeat request", "to", to, "seq", seq, "try", tries)
@@ -1026,20 +1208,21 @@ func (s *Server) fire(act action) {
 		s.mu.Lock()
 		// Activity (including a valid Node Report Response) can arrive
 		// after plan selected actionDead.
-		if s.peer == nil || s.pending == nil || s.pending.tries < s.cfg.HeartbeatRetries ||
-			time.Since(s.pending.sentAt) < s.cfg.HeartbeatTimeout {
+		if s.peers[peer.key] != peer || peer.pending == nil || peer.pending.tries < s.cfg.HeartbeatRetries ||
+			time.Since(peer.pending.sentAt) < s.cfg.HeartbeatTimeout {
 			s.mu.Unlock()
 			return
 		}
-		to := s.peer.addr
-		tries := s.pending.tries
+		to := peer.addr
+		tries := peer.pending.tries
+		key := peer.key
 		s.ending = true
-		s.endPeerLocked()
+		s.removePeerLocked(peer)
 		s.mu.Unlock()
 		s.signal()
 
 		s.log.Warn("n4: PFCP peer gone: no answer to heartbeats", "peer", to, "requests", tries)
-		s.ended("heartbeat timeout: no answer to " + fmt.Sprint(tries) + " heartbeat requests")
+		s.endedFor(key, "heartbeat timeout: no answer to "+fmt.Sprint(tries)+" heartbeat requests")
 		s.mu.Lock()
 		s.ending = false
 		s.mu.Unlock()
@@ -1054,8 +1237,16 @@ func (s *Server) nextSequence() uint32 {
 		if s.seq > maxSequence {
 			s.seq = 1
 		}
-		if s.reports[s.seq] == nil && s.nodeReports[s.seq] == nil &&
-			(s.pending == nil || s.pending.seq != s.seq) {
+		busy := s.reports[s.seq] != nil || s.nodeReports[s.seq] != nil
+		if !busy {
+			for _, p := range s.peers {
+				if p.pending != nil && p.pending.seq == s.seq {
+					busy = true
+					break
+				}
+			}
+		}
+		if !busy {
 			return s.seq
 		}
 	}
