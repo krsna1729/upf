@@ -4042,3 +4042,52 @@ no lower delete wait drops it.
 Evidence: `.scratch/evidence/transaction-timeline/main-trace/delete/`
 (`campaign.json`, `transactions/quality.json`, `transactions.go.trace`), and
 `go tool trace -pprof=sync transactions.go.trace`.
+
+## 2026-12-16: session decode allocations and WatchEvents filtering
+
+**Observed cost.** The current BESS/UPF combination regressed the far-churn
+point at 100k sessions and 10k offered cycles/s. In `docs/performance.md`'s
+recorded diagnostic, BESS `WatchEvents` copied every `bess.transaction` into
+a filtered stream's read buffer and woke its reader, while upfd's filtered
+watcher discarded those events; the UPF plugin's `DecodePdr` also allocated
+mask/value vectors and range flags for every PDR and `DecodeSession` grew its
+vectors by `push_back`. The control worker was mostly blocked in the reply
+transport; both avoided copies and allocations sit on the control path.
+
+**Changes.**
+- BESS `EventHub::Read` filters event types in place without copying skipped
+  events, and only matching hashed reader bits (or unfiltered readers/losses)
+  wake a reader. `WatchEvents` passes its request filter to the hub.
+- UPF `SessionValue::Pdr` stores fixed 48-byte key arrays (44 UL, 48 DL) instead
+  of vectors; `DecodePdr` uses a 32-bit range-field mask, `DecodeSession`
+  reserves its vectors, and lookups take byte spans.
+
+**Measurements.** Same machine, 100k resident sessions, 10k offered far cycles/s
+for 10 s, 8 session workers, control CPU 6, upfd CPU 4, worker CPU 8, clients
+CPUs 10-11; `--bess-mib 3000 --upfd-mib 5300 --lane-mib 7872`, normal backing,
+131072 buffers.
+
+| Arm | Completed cycles | p50 cycle | completed cycles/s | load |
+|---|---:|---:|---:|---:|
+| old baseline (A), before fixes | 99,660 / 99,920 | 4.09 / 4.48 ms | 9,945 / 9,972 | 2.95 / 4.63 |
+| pre-fix candidate (B) | 91,432 / 91,855 | 44.79 / 46.14 ms | 9,105 / 9,131 | 4.17 / 3.62 |
+| fixed candidate / baseline, ABBA | A 99,994 / B 99,928 / B 100,000 / A 99,988 | A 1.10 / B 1.31 / B 1.12 / A 1.15 ms | 9,972-9,979 | 2.31 / 2.76 / 3.20 / 3.12 |
+
+The 14:07 ABBA pair had both arms complete the 10k offered rate within the
+single-run spread. Isolated component pairs:
+- Plugin-only ABBA (5,000 sessions, 20k offered, 3 s, same pre-final BESS):
+  old completed 33,979 / 34,960 versus new 36,237 / 35,715 (+4.4% average;
+  both new runs above both old), completed cycles/s 11,102 / 11,422 versus
+  11,837 / 11,667.
+- BESS-only ABBA (same plugin/upfd, 100k sessions, 10k offered, 10 s): old
+  stage `db74b6d7` p50 2.52 / 3.34 ms versus fixed 1.14 / 1.26 ms; completed
+  99,982 / 99,998 versus 100,000 / 99,731 at load 2.0-3.2.
+
+**Decision.** Keep both. The 100k point recovered from the 8.0-8.5
+percentage-point completion gap (8,145-8,568 refused versus 80-340) to
+baseline parity; the remaining control cost is the reply crossing the
+transport, not these decode or watcher paths.
+
+Evidence: `.scratch/evidence/latest-20261216/diag-stack/{A1,B0,A2,B1}`,
+`plugin-abba/{old-1,new-2,new-3,old-4}`, `bess-abba/{old-1,new-2,new-3,old-4}`,
+and `final-abba/{A-1,B-2,B-3,A-4}` under `latest-20261216/`.
