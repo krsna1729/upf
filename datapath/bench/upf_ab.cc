@@ -17,6 +17,7 @@
 //          [--bessd-arg ARG]... [--verify K] [--churn TX_PER_S] [--counters]
 //          [--layout masked|session] [--only graph|appliance] [--updates U]
 //          [--rewrite] [--mask-mix K]
+//          [--max-actions A] [--max-qers Q]
 //          [--baseline-plugin DIR --baseline-layout masked|session]
 //          [--baseline-mem-backing auto|hugepages|normal]
 //          [--graph-plugin DIR]
@@ -41,7 +42,9 @@
 // tunnels resources, eight entries per session without --mask-mix, as the graph
 // does; session
 // programs a session-major plugin's "upf/sessions" with ONE entry per session
-// carrying the same F-TEID, PDRs, actions, QERs and tunnel. --plugin names
+// carrying the same F-TEID, PDRs, actions, QERs and tunnel. --max-actions and
+// --max-qers select the session layout's configured stride limits (2..16,
+// default 2/2; stride 256*A + 128*Q bytes per session). --plugin names
 // the matching plugin build. --only runs one arm (load, exact-stream packet
 // and counter assertions, memory) with --rounds 0: there is no cross-arm
 // comparison then. After each load the daemon's VmRSS/VmHWM/HugetlbPages are
@@ -131,6 +134,8 @@ struct Opt {
   bool counters = false;
   std::string dirs = "ul,dl";
   std::string layout = "masked";  // appliance arm: masked | session
+  uint32_t max_actions = 2;       // session layout stride: session.max_actions
+  uint32_t max_qers = 2;          // session layout stride: session.max_qers
   std::string baseline_plugin;  // empty: graph; otherwise an owned baseline
   std::string graph_plugin;     // the graph arm's plugin build; empty: --plugin
   std::string baseline_layout = "masked";
@@ -502,7 +507,9 @@ class Study {
           session_layout()
               ? R"({"decap": {"max_fteids": )" + fteidj + R"(}, "counters": {"capacity": )" + capj +
                     R"(, "worker_planes": 1}, "meter": {"levels": 2}, "session": {"capacity": )" +
-                    std::to_string(SessionCapacity()) + R"(, "max_actions": 2, "max_qers": 2},)"
+                    std::to_string(SessionCapacity()) + R"(, "max_actions": )" +
+                    std::to_string(o_.max_actions) + R"(, "max_qers": )" +
+                    std::to_string(o_.max_qers) + "},"
               : R"({"decap": {"max_fteids": )" + fteidj + R"(}, "encap": {"max_tunnels": )" + capj +
                     R"(}, "counters": {"capacity": )" + capj +
                     R"(, "worker_planes": 1}, "meter": {"capacity": )" + capj + R"(, "levels": 2},)";
@@ -1323,6 +1330,8 @@ int main(int argc, char **argv) {
     else if (a == "--dirs") o.dirs = val();
     else if (a == "--counters") o.counters = true;
     else if (a == "--layout") o.layout = val();
+    else if (a == "--max-actions") o.max_actions = static_cast<uint32_t>(std::stoul(val()));
+    else if (a == "--max-qers") o.max_qers = static_cast<uint32_t>(std::stoul(val()));
     else if (a == "--baseline-plugin") o.baseline_plugin = val();
     else if (a == "--graph-plugin") o.graph_plugin = val();
     else if (a == "--baseline-layout") o.baseline_layout = val();
@@ -1357,6 +1366,8 @@ int main(int argc, char **argv) {
     throw std::runtime_error("invalid sessions/rounds/duration/warmup/burst/miss/churn/dirs");
   if (o.mask_mix > 64)
     throw std::runtime_error("--mask-mix K: 0 (unchanged) or 1..64 distinct SDF mask shapes");
+  if (o.max_actions < 2 || o.max_actions > 16 || o.max_qers < 2 || o.max_qers > 16)
+    throw std::runtime_error("--max-actions/--max-qers must be in 2..16 (the bench uses 2 of each)");
   if (o.layout != "masked" && o.layout != "session")
     throw std::runtime_error("--layout " + o.layout + ": masked or session");
   if (o.baseline_layout != "masked" && o.baseline_layout != "session")
