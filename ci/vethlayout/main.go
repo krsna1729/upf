@@ -533,6 +533,16 @@ func graphFor(cfg layout, eps []endpoint, p plan, ifaces []string) (map[string]a
 				modules = append(modules, module(egress, "VLANPush", map[string]any{"tci": ep.vlan}))
 				connections = append(connections, wire(egress, out, nil))
 			}
+			egressModule := ep.router
+			egressTarget := egress
+			if ep.router == "rt_transport" {
+				// The generated production-shaped graph fragments outer IPv6
+				// after the transport Router. One attachment-local module keeps
+				// each attachment's egress path separate.
+				egressModule = "frag_" + key
+				modules = append(modules, module(egressModule, "Ipv6Fragment", map[string]any{"outer_mtu": 1500}))
+				egressTarget = egressModule
+			}
 			in := ingress[name]
 			connections = append(connections,
 				wire(in.module, tag, gate(in.gate)),
@@ -548,8 +558,11 @@ func graphFor(cfg layout, eps []endpoint, p plan, ifaces []string) (map[string]a
 				wire(op, sender, gate(1)),
 				wire(sender, egress, gate(0)),
 				wire(sender, resolver, gate(1)),
-				wire(ep.router, egress, gate(ep.egress)),
+				wire(ep.router, egressTarget, gate(ep.egress)),
 			)
+			if egressTarget != egress {
+				connections = append(connections, wire(egressTarget, egress, nil))
+			}
 			iface := map[string]any{
 				"id": ep.egress + 1, "egress_gate": ep.egress, "mac_addr": ep.mac,
 				"addresses": []string{ep.ip + "/24"},

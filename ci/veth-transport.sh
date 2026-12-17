@@ -20,10 +20,14 @@
 #   3. IPv6 outer: the same for a session whose gNB is IPv6 (Outer Header
 #      Creation 0x0200, a dual-stack N3 endpoint): outer hop limit 63, inner
 #      TTL N-1, the gateway resolved by Neighbor Discovery.
-#   4. Neighbor change: the peer's MAC changes; once the resolver has
+#   4. Outer IPv6 fragmentation: a 1600-byte downlink datagram leaves the
+#      transport Router as two IPv6 fragments on the peer's resolved MAC, with
+#      the fragment header/offset/id/lengths and the inner packet unchanged;
+#      the fragments reassemble to a valid IPv6 UDP checksum.
+#   5. Neighbor change: the peer's MAC changes; once the resolver has
 #      re-resolved (aging -> broadcast ARP / multicast NS -> reply), both
 #      families' frames carry the new MAC.
-#   5. Unreachable: the IPv4 gateway's address is removed from the peer; once
+#   6. Unreachable: the IPv4 gateway's address is removed from the peer; once
 #      the resolver gives up, an IPv4 tunnel frame never reaches the wire (the
 #      capture holds none, with any MAC) and lands on rt_transport's unresolved
 #      punt gate, while the IPv6 tunnel on the same capture still leaves.
@@ -418,6 +422,93 @@ check_tunnel "IPv4 G-PDU" "$(pick "$WORK/ttl.frames" "12:08 00" "36:08 68" "43:f
 check_tunnel "IPv6 G-PDU" "$(pick "$WORK/ttl.frames" "12:86 dd" "56:08 68" "63:ff" || true)" \
   6 ff 0x110001 "$PEER_MAC" "$GNB6" $((INNER_TTL - 1))
 
+# --- outer IPv6 source fragmentation ----------------------------------------
+# A 1452-byte downlink datagram becomes a 1550-byte outer IPv6 G-PDU, over
+# the 1500-byte path MTU, without the peer's kernel fragmenting the inner
+# IPv4 datagram (inner total 1480). Only fragment headers are captured
+# (ip6[6] == 44): two frames with the same nonzero ID, the first carrying the
+# complete inner header, and a reassembly whose IPv6 UDP checksum covers every
+# byte.
+capture_start frag 2 8 "ether dst $PEER_MAC and ip6[6] == 44"
+nsx bash -c "exec 3<>/dev/udp/$UE1/53 && head -c 1452 /dev/zero >&3" 2>/dev/null || true
+capture_end frag
+frag_count=$(wc -l <"$WORK/frag.frames")
+if [ "$frag_count" = 2 ]; then
+  pass "the 1550-byte outer IPv6 G-PDU left as 2 fragments"
+else
+  fail "the outer IPv6 G-PDU produced $frag_count fragment frame(s), want 2"
+fi
+first=$(pick "$WORK/frag.frames" "12:86 dd" "18:05 b0" "20:2c 3f" \
+  "54:11 00" "56:00 01" "64:08 68" "71:ff" "74:$(hex32 0x110001)" || true)
+second=$(pick "$WORK/frag.frames" "12:86 dd" "18:00 38" "20:2c 3f" \
+  "54:11 00" "56:05 a8" || true)
+expect "the first fragment has the peer's resolved destination MAC" "$first" 0 "$(hexmac "$PEER_MAC")"
+expect "the first fragment's source MAC is the N3 interface's" "$first" 6 "$(hexmac "$N3_MAC")"
+expect "the first fragment has the Fragment header and outer hop limit 63" "$first" 20 "2c 3f"
+expect "the first fragment carries 1456 bytes of IPv6 payload" "$first" 18 "05 b0"
+expect "the first fragment's UDP is in the fragmentable payload" "$first" 54 "11 00"
+expect "the first fragment has M=1 at offset 0" "$first" 56 "00 01"
+expect "the first fragment reaches the session's TEID" "$first" 74 "$(hex32 0x110001)"
+expect "the second fragment carries the remaining 56-byte IPv6 payload" "$second" 18 "00 38"
+expect "the second fragment has M=0 at byte offset 1448" "$second" 56 "05 a8"
+id1=$(bytes "$first" 58 4)
+id2=$(bytes "$second" 58 4)
+if [ -n "$id1" ] && [ "$id1" = "$id2" ] && [ "$id1" != "00 00 00 00" ]; then
+  pass "both fragments carry the same nonzero ID ($id1)"
+else
+  fail "fragment IDs differ or are zero (first '$id1', second '$id2')"
+fi
+frag_flags=0x$(bytes "$first" 70 1)
+frag_inner=$((78 + ((frag_flags & 0x04) ? 8 : 0)))
+expect "the first fragment carries the unchanged inner IPv4 header" "$first" "$frag_inner" "45 00 05 c8"
+expect "the inner TTL is the inner hop's, not the transport Router's" "$first" $((frag_inner + 8)) "$(printf '%02x' $((INNER_TTL - 1)))"
+expect "the inner source is the peer" "$first" $((frag_inner + 12)) "$(hex4 "$PEER_IP")"
+expect "the inner destination is UE1" "$first" $((frag_inner + 16)) "$(hex4 "$UE1")"
+if python3 - "$WORK/frag.frames" <<'PY'
+import sys
+frames = [bytes.fromhex(line) for line in open(sys.argv[1]) if line.strip()]
+if len(frames) != 2:
+    raise SystemExit(f"expected 2 frames, got {len(frames)}")
+parts = []
+for frame in frames:
+    payload_len = int.from_bytes(frame[18:20], "big")
+    frag_data = int.from_bytes(frame[56:58], "big")
+    offset = frag_data & 0xfff8
+    payload = frame[62:14 + 40 + payload_len]
+    if len(payload) != payload_len - 8:
+        raise SystemExit("fragment payload length mismatch")
+    parts.append((offset, payload))
+parts.sort(key=lambda item: item[0])
+reassembled = bytearray()
+for offset, payload in parts:
+    if offset != len(reassembled):
+        raise SystemExit(f"fragment gap or overlap at {offset} vs {len(reassembled)}")
+    reassembled += payload
+if len(reassembled) != 1496:
+    raise SystemExit(f"reassembled UDP length {len(reassembled)}, want 1496")
+first = frames[0]
+pseudo = first[22:38] + first[38:54] + len(reassembled).to_bytes(4, "big") + b"\0\0\0\x11"
+def checksum(data):
+    if len(data) % 2:
+        data += b"\0"
+    total = 0
+    for i in range(0, len(data), 2):
+        total += int.from_bytes(data[i:i + 2], "big")
+        total = (total & 0xffff) + (total >> 16)
+    return total
+if checksum(pseudo + bytes(reassembled)) != 0xffff:
+    raise SystemExit("reassembled IPv6 UDP checksum is invalid")
+if int.from_bytes(reassembled[2:4], "big") != 2152:
+    raise SystemExit("reassembled UDP destination is not 2152")
+if int.from_bytes(reassembled[4:6], "big") != len(reassembled):
+    raise SystemExit("reassembled UDP length field mismatches")
+PY
+then
+  pass "the fragments reassemble to a valid IPv6 UDP checksum and length"
+else
+  fail "the fragments did not reassemble with a valid IPv6 UDP checksum"
+fi
+
 # --- the neighbor changes its MAC --------------------------------------------
 # Nothing tells the resolver: it reconfirms each gateway when its reachable
 # lifetime (1 s) runs out, with a broadcast ARP request / multicast NS, and the
@@ -485,6 +576,6 @@ echo "veth-transport: neighbors $(bc action rt_transport get_neighbors 2>/dev/nu
 # read while it runs: sudo is $BESSD_PID, the pid file names the daemon.
 bessd_mem_check "$(tr -d '\000' <"$WORK/bessd.pid")" || FAIL=1
 if [ "$FAIL" = 0 ]; then
-  echo "veth-transport: ok (ARP and ND resolution, IPv4 and IPv6 outer hop count once with the inner untouched, End Markers through the transport Router, a MAC change followed, an unreachable gateway failed closed)"
+  echo "veth-transport: ok (ARP and ND resolution, IPv4 and IPv6 outer hop count once with the inner untouched, source IPv6 fragmentation and reassembly checksum, End Markers through the transport Router, a MAC change followed, an unreachable gateway failed closed)"
 fi
 exit "$FAIL"

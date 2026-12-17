@@ -3,8 +3,8 @@
 #
 # End-to-end smoke test of the datapath plugin: build it against an installed
 # bess-dev stage, load it into the staged bessd, apply deploy/smoke-gtpu.yaml,
-# and check the two packets the graph dumps -- one decapsulated, one
-# encapsulated -- byte for byte.
+# and check the dumped frames -- decapsulated, encapsulated and reassembled --
+# byte for byte.
 #
 #   ci/smoke-gtpu.sh                    # default stage: the main checkout's installed stage
 #   STAGE=/some/prefix ci/smoke-gtpu.sh # any installed bess-dev prefix
@@ -95,10 +95,26 @@ dump_block() { # dump_block <dump module>
     p && /^000000[0-9a-f]0: /' "$LOG"
 }
 check_block() { # check_block <description> <dump module> <fixed string>
-  if dump_block "$2" | grep -q -- "$3"; then
+  local blocks
+  blocks=$(dump_block "$2")
+  if [[ "$blocks" == *"$3"* ]]; then
     echo "smoke: ok    $1"
   else
     echo "smoke: FAIL  $1 (no '$3' in a metadata block of $2 in $LOG)" >&2
+    FAIL=1
+  fi
+}
+packet_block() { # packet_block <dump module>: the hexdump lines of the packet
+  awk -v d="$1: packet dump" '$0 == d { p = 1; next } /: packet dump$/ { p = 0 }
+    p && /^  [0-9a-f]+: /' "$LOG"
+}
+check_packet() { # check_packet <description> <dump module> <fixed string>
+  local lines
+  lines=$(packet_block "$2")
+  if [[ "$lines" == *"$3"* ]]; then
+    echo "smoke: ok    $1"
+  else
+    echo "smoke: FAIL  $1 (no '$3' in a packet dump of $2 in $LOG)" >&2
     FAIL=1
   fi
 }
@@ -127,6 +143,14 @@ check_block "decap read the container's QFI into metadata" dump_up " 05 "
 # 255, not 0 (QFI 0 is valid); no other attribute of the chain holds FF.
 check_block "the container-less F-TEID was admitted" dump_nocont "0C 0F FE E2"
 check_block "a G-PDU with no container leaves qfi at 255, not 0" dump_nocont " FF "
+
+# Two outer IPv6 fragments on separate Source chains arrive at one GtpuDecap.
+# DPDK reassembles them before admission; the admitted context and the inner
+# IPv4 frame prove both steps.
+check_block "the reassembled IPv6 G-PDU was admitted with its F-TEID context" \
+  dump_reasm "0C 0F FE E3"
+check_packet "the reassembled G-PDU decapsulated to its inner IPv4 frame" \
+  dump_reasm "08 00 45 00"
 
 # The F-TEID table is what makes a TEID ours: TEID 0x55667788 has no admission
 # entry, so GtpuDecap sends it to gate 2 and the responder returns an Error

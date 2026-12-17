@@ -85,6 +85,9 @@ CommandResponse UpfAppliance::Init(const upb::UpfApplianceArg &arg) {
   if (arg.decap().port() > 65535 || arg.encap().src_port() > 65535 ||
       arg.encap().dst_port() > 65535)
     return CommandFailure(EINVAL, "invalid UDP port");
+  auto mtu = upf::datapath::ResolveOuterMtu(arg.encap().outer_mtu());
+  if (!mtu) return CommandFailure(EINVAL, "%s", mtu.error().c_str());
+  outer_mtu_ = *mtu;
   if (arg.meter().levels() != 0 && arg.meter().levels() != 2)
     return CommandFailure(EINVAL, "meter levels must be 2");
   if (!session_layout_ && arg.has_session())
@@ -241,7 +244,8 @@ CommandResponse UpfAppliance::CommandGetDrops(const bess::pb::EmptyArg &) {
     "arp_unknown", "nd_unknown", "neighbor_input_full", "neighbor_tx_full", "neighbor_alloc",
     "neighbor_publish", "buffer_evicted", "buffer_expired", "buffer_dropped",
     "buffer_request_full", "buffer_state_full", "neighbor_consumed",
-    "end_marker_relay_unsent", "session_gone", "control_echo_response", "packet_rate"};
+    "end_marker_relay_unsent", "session_gone", "control_echo_response", "packet_rate",
+    "reassembly_failed"};
   static_assert(std::size(names) == static_cast<size_t>(Reason::kCount));
   upb::UpfApplianceCommandGetDropsResponse out;
   for (size_t i = 0; i < std::size(names); ++i) {

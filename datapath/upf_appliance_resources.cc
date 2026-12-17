@@ -157,6 +157,8 @@ uint32_t Read32(const std::vector<std::byte> &v, size_t off) {
 
 CommandResponse UpfAppliance::InitResources(const upf::pb::UpfApplianceArg &arg) {
   auto &memory = init_context().memory();
+  if (!reassembler_.Create(memory, "ipv6_fragments"))
+    return CommandFailure(ENOMEM, "cannot create the IPv6 reassembly table");
   capacity_ = arg.counters().capacity() ? arg.counters().capacity() : 65536;
   const size_t planes = upf::appliance::CounterPlanes(arg.counters().worker_planes());
   if (planes > dataplane::kMaxWorkers)
@@ -625,6 +627,7 @@ CommandResponse UpfAppliance::InitSessions(
 }
 
 void UpfAppliance::ReleaseResources() {
+  reassembler_.Reset();
   if (!registered_.empty()) {
     auto released = init_context().resources().ReleaseForTeardown(registered_);
     CHECK(released) << released.error();

@@ -27,8 +27,8 @@
 #include "utils/dpdk_memory.h"
 #include "utils/ether.h"
 #include "fteid_codec.h"
-#include "gtpu_admission.h"
 #include "worker.h"
+#include "gtpu_admission.h"
 namespace dataplane = bess::dataplane;
 
 const ResourceTables GtpuDecap::resource_tables = {
@@ -165,12 +165,60 @@ CommandResponse GtpuDecap::Init(const upf::pb::GtpuDecapArg &arg) {
   return CommandSuccess();
 }
 
+int GtpuDecap::OnEvent(bess::Event event) {
+  if (event != bess::Event::PreResume) return -ENOTSUP;
+  for (bess::dataplane::WorkerId wid : bess::dataplane::AllWorkerIds()) {
+    if (!active_workers()[wid.value()] || reassembly_[wid.value()].ready()) continue;
+    try {
+      if (!reassembly_[wid.value()].Create(init_context().memory(), "ipv6_fragments")) {
+        LOG(ERROR) << "GtpuDecap '" << name()
+                   << "': cannot create the IPv6 reassembly table for worker "
+                   << wid.value() << "; outer IPv6 fragments drop";
+      }
+    } catch (const bess::utils::MemoryRefused &e) {
+      LOG(ERROR) << "GtpuDecap '" << name()
+                 << "': no memory for the IPv6 reassembly table for worker "
+                 << wid.value() << ": " << e.what() << "; outer IPv6 fragments drop";
+    }
+  }
+  return 0;
+}
+
 void GtpuDecap::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   const auto context_offset = attr_offset(context_attr_);
   const auto endpoint_offset = attr_offset(endpoint_attr_);
   const auto qfi_offset = attr_offset(qfi_attr_);
   const auto domain_offset = attr_offset(domain_attr_);
   const size_t cnt = batch->cnt();
+  // Reassemble outer IPv6 fragments before admission. A fragment that is not
+  // complete leaves the batch without a gate (DPDK owns its mbuf); the first
+  // fragment that completes the datagram replaces itself with the whole frame.
+  auto &reassembly = reassembly_[ctx->wid.value()];
+  reassembly.BeginBatch(ctx->current_tsc);
+  bool removed = false;
+  size_t kept = 0;
+  for (size_t i = 0; i < cnt; ++i) {
+    bess::PacketHandle &handle = batch->handles()[i];
+    bess::PacketHandle out = nullptr;
+    if (upf::datapath::IsOuterIpv6Fragment(bess::PacketRef(handle))) {
+      const auto result = reassembly.Process(handle, ctx->current_tsc, &out);
+      if (result == upf::datapath::ReassemblyResult::kOwned) {
+        removed = true;
+        continue;
+      }
+      if (result == upf::datapath::ReassemblyResult::kDropped) {
+        DropPacket(ctx, bess::PacketRef(handle));
+        removed = true;
+        continue;
+      }
+      if (result == upf::datapath::ReassemblyResult::kReassembled) {
+        handle = out;
+      }
+    }
+    batch->handles()[kept++] = handle;
+  }
+  if (removed) batch->set_cnt(kept);
+  const size_t count = batch->cnt();
   gate_idx_t ogates[bess::PacketBatch::kMaxBurst];
   upf::datapath::FteidId keys[bess::PacketBatch::kMaxBurst]{};
   bess::packet::ParsedFrame outer[bess::PacketBatch::kMaxBurst]{};
@@ -181,7 +229,7 @@ void GtpuDecap::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
 
   // Parse all frames first; the fixed-width exact table then admits the burst
   // with one lock-free batch lookup.
-  for (size_t i = 0; i < cnt; ++i) {
+  for (size_t i = 0; i < count; ++i) {
     bess::PacketRef pkt = batch->packet(i);
     ogates[i] = DROP_GATE;
     const uint32_t endpoint_id =
@@ -211,10 +259,10 @@ void GtpuDecap::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   }
 
   const auto *key_bytes = reinterpret_cast<const std::byte *>(keys);
-  const uint64_t hits = cnt == 0 ? 0 : fteid_table_->LookupBatch(
-      key_bytes, sizeof(keys[0]), values, cnt);
+  const uint64_t hits = count == 0 ? 0 : fteid_table_->LookupBatch(
+      key_bytes, sizeof(keys[0]), values, count);
 
-  for (size_t i = 0; i < cnt; ++i) {
+  for (size_t i = 0; i < count; ++i) {
     const uint64_t bit = uint64_t{1} << i;
     // The received End Marker still leaves on gate 2, where the responder
     // records it; each relay is a new frame on gate 3, in this batch, routed
@@ -275,10 +323,12 @@ void GtpuDecap::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     upf::datapath::WriteDecapsulatedEthernetHeader(eth, outer_eth, version);
     ogates[i] = gate;
   }
+  reassembly.EndBatch();
   EmitBatch(ctx, batch, ogates);
 }
 
 void GtpuDecap::DeInit() {
+  for (auto &worker : reassembly_) worker.Reset();
   if (!resource_) return;
   binding_.Reset();
   const std::string resource_name = resource_->name();
