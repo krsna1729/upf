@@ -113,16 +113,27 @@ struct alignas(RTE_CACHE_LINE_SIZE) ActionConfig {
 };
 static_assert(sizeof(ActionConfig) == RTE_CACHE_LINE_SIZE);
 
-// Independent directional histories: written by the one worker (atomic
-// load/store, never a read-modify-write), read by get_counts.
+// Independent directional histories: written by one worker with relaxed
+// load/store, or by any worker with atomic read-modify-write when shared.
 struct SessionUrr {
   std::atomic<uint64_t> packets{0}, octets{0}, first_ns{0}, last_ns{0};
-  void Add(uint64_t bytes, uint64_t now_ns) noexcept {
+  void Add(uint64_t bytes, uint64_t now_ns, bool shared) noexcept {
     constexpr auto relaxed = std::memory_order_relaxed;
-    packets.store(packets.load(relaxed) + 1, relaxed);
-    octets.store(octets.load(relaxed) + bytes, relaxed);
-    if (first_ns.load(relaxed) == 0) first_ns.store(now_ns, relaxed);
-    last_ns.store(now_ns, relaxed);
+    if (!shared) {
+      packets.store(packets.load(relaxed) + 1, relaxed);
+      octets.store(octets.load(relaxed) + bytes, relaxed);
+      if (first_ns.load(relaxed) == 0) first_ns.store(now_ns, relaxed);
+      last_ns.store(now_ns, relaxed);
+      return;
+    }
+    packets.fetch_add(1, relaxed);
+    octets.fetch_add(bytes, relaxed);
+    if (first_ns.load(relaxed) == 0) {
+      uint64_t empty = 0;
+      first_ns.compare_exchange_strong(empty, now_ns, relaxed);
+    }
+    uint64_t last = last_ns.load(relaxed);
+    while (last < now_ns && !last_ns.compare_exchange_weak(last, now_ns, relaxed)) {}
   }
   void Reset() noexcept {
     for (auto *cell : {&packets, &octets, &first_ns, &last_ns}) cell->store(0, std::memory_order_relaxed);
@@ -213,6 +224,7 @@ class SessionResource final : public bess::dataplane::Resource {
   struct Limits {
     size_t capacity = 0, max_actions = 0, max_qers = 0, max_action_id = 0;
     bool packet_rates = false;
+    bool shared_meters = false;
   };
   static size_t Stride(const Limits &l) noexcept {
     return 2 * l.max_actions * (sizeof(ActionConfig) + sizeof(SessionCells)) +

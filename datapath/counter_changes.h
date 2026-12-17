@@ -47,6 +47,7 @@ class CounterChanges {
   size_t bytes() const noexcept {
     return sizeof(*this) + bits_.bytes() + touched_.bytes() + masks_.bytes() + planes_.bytes();
   }
+  size_t workers() const noexcept { return workers_; }
 
   class Writer {
    public:

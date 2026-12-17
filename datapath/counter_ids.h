@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <memory>
 #include <utility>
+#include <vector>
 
 #include "dataplane/slot_resource.h"
 #include "stats/keyed_counters.h"
@@ -21,10 +22,20 @@
 
 namespace upf::appliance {
 
-// A counter bank's worker planes in UpfAppliance, a single-worker module:
-// one, written by whichever worker runs it, unless worker_planes asks for
-// one per worker id (U-6).
+// A counter bank's worker planes in UpfAppliance: one by default, written by
+// worker id 0; `counters.worker_planes` sizes one plane per worker id and
+// must cover every active worker id (U-6).
 inline size_t CounterPlanes(uint32_t worker_planes) noexcept { return worker_planes ? worker_planes : 1; }
+// One plane is safe for a single active worker (the packet path selects
+// plane 0); with multiple planes or multiple active workers, every active
+// worker id must be below the plane count.
+inline bool CounterPlanesCover(size_t planes, size_t active_count,
+                               const std::vector<bool> &active) noexcept {
+  if (planes <= 1 && active_count <= 1) return true;
+  for (size_t wid = planes; wid < active.size(); ++wid)
+    if (active[wid]) return false;
+  return true;
+}
 
 struct Stamps { std::atomic<uint64_t> first{0}, last{0}; };
 

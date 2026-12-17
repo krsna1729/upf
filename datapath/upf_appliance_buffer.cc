@@ -3,12 +3,14 @@
 
 #include "upf_appliance.h"
 
+#include <algorithm>
 #include <bit>
 #include <cerrno>
 #include <cstdlib>
 #include <limits>
 #include <span>
 #include <string>
+#include <type_traits>
 
 #include "dataplane/packet_store.h"
 #include "dataplane/resource_registry.h"
@@ -35,12 +37,28 @@ struct UpfAppliance::Buffer {
     bess::PacketHandle handle = nullptr;
     State state;
   };
+  struct Held {
+    bess::PacketHandle handle = nullptr;
+    State state;
+  };
+  static_assert(std::is_trivially_copyable_v<Held>);
+  static_assert(sizeof(Held) % 4 == 0);
+
+  static constexpr size_t kIngressSlots = 4096;
+  static constexpr size_t kIngressPerRun = 1024;
 
   explicit Buffer(UpfAppliance &module) : owner(module) {}
 
   ~Buffer() {
-    // Structural teardown has paused workers. The observer must remain valid
-    // until the last stored handle is freed, and is detached before sidecars go.
+    // Structural teardown has paused workers. Drain packets workers queued
+    // for the owner before the store, its sidecars or the rings go.
+    if (ingress) {
+      Held held;
+      while (rte_ring_sc_dequeue_elem(ingress.get(), &held, sizeof(held)) == 0)
+        bess::PacketFree(held.handle);
+    }
+    // The observer must remain valid until the last stored handle is freed,
+    // and is detached before sidecars go.
     if (store) {
       store->Clear();
       store->SetDiscardObserver(nullptr, nullptr);
@@ -120,24 +138,25 @@ struct UpfAppliance::Buffer {
 
   bool Deliver(const Request &request) noexcept {
     Request copy = request;
-    // Even while workers are paused, control only posts requests. The store,
-    // its sidecars and the release FIFO have exactly one writer: the worker.
-    if (rte_ring_sp_enqueue_elem(requests.get(), &copy, sizeof(copy)) == 0)
+    // Control only posts requests. The owner task is the single consumer and
+    // the only writer of the store, sidecars and release FIFO.
+    if (rte_ring_mp_enqueue_elem(requests.get(), &copy, sizeof(copy)) == 0)
       return true;
     owner.Count(Reason::kBufferRequestFull);
     return false;
   }
 
-  void ApplySnapshot() {
+  size_t ApplySnapshot(size_t max) {
     if (pending_count == 0) {
+      if (max == 0) return 0;
       // Snapshot the request count once: commands posted after this point wait
-      // for a later run. Hold is synchronous on this same worker, so there is
-      // no ingress ring whose preceding packets still need to be drained.
-      const unsigned due = rte_ring_count(requests.get());
+      // for a later run. The owner drains the ingress packets that were in the
+      // ring before these requests before applying them.
+      const unsigned due = static_cast<unsigned>(std::min(max, pending_capacity));
       pending_count = rte_ring_sc_dequeue_burst_elem(
           requests.get(), pending.get(), sizeof(Request), due, nullptr);
     }
-    if (pending_count == 0) return;
+    if (pending_count == 0) return 0;
 
     size_t after_clear = 0;
     uint64_t clear_sequence = 0;
@@ -160,7 +179,7 @@ struct UpfAppliance::Buffer {
       // A release never loses a packet because another release is still being
       // emitted. Leave this command snapshot pending until the FIFO has room
       // for everything it could release; later commands remain behind it.
-      return;
+      return 0;
     }
     for (size_t i = after_clear; i < pending_count; ++i) {
       const Request &request = pending[i];
@@ -180,14 +199,17 @@ struct UpfAppliance::Buffer {
           break;
       }
     }
+    const size_t applied = pending_count;
     pending_count = 0;
     // A later untracked clear may subsume a tracked clear in this snapshot.
     if (clear_sequence != 0)
       completed_clear_sequence.store(clear_sequence, std::memory_order_release);
+    return applied;
   }
 
   UpfAppliance &owner;
   bess::framework::MemoryLease owner_lease, arrays_lease, ring_lease;
+  bess::framework::MemoryLease ingress_lease;
   bess::framework::Sized<dp::PacketStore> store;
   // Per-flow limits by ActionId; directory pages are reserved on upsert.
   bess::framework::Sized<dp::PacketStoreLimitsTable> limits;
@@ -195,13 +217,16 @@ struct UpfAppliance::Buffer {
   bess::framework::ResourceBinding binding;
   bool registered = false;
   std::unique_ptr<rte_ring, FreeRing> requests;
+  std::unique_ptr<rte_ring, FreeRing> ingress;
   std::unique_ptr<Request[]> pending;
   std::unique_ptr<Sidecar[]> sidecars;
   std::unique_ptr<bess::PacketHandle[]> released;
-  size_t sidecar_mask = 0, pending_count = 0;
+  size_t sidecar_mask = 0, pending_count = 0, pending_capacity = 0;
   size_t released_head = 0, released_count = 0;
   uint32_t max_packets = 0;
-  uint64_t next_clear_sequence = 0;  // only the serialized control producer
+  uint32_t requests_due = 0;
+  uint32_t ingress_owed = 0;
+  std::atomic<uint64_t> next_clear_sequence{0};  // ticket issuer for tracked clears
   std::atomic<uint64_t> completed_clear_sequence{0};
 };
 
@@ -223,8 +248,10 @@ CommandResponse UpfAppliance::InitBuffer(const upf::pb::UpfApplianceArg &arg) {
     return CommandFailure(EINVAL, "buffer request_capacity must be below 2^30");
   const uint32_t slots = std::bit_ceil(capacity + 1);
   const size_t ring_bytes = bess::utils::RingElemBytes(sizeof(Buffer::Request), slots);
-  if (ring_bytes == 0)
-    return CommandFailure(EINVAL, "invalid buffer request ring size");
+  const size_t ingress_bytes = bess::utils::RingElemBytes(sizeof(Buffer::Held),
+                                                           Buffer::kIngressSlots);
+  if (ring_bytes == 0 || ingress_bytes == 0)
+    return CommandFailure(EINVAL, "invalid buffer ring size");
 
   auto &memory = init_context().memory();
   auto owner_lease = memory.Lease("buffer_owner", sizeof(Buffer), sizeof(Buffer));
@@ -243,15 +270,24 @@ CommandResponse UpfAppliance::InitBuffer(const upf::pb::UpfApplianceArg &arg) {
   buffer->sidecars = std::make_unique<Buffer::Sidecar[]>(sidecar_count);
   buffer->released = std::make_unique<bess::PacketHandle[]>(config.max_packets);
   buffer->pending = std::make_unique<Buffer::Request[]>(slots - 1);
+  buffer->pending_capacity = slots - 1;
   buffer->ring_lease = memory.Lease("buffer_requests", ring_bytes, ring_bytes);
   buffer->requests.reset(static_cast<rte_ring *>(bess::utils::AllocRingMem(ring_bytes)));
   if (!buffer->requests)
     return CommandFailure(ENOMEM, "buffer request ring allocation failed");
+  buffer->ingress_lease = memory.Lease("buffer_ingress", ingress_bytes, ingress_bytes);
+  buffer->ingress.reset(static_cast<rte_ring *>(bess::utils::AllocRingMem(ingress_bytes)));
+  if (!buffer->ingress)
+    return CommandFailure(ENOMEM, "buffer ingress ring allocation failed");
   static std::atomic<uint32_t> next_ring{0};
-  const std::string ring_name = "upf_buffer" + std::to_string(next_ring.fetch_add(1));
+  const uint32_t ring_id = next_ring.fetch_add(1);
+  const std::string ring_name = "upf_buffer" + std::to_string(ring_id);
+  const std::string ingress_name = "upf_buffer_ingress" + std::to_string(ring_id);
   if (rte_ring_init(buffer->requests.get(), ring_name.c_str(), slots,
-                    RING_F_SP_ENQ | RING_F_SC_DEQ) != 0)
-    return CommandFailure(EINVAL, "buffer request ring initialization failed");
+                    RING_F_SC_DEQ) != 0 ||
+      rte_ring_init(buffer->ingress.get(), ingress_name.c_str(),
+                    Buffer::kIngressSlots, RING_F_SC_DEQ) != 0)
+    return CommandFailure(EINVAL, "buffer ring initialization failed");
 
   auto lease = memory.LeaseFor<dp::PacketStore>("buffer_store", config);
   auto created = dp::PacketStore::Create(config);
@@ -288,27 +324,63 @@ void UpfAppliance::ReleaseBuffer() {
   buffer_.reset();
 }
 
-void UpfAppliance::Hold(Context *, bess::PacketRef packet, const State &state) {
+bool UpfAppliance::Hold(Context *, bess::PacketRef packet, const State &state) {
+  if (!buffer_) return false;
   Buffer &buffer = *buffer_;
-  const bess::PacketHandle handle = packet.handle();
-  buffer.Save(handle, state);
-  const uint32_t id = state.action_id;
-  buffer.store->Store(&handle, &id, 1, *buffer.limits,
-      tsc_to_ns(current_worker.current_tsc()),
-      [&buffer](bess::PacketHandle evicted) {
-        buffer.Take(evicted);
-        buffer.owner.Count(Reason::kBufferEvicted);
-        bess::PacketFree(evicted);
-      });
+  Buffer::Held held{packet.handle(), state};
+  if (rte_ring_mp_enqueue_elem(buffer.ingress.get(), &held, sizeof(held)) != 0)
+    return false;
+  return true;
 }
 
 void UpfAppliance::BufferTask(Context *ctx, bess::PacketBatch *batch) {
   if (!buffer_) return;
   Buffer &buffer = *buffer_;
-  // Stamps and sweeps use this worker's TSC clock only: PacketStore computes
+  // Stamps and sweeps use the owner's TSC clock only: PacketStore computes
   // now - stamp unsigned, so a second clock could make every packet expire.
-  buffer.store->ExpireBounded(*buffer.limits, tsc_to_ns(current_worker.current_tsc()));
-  buffer.ApplySnapshot();
+  const uint64_t now_ns = tsc_to_ns(current_worker.current_tsc());
+  // A request must not pass a packet that was in the ingress ring before it.
+  // Snapshot the request count first, then the ingress count it owes, drain at
+  // most kIngressPerRun a run, and apply requests only once nothing is owed.
+  if (buffer.requests_due == 0 && rte_ring_count(buffer.requests.get()) > 0) {
+    const unsigned due = rte_ring_count(buffer.requests.get());
+    buffer.ingress_owed = rte_ring_count(buffer.ingress.get());
+    buffer.requests_due = due;
+  }
+  const uint32_t budget = buffer.requests_due != 0
+      ? static_cast<uint32_t>(std::min<size_t>(Buffer::kIngressPerRun, buffer.ingress_owed))
+      : Buffer::kIngressPerRun;
+  Buffer::Held held[bess::PacketBatch::kMaxBurst];
+  size_t handed = 0;
+  size_t remaining = budget;
+  while (remaining > 0) {
+    const unsigned n = rte_ring_sc_dequeue_burst_elem(
+        buffer.ingress.get(), held, sizeof(held[0]),
+        static_cast<unsigned>(std::min<size_t>(remaining, bess::PacketBatch::kMaxBurst)),
+        nullptr);
+    if (n == 0) break;
+    remaining -= n;
+    handed += n;
+    for (unsigned i = 0; i < n; ++i) {
+      const bess::PacketHandle handle = held[i].handle;
+      buffer.Save(handle, held[i].state);
+      const uint32_t id = held[i].state.action_id;
+      buffer.store->Store(&handle, &id, 1, *buffer.limits, now_ns,
+          [&buffer](bess::PacketHandle evicted) {
+            buffer.Take(evicted);
+            buffer.owner.Count(Reason::kBufferEvicted);
+            bess::PacketFree(evicted);
+          });
+    }
+  }
+  buffer.ingress_owed = handed >= buffer.ingress_owed
+      ? 0 : buffer.ingress_owed - static_cast<uint32_t>(handed);
+  buffer.store->ExpireBounded(*buffer.limits, now_ns);
+  if (buffer.ingress_owed == 0 && buffer.requests_due != 0) {
+    const size_t applied = buffer.ApplySnapshot(buffer.requests_due);
+    buffer.requests_due = applied >= buffer.requests_due
+        ? 0 : buffer.requests_due - static_cast<uint32_t>(applied);
+  }
   batch->clear();
   State states[bess::PacketBatch::kMaxBurst];
   size_t count = 0;
@@ -353,7 +425,7 @@ CommandResponse UpfAppliance::CommandClear(
 CommandResponse UpfAppliance::CommandClearTracked(
     const bess::pb::PacketStoreCommandClearArg &) {
   if (!buffer_) return CommandFailure(ENODEV, "buffer is not initialized");
-  const uint64_t sequence = ++buffer_->next_clear_sequence;
+  const uint64_t sequence = buffer_->next_clear_sequence.fetch_add(1) + 1;
   if (!buffer_->Deliver({Buffer::Kind::kClear, 0, sequence}))
     return CommandFailure(ENOSPC, "buffer request ring is full");
   google::protobuf::UInt64Value ticket;

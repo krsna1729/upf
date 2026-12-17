@@ -32,7 +32,8 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   uint64_t values[kBurst];
   uint64_t candidates = 0, markers = 0;
   const uint16_t ingress = ctx->current_igate;
-  reassembler_.BeginBatch(ctx->current_tsc);
+  auto &reassembler = reassembly_[ctx->wid.value()];
+  reassembler.BeginBatch(ctx->current_tsc);
   const upf::pb::UpfApplianceMarkerInput *marker = nullptr;
   for (const auto &m : marker_inputs_) if (m.ingress_gate() == ingress) { marker = &m; break; }
   bool known_input = marker != nullptr;
@@ -77,7 +78,7 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     }
     if (upf::datapath::IsOuterIpv6Fragment(p)) {
       bess::PacketHandle out = nullptr;
-      const auto result = reassembler_.Process(batch->handles()[i], ctx->current_tsc, &out);
+      const auto result = reassembler.Process(batch->handles()[i], ctx->current_tsc, &out);
       if (result == upf::datapath::ReassemblyResult::kOwned) {
         s.lane = Lane::kHeld;
         continue;
@@ -142,7 +143,7 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   MeterCountRoute(ctx, batch, states, n);
   Transport(batch, states, n);
   Finish(ctx, batch, states, n);
-  reassembler_.EndBatch();
+  reassembler.EndBatch();
   if (markers) [[unlikely]] RelayEndMarkers(ctx, markers, hits, values);
 }
 
@@ -194,7 +195,7 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
 bool UpfAppliance::ControlGtpu(Context *ctx, bess::PacketRef p, State &s) {
   const gtpu::GtpuControlContext c{.port = port_, .recovery_time_stamp = stamp_,
       .errors = errors_.get(), .end_markers = end_markers_.get(), .worker = ctx->wid.value(),
-      .echo_responses = echo_responses_.get(), .echo_worker = 0};
+      .echo_responses = echo_responses_.get(), .echo_worker = ctx->wid.value()};
   const auto v = gtpu::AnswerGtpuControl(p, c, [&] { return s.endpoint_id; });
   if (gtpu::IsGtpuReply(v)) { s.lane = Lane::kTransport; return false; }
   // Verdict order is stable in the shared helper; every consumed/drop reason
@@ -297,15 +298,17 @@ bool UpfAppliance::RebindSession(State &s) const noexcept {
 }
 
 void UpfAppliance::CountSessions(Context *ctx, bess::PacketBatch *batch, State *states, size_t n) {
-  // The matched action's cells in its session's stride: one writer (the
-  // worker), atomic cells that get_counts reads beside it.
-  const auto changed_ul = changes_ul_->ForWorker(0);
-  const auto changed_dl = changes_dl_->ForWorker(0);
+  // The matched action's cells in its session's stride: each worker writes
+  // its own plane of the change bitmap; the cells themselves are atomic.
+  const size_t worker = changes_ul_->workers() == 1 ? 0 : ctx->wid.value();
+  const bool shared = changes_ul_->workers() > 1;
+  const auto changed_ul = changes_ul_->ForWorker(worker);
+  const auto changed_dl = changes_dl_->ForWorker(worker);
   for (size_t i = 0; i < n; ++i) {
     const auto &s = states[i];
     if (!Active(s) || !(s.cell & ActionConfig::kCount)) continue;
     sessions_->Cells(s.session_id, s.cell & ActionConfig::kCellSlot).urr[s.direction].Add(
-        UsageOctets(Bytes(batch->packet(i)), batch->packet(i).total_len()), ctx->current_ns);
+        UsageOctets(Bytes(batch->packet(i)), batch->packet(i).total_len()), ctx->current_ns, shared);
     (s.direction == 0 ? changed_ul : changed_dl).Mark(
         sessions_->CounterSlot(s.session_id, s.cell & ActionConfig::kCellSlot));
   }
@@ -372,13 +375,28 @@ void UpfAppliance::CountUsage(Context *ctx, bess::PacketBatch *batch, State *sta
       for (size_t j = 0; j < count; ++j) seen |= counted[j] == s.action_id;
       if (!seen) counted[count++] = s.action_id;
     }
+    const bool shared = bank.pages->workers() > 1;
     for (size_t j = 0; j < count; ++j) {
       auto &stamp = bank.pages->Stamp(counted[j]);
-      uint64_t empty = 0;
-      if (stamp.first.load(std::memory_order_relaxed) == 0 &&
-          stamp.first.compare_exchange_strong(empty, ctx->current_ns, std::memory_order_relaxed))
-        buffer_wakeup_.Post(ctx->wid, counted[j]);
-      stamp.last.store(ctx->current_ns, std::memory_order_relaxed);
+      const uint64_t now = ctx->current_ns;
+      bool first = false;
+      if (!shared) {
+        if (stamp.first.load(std::memory_order_relaxed) == 0) {
+          stamp.first.store(now, std::memory_order_relaxed);
+          first = true;
+        }
+        stamp.last.store(now, std::memory_order_relaxed);
+      } else {
+        if (stamp.first.load(std::memory_order_relaxed) == 0) {
+          uint64_t empty = 0;
+          first = stamp.first.compare_exchange_strong(
+              empty, now, std::memory_order_relaxed);
+        }
+        uint64_t last = stamp.last.load(std::memory_order_relaxed);
+        while (last < now &&
+               !stamp.last.compare_exchange_weak(last, now, std::memory_order_relaxed)) {}
+      }
+      if (first) buffer_wakeup_.Post(ctx->wid, counted[j]);
     }
     return;
   }
@@ -401,11 +419,24 @@ void UpfAppliance::CountUsage(Context *ctx, bess::PacketBatch *batch, State *sta
     for (size_t j = 0; j < count; ++j) seen |= counted[j] == id.value();
     if (!seen) counted[count++] = id.value();
   }
+  const bool shared = bank.cells->workers() > 1;
   for (size_t j = 0; j < count; ++j) {
     auto &stamp = bank.stamps[counted[j] - 1];
-    if (stamp.first.load(std::memory_order_relaxed) == 0)
-      stamp.first.store(ctx->current_ns, std::memory_order_relaxed);
-    stamp.last.store(ctx->current_ns, std::memory_order_relaxed);
+    if (!shared) {
+      if (stamp.first.load(std::memory_order_relaxed) == 0)
+        stamp.first.store(ctx->current_ns, std::memory_order_relaxed);
+      stamp.last.store(ctx->current_ns, std::memory_order_relaxed);
+    } else {
+      if (stamp.first.load(std::memory_order_relaxed) == 0) {
+        uint64_t empty = 0;
+        stamp.first.compare_exchange_strong(empty, ctx->current_ns,
+                                            std::memory_order_relaxed);
+      }
+      uint64_t last = stamp.last.load(std::memory_order_relaxed);
+      while (last < ctx->current_ns &&
+             !stamp.last.compare_exchange_weak(last, ctx->current_ns,
+                                               std::memory_order_relaxed)) {}
+    }
     changed.Mark(counted[j]);
   }
 }
@@ -417,7 +448,8 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
   for (unsigned pass = 0; pass != 2; ++pass) {
     CountUsage(ctx, batch, states, n, buffer_counters_, true);
     for (size_t i = 0; i < n; ++i) if (states[i].lane == Lane::kBuffer) {
-      Hold(ctx, batch->packet(i), states[i]); states[i].lane = Lane::kHeld;
+      if (Hold(ctx, batch->packet(i), states[i])) states[i].lane = Lane::kHeld;
+      else Drop(states[i], Reason::kBufferDropped);
     }
     meter::MeterColor colors[kBurst];
     std::fill_n(colors, n, meter::MeterColor::kGreen);

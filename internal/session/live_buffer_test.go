@@ -20,6 +20,10 @@ import (
 // liveBuffering is the buffering branch of deploy/session-path.yaml, as upfd's
 // flags spell it (-buffer-store, -buffer-counter, -buffer-gate).
 func liveBuffering(cfg *Config) {
+	if liveAppliance() {
+		cfg.Buffering = &Buffering{Store: "upf", Counter: "buffer_counters", Gate: 1}
+		return
+	}
 	cfg.Buffering = &Buffering{Store: "buf", Counter: "cnt_buf", Gate: 1}
 }
 
@@ -176,9 +180,30 @@ func TestLiveSessionBuffersAndReleasesTheHeldPackets(t *testing.T) {
 	}
 
 	// 3. The SMF moves the path: an Update FAR that forwards, with the gNB's
-	// tunnel. The compiler writes the action record and the tunnel in that
-	// transaction and releases what the flow held, so the held packets leave
-	// under the instruction this very request wrote.
+	// tunnel. Stop the graph's downlink source first, so only packets held by
+	// the store can move the encap after the instruction; on the appliance
+	// that held packet came from another worker's ingress ring. Wait for the
+	// branch count to settle so no source packet is still in flight.
+	defer setSourceBurst(t, ctx, client, downlinkSource, 32)
+	setSourceBurst(t, ctx, client, downlinkSource, 0)
+	quiet := held
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		time.Sleep(100 * time.Millisecond)
+		var now uint64
+		for _, count := range countersOf(t, ctx, client, "cnt_buf") {
+			now = count[0]
+		}
+		if now == quiet {
+			held = now
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the branch kept counting after the generator stopped: %d, was %d", now, quiet)
+		}
+		quiet = now
+	}
+	forwardedBefore = gatePackets(t, ctx, client, "enc")
 	mod := message.NewSessionModificationRequest(0, 0, seid, 7, 0,
 		ie.NewUpdateFAR(
 			ie.NewFARID(2),
@@ -205,6 +230,9 @@ func TestLiveSessionBuffersAndReleasesTheHeldPackets(t *testing.T) {
 				forwarded, forwardedBefore, chainCounters(t, ctx, client))
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+	if released := forwarded - forwardedBefore; released < 1 || released > 16 {
+		t.Fatalf("the instruction released %v packets, want 1..16 (the BAR cap)", released)
 	}
 
 	// The episode is over: the branch's counter entry is gone with the rule

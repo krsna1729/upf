@@ -305,7 +305,7 @@ struct Reader {
           if (!std::holds_alternative<meter::TrTcmSpec>(m.meter().profile().spec())) ++mixed;
           else if (m.meter().Check(meter::MeterNow(), 100) == meter::MeterColor::kGreen) ++green;
         }
-        store.sessions->Cells(kSession, c.cell & ActionConfig::kCellSlot).urr[0].Add(100, ++hits);
+        store.sessions->Cells(kSession, c.cell & ActionConfig::kCellSlot).urr[0].Add(100, ++hits, false);
       }
       domain.Quiescent(1);
     }
@@ -366,8 +366,8 @@ TEST(SessionStore, ErasingReportsTheSessionsCounters) {
   ASSERT_EQ(config.action_id, kId);
   ASSERT_TRUE(config.cell & ActionConfig::kCount);
   upf::appliance::SessionUrr &bank = s.sessions->Cells(kSession, config.cell & ActionConfig::kCellSlot).urr[0];
-  bank.Add(100, 11);
-  bank.Add(200, 22);
+  bank.Add(100, 11, false);
+  bank.Add(200, 22, false);
 
   upf::pb::UrrCountCommandGetCountsResponse want_ul;
   const uint32_t ids[] = {kId};
@@ -513,7 +513,7 @@ TEST(SessionStore, CellsAndBucketsFollowIdentityNotPosition) {
   ASSERT_TRUE(Applied(s.Put(Image(false))));
   const ActionConfig a = Classify(s).config;
   auto &cells = s.sessions->Cells(kSession, a.cell & ActionConfig::kCellSlot);
-  for (int i = 0; i < 7; ++i) cells.urr[0].Add(64, 100 + i);
+  for (int i = 0; i < 7; ++i) cells.urr[0].Add(64, 100 + i, false);
   auto &bucket = s.sessions->Meter(kSession, a.meter[0] - 1).meter();
   // One worker writes the module's buckets: no locked update per packet.
   EXPECT_EQ(bucket.sharing(), meter::MeterSharing::kWorkerExclusive);
@@ -552,7 +552,7 @@ TEST(SessionStore, CellsAndBucketsFollowIdentityNotPosition) {
   EXPECT_EQ(Packets(*s.sessions, kId, true), 0u);
   EXPECT_EQ(Packets(*s.sessions, kId, false), 7u);
   ASSERT_TRUE(Applied(s.Put(Image(false, meter::TrTcmSpec{1000, 1500, 1000, 1500}))));
-  cells.urr[0].Add(64, 200);
+  cells.urr[0].Add(64, 200, false);
   EXPECT_EQ(Packets(*s.sessions, kId, false), 8u);
 
   // An action that leaves and comes back is a new action: zeroed cells.
@@ -768,7 +768,7 @@ TEST(SessionStore, DirtyCellsResolveTopActionIdsAndIgnoreRetiredOwners) {
   ASSERT_TRUE(Applied(s.Put(image)));
   const auto config = Classify(s).config;
   const uint32_t old = s.sessions->CounterSlot(kSession, config.cell & ActionConfig::kCellSlot);
-  s.sessions->Cells(kSession, config.cell & ActionConfig::kCellSlot).urr[0].Add(64, 100);
+  s.sessions->Cells(kSession, config.cell & ActionConfig::kCellSlot).urr[0].Add(64, 100, false);
   upf::pb::UrrCountCommandGetChangesResponse changed;
   changed.add_action_ids(old);
   s.sessions->ChangedActions(false, &changed);

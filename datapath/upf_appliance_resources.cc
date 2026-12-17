@@ -17,6 +17,7 @@
 #include "utils/time.h"
 #include "fteid_codec.h"
 #include "upf_pdr_key.h"
+#include "worker.h"
 
 namespace dataplane = bess::dataplane;
 namespace {
@@ -157,8 +158,6 @@ uint32_t Read32(const std::vector<std::byte> &v, size_t off) {
 
 CommandResponse UpfAppliance::InitResources(const upf::pb::UpfApplianceArg &arg) {
   auto &memory = init_context().memory();
-  if (!reassembler_.Create(memory, "ipv6_fragments"))
-    return CommandFailure(ENOMEM, "cannot create the IPv6 reassembly table");
   capacity_ = arg.counters().capacity() ? arg.counters().capacity() : 65536;
   const size_t planes = upf::appliance::CounterPlanes(arg.counters().worker_planes());
   if (planes > dataplane::kMaxWorkers)
@@ -396,9 +395,9 @@ CommandResponse UpfAppliance::InitResources(const upf::pb::UpfApplianceArg &arg)
   const size_t changes_capacity = session_layout_ ?
       sessions_->limits().capacity * 2 * sessions_->limits().max_actions : capacity_;
   changes_ul_ = memory.Create<upf::datapath::CounterChanges>(
-      "counter_changes_ul", changes_capacity, session_layout_ ? 1 : planes, init_context().rcu());
+      "counter_changes_ul", changes_capacity, planes, init_context().rcu());
   changes_dl_ = memory.Create<upf::datapath::CounterChanges>(
-      "counter_changes_dl", changes_capacity, session_layout_ ? 1 : planes, init_context().rcu());
+      "counter_changes_dl", changes_capacity, planes, init_context().rcu());
   if (!session_layout_) tunnels_ = memory.Create<dataplane::SlotTable<Id, Tunnel>>("tunnels", arg.encap().max_tunnels() ? arg.encap().max_tunnels() : 65536);
   if (!session_layout_) tunnel_resource_ = std::make_unique<dataplane::SlotResource<Id, Tunnel>>(
       name() + "/tunnels", *tunnels_);
@@ -552,7 +551,8 @@ CommandResponse UpfAppliance::InitResources(const upf::pb::UpfApplianceArg &arg)
   errors_ = memory.Create<upf::datapath::ErrorIndicationLog>("errors", dataplane::kMaxWorkers);
   end_markers_ = memory.Create<upf::datapath::EndMarkerLog>("end_markers", dataplane::kMaxWorkers);
   if (arg.track_echo_responses()) {
-    echo_responses_ = memory.Create<upf::datapath::EchoResponseLog>("echo_responses", 1);
+    echo_responses_ = memory.Create<upf::datapath::EchoResponseLog>(
+        "echo_responses", dataplane::kMaxWorkers);
   }
   return CommandSuccess();
 }
@@ -572,7 +572,8 @@ CommandResponse UpfAppliance::InitSessions(
       .max_actions = arg.session().max_actions() ? arg.session().max_actions() : 4,
       .max_qers = arg.session().max_qers() ? arg.session().max_qers() : 4,
       .max_action_id = capacity_,
-      .packet_rates = arg.packet_rate_capacity() != 0};
+      .packet_rates = arg.packet_rate_capacity() != 0,
+      .shared_meters = CounterPlanes(arg.counters().worker_planes()) > 1};
   if (limits.capacity > SessionResource::kMaxCapacity ||
       limits.max_actions > SessionResource::kMaxActions || limits.max_qers > SessionResource::kMaxQers)
     return CommandFailure(EINVAL, "session capacity (at most %zu), max_actions (1..%zu) or "
@@ -626,8 +627,25 @@ CommandResponse UpfAppliance::InitSessions(
   return CommandSuccess();
 }
 
+int UpfAppliance::OnEvent(bess::Event event) {
+  if (event != bess::Event::PreResume) return -ENOTSUP;
+  for (bess::dataplane::WorkerId wid : bess::dataplane::AllWorkerIds()) {
+    if (!active_workers()[wid.value()] || reassembly_[wid.value()].ready()) continue;
+    try {
+      if (!reassembly_[wid.value()].Create(init_context().memory(), "ipv6_fragments")) {
+        LOG(ERROR) << name() << ": cannot create the IPv6 reassembly table for worker "
+                   << wid.value() << "; outer IPv6 fragments drop";
+      }
+    } catch (const bess::utils::MemoryRefused &e) {
+      LOG(ERROR) << name() << ": no memory for the IPv6 reassembly table for worker "
+                 << wid.value() << ": " << e.what() << "; outer IPv6 fragments drop";
+    }
+  }
+  return 0;
+}
+
 void UpfAppliance::ReleaseResources() {
-  reassembler_.Reset();
+  for (auto &worker : reassembly_) worker.Reset();
   if (!registered_.empty()) {
     auto released = init_context().resources().ReleaseForTeardown(registered_);
     CHECK(released) << released.error();

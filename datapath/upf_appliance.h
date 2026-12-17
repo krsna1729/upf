@@ -120,13 +120,14 @@ class UpfAppliance : public Module {
   static const gate_idx_t kNumIGates = MAX_GATES;
   static const gate_idx_t kNumOGates = MAX_GATES;
   static constexpr ModuleCapabilities kCapabilities{
-      ModuleCapabilities::State::kSingleWorker, ModuleCapabilities::FlowAffinity::kNone};
+      ModuleCapabilities::State::kShared, ModuleCapabilities::FlowAffinity::kNone};
   static const ResourceTables resource_tables;
   static const Commands cmds;
   UpfAppliance();
   ~UpfAppliance() override;
   CommandResponse Init(const upf::pb::UpfApplianceArg &arg);
   void DeInit() override;
+  int OnEvent(bess::Event event) override;
   void ProcessBatch(Context *, bess::PacketBatch *) override;
   struct task_result RunTask(Context *, bess::PacketBatch *, void *) override;
   std::string GetDesc() const override;
@@ -191,7 +192,7 @@ class UpfAppliance : public Module {
                                const std::function<std::expected<void, std::string>(
                                    bess::dataplane::Resource *)> &enroll);
   CommandResponse SessionSelfTest(const std::array<std::byte, upf::appliance::kPdrUlBytes> &ul_key);
-  void Hold(Context *, bess::PacketRef, const State &);
+  bool Hold(Context *, bess::PacketRef, const State &);
   CommandResponse InitBuffer(const upf::pb::UpfApplianceArg &);
   void BufferTask(Context *, bess::PacketBatch *);
   void ReleaseBuffer();
@@ -231,7 +232,7 @@ class UpfAppliance : public Module {
   bess::framework::Sized<upf::datapath::ErrorIndicationLog> errors_;
   bess::framework::Sized<upf::datapath::EndMarkerLog> end_markers_;
   bess::framework::Sized<upf::datapath::EchoResponseLog> echo_responses_;
-  upf::datapath::Ipv6Reassembler reassembler_;
+  std::array<upf::datapath::Ipv6Reassembler, Worker::kMaxWorkers> reassembly_;
   bess::framework::Sized<bess::route::Router> router_, transport_router_;
   std::vector<bess::framework::ResourceBinding> bindings_;
   std::vector<std::string> registered_;
