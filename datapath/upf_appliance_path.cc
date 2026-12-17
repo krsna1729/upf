@@ -544,27 +544,14 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
           const size_t k = order[j];
           auto &s = states[positions[k]];
           const auto &r = routes[j];
-          using V = route::ForwardVerdict;
-          switch (r.verdict) {
-            case V::kForward:
-              found |= uint64_t{1} << k;
-              hops[k] = r.hop;
-              l3_offsets[k] = r.l3_offset;
-              ipv6_frames[k] = r.family == route::L3Family::kIpv6;
-              break;
-            case V::kUnresolved: Drop(s, Reason::kUnresolved); break;
-            case V::kLocalDelivery: Drop(s, Reason::kLocalHop); break;
-            case V::kTtlExpired: Drop(s, Reason::kTtlExpired); break;
-            case V::kNoEgress: Drop(s, Reason::kBadEgress); break;
-            case V::kNoRoute:
-            case V::kFamilyDisabled:
-            case V::kLinkScope:
-              Drop(s, Reason::kNoNextHop); break;
-            case V::kNotIp:
-            case V::kMalformed:
-            case V::kNonInitialFragment:
-            default:
-              Drop(s, Reason::kRouterMalformed); break;
+          const auto failure = RouteFailureFor(r.verdict);
+          if (failure == RouteFailure::kNone) {
+            found |= uint64_t{1} << k;
+            hops[k] = r.hop;
+            l3_offsets[k] = r.l3_offset;
+            ipv6_frames[k] = r.family == route::L3Family::kIpv6;
+          } else {
+            Drop(s, RouteFailureReason(failure));
           }
         }
       }

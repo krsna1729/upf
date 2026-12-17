@@ -10,7 +10,11 @@
 # and the instruction that moves the path releases what was held, into the action
 # path the same request wrote.
 #
+# Runs on graph, appliance and session-major: the appliance layouts buffer
+# inside UpfAppliance and reuse the session-path fixtures.
+#
 #   ci/buffer-path.sh
+#   UPF_TARGET=appliance ci/buffer-path.sh
 #   STAGE=/some/prefix ci/buffer-path.sh
 #
 # This arm needs a bessd built with BESS's key_attrs change (packet_store.c,
@@ -35,6 +39,23 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+if [ -z "${UPF_TARGET:-}" ]; then
+  for target in graph appliance; do
+    UPF_TARGET=$target "$0"
+  done
+  UPF_TARGET=session-major exec "$0"
+fi
+TARGET=$UPF_TARGET
+POOL=()
+case "$TARGET" in
+  graph)
+    DEFAULT_GRAPH=$ROOT/deploy/buffer-path.yaml
+    POOL=(--buffers=262144)
+    ;;
+  appliance) DEFAULT_GRAPH=$ROOT/deploy/session-path-appliance.yaml ;;
+  session-major) DEFAULT_GRAPH=$ROOT/deploy/session-path-session-major.yaml ;;
+  *) echo "UPF_TARGET must be graph, appliance or session-major" >&2; exit 2 ;;
+esac
 . "$ROOT/ci/bess-env.sh"
 # Scratch under TMPDIR (default build/run), never /tmp (docs/engineering-guide.md).
 export TMPDIR=${TMPDIR:-$ROOT/build/run}
@@ -42,7 +63,8 @@ mkdir -p "$TMPDIR"
 export GLOG_log_dir=${GLOG_log_dir:-$TMPDIR/glog}
 mkdir -p "$GLOG_log_dir"
 PLUG=${PLUG:-$ROOT/datapath/build}
-GRAPH=${GRAPH:-$ROOT/deploy/buffer-path.yaml}
+GRAPH=${GRAPH:-$DEFAULT_GRAPH}
+export UPF_TARGET=$TARGET
 GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
 
 TICK=${TICK:-1s}
@@ -79,7 +101,7 @@ cleanup() {
   stop_bessd
   if [ "$status" = 0 ]; then
     rm -rf "$WORK"
-    [ -z "${MARKER_SOCK:-}" ] || rm -f "$MARKER_SOCK.1"
+    [ -z "${MARKER_SOCK:-}" ] || rm -f "$MARKER_SOCK".*
   else
     # A failed run keeps what it left: the daemon's log is where the refusal
     # is, and the controller's is where its own account of it is.
@@ -92,9 +114,9 @@ trap cleanup EXIT
 # The graph's PacketStore needs a pool of twice its max_packets (65536) plus
 # its 4096-slot ingress ring, 135168 buffers, or it refuses to start (BESS
 # 941feb51 core/modules/packet_store.cc:209-219); bessd takes only a power of
-# two (core/runtime/opts.cc:248-258), so this lane runs 262144, the default,
-# not the lanes' 32768 (ci/bess-env.sh).
-bessd_start "$LOG" "$WORK/bessd.pid" --buffers=262144 || exit 1
+# two (core/runtime/opts.cc:248-258), so the graph arm runs 262144, the
+# default. The appliance layouts buffer internally and use the lanes' 32768.
+bessd_start "$LOG" "$WORK/bessd.pid" "${POOL[@]}" || exit 1
 if ! bessd_wait 60 0.5; then
   echo "buffer-path: the daemon did not come up; log follows" >&2
   tail -30 "$LOG" >&2
@@ -105,7 +127,10 @@ fi
 MARKER_SOCK=$TMPDIR/m-$BESS_PORT.sock # n4-path's short form: sun_path is 108 bytes
 sed "s|/tmp/upf-end-marker.sock|$MARKER_SOCK|" "$GRAPH" >"$WORK/graph.yaml"
 bessd_apply "$WORK/graph.yaml" || {
-  echo "buffer-path: the graph did not apply -- a bessd without packet_store key_attrs (commit 128fd237) refuses it; log follows" >&2
+  echo "buffer-path: the graph did not apply; log follows" >&2
+  if [ "$TARGET" = graph ]; then
+    echo "buffer-path: the graph needs a bessd with packet_store key_attrs (commit 128fd237)" >&2
+  fi
   tail -20 "$LOG" >&2
   exit 1
 }
