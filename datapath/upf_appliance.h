@@ -205,6 +205,7 @@ class UpfAppliance : public Module {
   std::vector<upf::pb::UpfApplianceNextHopClass> next_hop_classes_;
   std::vector<upf::pb::UpfApplianceMarkerInput> marker_inputs_;
   uint16_t port_ = 2152, src_port_ = 0, dst_port_ = 2152, outer_mtu_ = 1500;
+  bool inner_destination_ = false;
   uint32_t stamp_ = 0;
   size_t capacity_ = 65536;
   std::array<std::atomic<uint64_t>, static_cast<size_t>(Reason::kCount)> reasons_{};

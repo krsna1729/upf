@@ -65,11 +65,21 @@ func TestLivePathEchoUsesTheTransportRouter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if liveAppliance() {
+		// The appliance matches N3 ingress by destination MAC; the graph's
+		// decap path ignores the Ethernet header.
+		copy(response[0:6], []byte{0x02, 0x00, 0x00, 0x00, 0x00, 0x02})
+		copy(response[6:12], []byte{0x02, 0x00, 0x00, 0x00, 0x00, 0x01})
+	}
 	if _, err := conn.Write(response); err != nil {
 		t.Fatal(err)
 	}
+	drainModule := "echo_err"
+	if liveAppliance() {
+		drainModule = "upf"
+	}
 	for {
-		got, dropped, err := client.DrainEchoResponses(ctx, "echo_err")
+		got, dropped, err := client.DrainEchoResponses(ctx, drainModule)
 		if err != nil || dropped != 0 {
 			t.Fatalf("draining Echo responses: dropped %d, %v", dropped, err)
 		}

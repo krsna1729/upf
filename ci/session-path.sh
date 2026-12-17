@@ -37,6 +37,12 @@ case "$TARGET" in
   session-major) DEFAULT_GRAPH=$ROOT/deploy/session-path-session-major.yaml ;;
   *) echo "TARGET must be graph, appliance or session-major" >&2; exit 2 ;;
 esac
+if [ "${UPF_GTPU_ECHO:-0}" = 1 ] && [ "$TARGET" != graph ]; then
+  case "$TARGET" in
+    appliance) DEFAULT_GRAPH=$ROOT/deploy/path-echo-appliance.yaml ;;
+    session-major) DEFAULT_GRAPH=$ROOT/deploy/path-echo-session-major.yaml ;;
+  esac
+fi
 GRAPH=${GRAPH:-$DEFAULT_GRAPH}
 export UPF_TARGET=$TARGET
 export TMPDIR=${TMPDIR:-$ROOT/build/run}
@@ -46,9 +52,8 @@ mkdir -p "$GLOG_log_dir"
 GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
 SECONDS_RUN=${SECONDS_RUN:-3}
 
-if [ "${UPF_GTPU_ECHO:-0}" = 1 ] &&
-   { [ "$TARGET" != graph ] || [ "${UPF_SUBSCRIBER_IPV6:-0}" = 1 ]; }; then
-  echo "The GTP-U Echo lane needs the graph target and its own fixture" >&2
+if [ "${UPF_GTPU_ECHO:-0}" = 1 ] && [ "${UPF_SUBSCRIBER_IPV6:-0}" = 1 ]; then
+  echo "The GTP-U Echo lane does not combine with the subscriber IPv6 arm" >&2
   exit 2
 fi
 BESSCTL=$STAGE/bin/bessctl
@@ -101,7 +106,7 @@ sed "s|/tmp/upf-end-marker.sock|$MARKER_SOCK|" "$GRAPH" >"$RENDERED"
 if [ "${UPF_SUBSCRIBER_IPV6:-0}" = 1 ]; then
   python3 "$ROOT/ci/subscriber-ipv6.py" "$RENDERED" "$TARGET" "$ROOT/deploy/upf.yaml"
 fi
-if [ "${UPF_GTPU_ECHO:-0}" = 1 ]; then
+if [ "${UPF_GTPU_ECHO:-0}" = 1 ] && [ "$TARGET" = graph ]; then
   python3 "$ROOT/ci/path-echo-graph.py" "$RENDERED" "$RELAY_SOCK"
 fi
 if [ "${UPF_PDU_SESSION_TYPE:-0}" = 1 ] && [ "$TARGET" = graph ]; then

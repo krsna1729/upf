@@ -52,6 +52,9 @@ var testArgType = func() protoreflect.MessageDescriptor {
 			{Name: proto.String("Sub"), Field: []*descriptorpb.FieldDescriptorProto{
 				field("capacity", 1, u32, ""), field("max_actions", 2, u32, ""), field("max_qers", 3, u32, ""),
 				field("max_fteids", 4, u32, "")}},
+			{Name: proto.String("Router"), Field: []*descriptorpb.FieldDescriptorProto{
+				field("route_by_destination", 1, bln, ""), field("max_domains", 2, u32, ""),
+				field("max_ipv4_routes", 3, u32, ""), field("max_ipv6_routes", 4, u32, "")}},
 			{Name: proto.String("Arg"), Field: []*descriptorpb.FieldDescriptorProto{
 				fields,
 				field("mode", 2, descriptorpb.FieldDescriptorProto_TYPE_ENUM, ".t.RouteMode"),
@@ -61,7 +64,8 @@ var testArgType = func() protoreflect.MessageDescriptor {
 				field("path", 9, str, ""), field("confirm_connect", 10, bln, ""),
 				field("session", 11, msg, ".t.Sub"), field("meter", 12, msg, ".t.Sub"),
 				field("tunnel_attr", 13, str, ""), field("counters", 14, msg, ".t.Sub"),
-				field("decap", 15, msg, ".t.Sub"), field("atsss", 16, msg, ".t.Sub")}},
+				field("decap", 15, msg, ".t.Sub"), field("atsss", 16, msg, ".t.Sub"),
+				field("router", 17, msg, ".t.Router")}},
 		},
 	}, nil)
 	if err != nil {
@@ -323,6 +327,33 @@ func TestTheApplianceBindsItself(t *testing.T) {
 	g.Modules[0].Class, g.Modules[0].Arg = "UpfSessionAppliance", testArg(t, `{"session": {"max_actions": 17}}`)
 	if _, _, err := ConfigFromGraph(g); err == nil {
 		t.Error("17 actions per session was accepted")
+	}
+}
+
+// TestTheApplianceBindsInnerDestinationRouting reads the inner Router's mode
+// and domain bound from the appliance argument, as the graph target reads them
+// from its Router module.
+func TestTheApplianceBindsInnerDestinationRouting(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		arg     string
+		mode    RouteMode
+		domains uint32
+	}{
+		{"destination", `{"router": {"route_by_destination": true, "max_domains": 4}}`, RouteByDestination, 4},
+		{"destination default domain", `{"router": {"route_by_destination": true}}`, RouteByDestination, 1},
+		{"hop", `{"router": {"max_ipv4_routes": 16}}`, RouteByHop, routing.MaxDomains},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := bess.Graph{Modules: []bess.GraphModule{{Name: "upf", Class: "UpfAppliance", Arg: testArg(t, tc.arg)}}}
+			cfg, b, err := ConfigFromGraph(g)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.RouteMode != tc.mode || b.MaxDomains != tc.domains {
+				t.Errorf("route mode %v, max domains %d; want %v, %d", cfg.RouteMode, b.MaxDomains, tc.mode, tc.domains)
+			}
+		})
 	}
 }
 

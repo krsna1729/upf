@@ -911,6 +911,10 @@ func TestLiveTwoInstancesRouteIndependently(t *testing.T) {
 	// session's gate must outgrow the ims one's. A single rule would send both
 	// streams to one gate. Both exits are read from one metrics snapshot, so
 	// the pair is one instant's.
+	exitModule := "rt"
+	if liveAppliance() {
+		exitModule = "upf"
+	}
 	exits := func() (n6, n9 float64) {
 		samples, err := client.SDK().Metrics(ctx)
 		if err != nil {
@@ -919,7 +923,7 @@ func TestLiveTwoInstancesRouteIndependently(t *testing.T) {
 		seen := 0
 		for _, s := range samples {
 			labels := s.GetLabels()
-			if s.GetName() != "bess_gate_packets_total" || labels["module"] != "rt" || labels["direction"] != "out" {
+			if s.GetName() != "bess_gate_packets_total" || labels["module"] != exitModule || labels["direction"] != "out" {
 				continue
 			}
 			switch labels["gate"] {
@@ -930,7 +934,7 @@ func TestLiveTwoInstancesRouteIndependently(t *testing.T) {
 			}
 		}
 		if seen != 2 {
-			t.Fatalf("the daemon reports %d of rt's output gates 0 and 2: %v", seen, chainCounters(t, ctx, client))
+			t.Fatalf("the daemon reports %d of %s's output gates 0 and 2: %v", seen, exitModule, chainCounters(t, ctx, client))
 		}
 		return n6, n9
 	}

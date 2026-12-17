@@ -1659,6 +1659,12 @@ transport use different metadata and routes.
 
 When `rt` is in destination mode, the compiler writes hop 0 into the action
 and the Router picks the next hop.
+Both appliance layouts have the same mode on their inner router:
+`router.route_by_destination` enables the route-domain FIB with
+`max_ipv4_routes`/`max_ipv6_routes`, and `upf/routes` names the shared
+`upf/next_hops`. The compiler reads that flag from the applied module, writes
+hop 0, and the packet path resolves the FIB through `route::ResolveFrames`
+instead of `Router::LookupNextHops`.
 Destination mode performs a per-domain dual-stack longest-prefix lookup.
 Next-hop mode reads the configured hop directly. Both modes rewrite Ethernet
 addresses for a resolved adjacency and decrement IPv4 TTL; destination mode
@@ -1702,7 +1708,9 @@ it. Unresolved neighbors fail closed in the UPF graph.
   for the UE pool. The default inner PDR key also uses IPv4 address fields;
   outer GTP-U transport supports IPv4 and IPv6.
 
-`deploy/route-path.yaml` and `ci/route-path.sh` exercise destination-mode
-forwarding. `docs/router.md` describes the deployed Router bindings and
+`deploy/route-path.yaml`, `deploy/route-path-appliance.yaml`,
+`deploy/route-path-session-major.yaml` and `ci/route-path.sh` exercise
+destination-mode forwarding on all three targets. `docs/router.md` describes
+the deployed Router bindings and
 neighbor-resolution behavior; the BESS tree's `docs/routing.md` and
 `docs/neighbor-resolution.md` describe the library and resolver contracts.

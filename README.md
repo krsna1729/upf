@@ -207,7 +207,7 @@ Run the lane that proves the path you touched:
 | `ci/smoke-gtpu.sh` | decap, encap, echo reply, Error Indication; QFI and DSCP bytes |
 | `ci/session-path.sh` | one session programmed over the SDK; both chains and the End Marker byte-checked |
 | `ci/multiworker.sh` | both appliance layouts on two workers: `session-path` plus the buffering live cases, with `src_dn` on worker 1 |
-| `ci/route-path.sh` | the same session with the Router in destination mode: the FIB, not the action's hop, picks the exit |
+| `ci/route-path.sh` | the same session with the inner Router in destination mode on all three targets: the FIB, not the action's hop, picks the exit |
 | `ci/n4-path.sh` | PFCP message → compiler → one transaction → packets; restart and checkpoint replay |
 | `ci/session-report.sh` | URR reports — period, threshold, quota — over PFCP |
 | `ci/buffer-path.sh` | BAR buffering, DDN, and the duration's expiry |
@@ -216,13 +216,16 @@ Run the lane that proves the path you touched:
 | `ci/veth-port.sh` | one PMD port split into N3/N6/N9; the post-encap Router resolves its outer next hop on the veth (needs root) |
 | `ci/veth-transport.sh` | the outer transport Router on a veth, byte-checked on the peer: ARP and ND resolution, outer TTL/hop limit decremented once and the inner TTL only by the inner hop (IPv4 and IPv6 tunnels), routed End Markers, a neighbor MAC change followed, an unreachable gateway failing closed (needs root) |
 | `ci/veth-layouts.sh` | nine real-veth layouts: all five 1–3-PMD partitions, MAC/VLAN demux, direct per-port tags, four-port fan-in; each the production-shaped graph with Modes 1 to 6 and N19 established together over N4 and driven on every attachment, End Markers relayed through transit and forwarding tunnels to the peer, same N3/N9 local IPv4+TEID, and unknown-TEID handling (needs root) |
-| `ci/session-instances.sh` | one subscriber address served by two network instances, each with its own F-TEID and exit |
+| `ci/session-instances.sh` | one subscriber address served by two network instances, each with its own F-TEID and exit, on all three targets |
+| `ci/gtpu-path-echo.sh` | a routed GTP-U path Echo round trip on all three targets |
 | `ci/atsss-steer.sh` | a MAR's two accesses, the health table, policy update and erase; every window byte-checked |
 | `ci/bench-n4.sh` | the N4 envelope: establish / modify / delete rates |
 
 Push and pull request checks and the nightly run execute `ci/session-path.sh`,
 `ci/n4-path.sh` and `ci/session-report.sh` for `UPF_TARGET=graph`, `appliance`
-and `session-major`.
+and `session-major`; `ci/route-path.sh`, `ci/session-instances.sh`,
+`ci/gtpu-path-echo.sh`, `ci/pdu-session-type.sh` and `ci/subscriber-ipv6.sh`
+loop the three targets themselves.
 The weekly evidence run includes the root-only veth lanes; they do not run
 on pushes, pull requests or the nightly run.
 

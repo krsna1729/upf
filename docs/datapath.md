@@ -61,8 +61,10 @@ run from the repository root (substitute the deployed addresses):
 
 The behavioral lanes choose `UPF_TARGET=graph` (default), `UPF_TARGET=appliance`
 or `UPF_TARGET=session-major` for `ci/session-path.sh`, `ci/n4-path.sh` and
-`ci/session-report.sh`. `STAGE`, `PLUG`, `DPDK_LIB`, `GO` and `TMPDIR` remain
-overrides. The appliance and session-major fixtures
+`ci/session-report.sh`. `ci/route-path.sh`, `ci/session-instances.sh`,
+`ci/gtpu-path-echo.sh`, `ci/pdu-session-type.sh` and `ci/subscriber-ipv6.sh`
+run every target themselves. `STAGE`, `PLUG`, `DPDK_LIB`, `GO` and `TMPDIR`
+remain overrides. The appliance and session-major fixtures
 (`deploy/session-path-appliance.yaml` and `deploy/session-path-session-major.yaml`)
 use external Sources, Rewrites, Dumps and Sinks, not appliance internals.
 The graph exposes the pre-routing decap frame; both appliance layouts check
@@ -184,14 +186,26 @@ decap (context and QFI stay in `FrameState`, not metadata); one masked-table
 `context,qfi`, DL `route_domain,context,qfi`); two-level colour-aware
 `MeterSet::CheckBatchColorAware` (id 0 skips a level; unknown or red drops);
 the direction's URR counters (`counters_ul`/`counters_dl`, buffering arrivals in
-`buffer_counters`); ATSSS (`atsss_select.h`, downlink only); one
-`Router::LookupNextHops`; the next-hop class decides `OUTPUT` (N6),
-`ENCAP` (`WriteGtpOuterHeaders`, then the transport router grouped per domain
-through `route::ResolveFrames`) or `REINJECT_DL` (one bounded re-pass into the
-DL PDR with the UL result's route domain; a second reinjection is counted as
-`repass_limit`). A PDR whose gate is 1 is held: the frame's whole decision
-(`FrameState`) is stored beside it, and `release` continues at the meter stage
-with that original decision, whatever the PDR table says by then.
+`buffer_counters`); ATSSS (`atsss_select.h`, downlink only); one inner route
+decision: `Router::LookupNextHops` in hop mode, or `route::ResolveFrames`
+grouped by the packet's route domain when `router.route_by_destination` is set
+(the same TTL/hop-limit decrement and MAC rewrite as the graph Router); the
+next-hop class decides `OUTPUT` (N6), `ENCAP` (`WriteGtpOuterHeaders`, then the
+transport router grouped per domain through `route::ResolveFrames`) or
+`REINJECT_DL` (one bounded re-pass into the DL PDR with the UL result's route
+domain; a second reinjection is counted as `repass_limit`). A PDR whose gate is
+1 is held: the frame's whole decision (`FrameState`) is stored beside it, and
+`release` continues at the meter stage with that original decision, whatever
+the PDR table says by then.
+
+Both appliance layouts support inner destination routing: set
+`router: {route_by_destination: true, max_domains: D, max_ipv4_routes: N,
+max_ipv6_routes: M}` (at least one family) and write `upf/routes` naming
+`upf/next_hops`; PDR actions carry `next_hop_id` 0 and the FIB picks the
+egress gate. `deploy/route-path-appliance.yaml` and
+`deploy/route-path-session-major.yaml` wire it to the same route domains and
+routes as the graph's `deploy/route-path.yaml`; `ci/route-path.sh` runs all
+three targets.
 
 Behaviours the graph drops are counted drops (miss, gate 8192, red meter,
 unresolved neighbour, TTL ≤ 1, no tunnel, unknown MAC, malformed GTP-U...).
@@ -399,6 +413,8 @@ attachment); synthetic graphs dump it for byte checks.
 | `deploy/session-path.yaml` | `ci/session-path.sh`, `ci/n4-path.sh`, `ci/session-report.sh`, `ci/pdu-session-type.sh` | packet and control-plane fixture with decap admission, PDR chains, N6 ARP/Vif, Dumps, and End Marker byte checks; the PDU Session Container lane renders in an N3 egress tap (`ci/pdu-type-graph.py`) |
 | `deploy/session-live.yaml` | `ci/session-live.sh` | session resources and transactions only; no packet sources |
 | `deploy/session-instances.yaml` | `ci/session-instances.sh` | multiple network instances in one compiler and graph |
+| `deploy/session-instances-appliance.yaml`, `deploy/session-instances-session-major.yaml` | `ci/session-instances.sh` | the same two-instance lane on the appliance layouts, with the module's internal decap, PDR, meter, counter and inner router |
+| `deploy/path-echo-appliance.yaml`, `deploy/path-echo-session-major.yaml` | `ci/gtpu-path-echo.sh` | a routed GTP-U path Echo round trip on the appliance layouts' transport router |
 | `deploy/iface-path.yaml` | `ci/iface-path.sh` | interface and forwarding combinations, including ULCL, Mode 3's N9 arrival, Mode 4's N9 transit, N19, Mode 6's forwarding tunnels and End Marker relays, multiple egresses, and every scenario's stream at once |
 | `deploy/route-path.yaml` | `ci/route-path.sh` | inner destination-mode Router with separate route domains; the Router decrements TTL |
 | `deploy/buffer-path.yaml` | `ci/buffer-path.sh` | `session-path.yaml` plus the buffering branch and `PacketStore` |

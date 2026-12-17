@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Inner control's GTP-U path-Echo round trip on the masked appliance: the
+# controller writes an Echo Request to cp_marker (a transport-domain input),
+# the appliance's transport Router sends it to relay_tap, and the test writes an
+# Echo Response back to the same tap as N3 ingress.
+ports:
+- name: cp_marker
+  driver: UnixSocketPort
+  arg:
+    path: /tmp/upf-end-marker.sock.1
+    confirm_connect: true
+- name: relay_tap
+  driver: UnixSocketPort
+  arg:
+    path: /tmp/upf-end-marker.sock.echo
+    confirm_connect: true
+modules:
+- name: upf
+  mclass: UpfAppliance
+  arg:
+    packet_rate_capacity: 1024
+    track_echo_responses: true
+    interfaces:
+    - ingress_gate: 0
+      output_gate: 1
+      id: 1
+      endpoint_id: 1
+      mac_addr: 02:00:00:00:00:02
+      ip_addr: 192.0.2.1
+      addresses:
+      - 192.0.2.1/24
+      transport_route_domain: 1
+    marker_inputs:
+    - {ingress_gate: 2, interface_id: 1, transport_route_domain: 1}
+    next_hop_classes:
+    - {egress_gate: 0, action: OUTPUT, output_gate: 0}
+- name: cp_in
+  mclass: PortInc
+  arg: {port: cp_marker}
+- name: relay_in
+  mclass: PortInc
+  arg: {port: relay_tap}
+- name: relay_out
+  mclass: PortOut
+  arg: {port: relay_tap}
+connections:
+- {upstream: cp_in, downstream: upf, igate: 2}
+- {upstream: relay_in, downstream: upf, igate: 0}
+- {upstream: upf, downstream: relay_out, ogate: 1}
+workers:
+- {wid: 0, core: 0}
+resources:
+  upf/transport_next_hops:
+  - key: {id: 1}
+    value: {egress_gate: 0}
+  upf/transport_routes:
+  - key: {ipv4: 0.0.0.0, prefix_length: 0, domain: 1}
+    value: {next_hop_id: 1}
