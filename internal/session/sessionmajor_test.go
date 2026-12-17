@@ -54,11 +54,13 @@ func TestSessionMajorDeletionNegotiatesCountedErase(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		supports bool
+		failRead bool
 		reads    int
 		observed int
 	}{
-		{"legacy", false, 1, 0},
-		{"counted", true, 0, 1},
+		{"legacy", false, false, 1, 0},
+		{"legacy read failure", false, true, 1, 0},
+		{"counted", true, false, 0, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &countedEraseRecorder{supported: tc.supports}
@@ -74,25 +76,24 @@ func TestSessionMajorDeletionNegotiatesCountedErase(t *testing.T) {
 				"upf/counters_ul": {{ActionID: action, Packets: 9, Octets: 2052}},
 			}
 			txs := len(rec.txns)
-			del := func(seq uint32) *message.SessionDeletionResponse {
-				return c.Delete(message.NewSessionDeletionRequest(0, 0, seid, seq, 0)).(*message.SessionDeletionResponse)
-			}
-			if !tc.supports {
+			if tc.failRead {
 				rec.readFail = errors.New("counter read failed")
-				if got := cause(t, del(2)); got == ie.CauseRequestAccepted || len(rec.txns) != txs {
-					t.Fatalf("failed legacy read: deletion cause=%d, erase transactions=%d", got, len(rec.txns)-txs)
-				}
-				rec.readFail = nil
 			}
 			reads := len(rec.calls)
-			out := del(3)
+			out := c.Delete(message.NewSessionDeletionRequest(0, 0, seid, 2, 0)).(*message.SessionDeletionResponse)
 			if got := cause(t, out); got != ie.CauseRequestAccepted {
 				t.Fatalf("deletion answered cause %d", got)
 			}
-			got := terminationWindows(t, out)
-			want := Usage{Packets: 9, Octets: 2052}
-			if len(got) != 2 || got[7] != want || got[8] != want {
-				t.Fatalf("termination windows %v, want %v for URRs 7 and 8", got, want)
+			if tc.failRead {
+				if len(out.UsageReport) != 0 {
+					t.Errorf("the response carries %d usage reports built from no reading", len(out.UsageReport))
+				}
+			} else {
+				got := terminationWindows(t, out)
+				want := Usage{Packets: 9, Octets: 2052}
+				if len(got) != 2 || got[7] != want || got[8] != want {
+					t.Fatalf("termination windows %v, want %v for URRs 7 and 8", got, want)
+				}
 			}
 			if got := len(rec.calls) - reads; got != tc.reads {
 				t.Errorf("counter reads=%d, want %d", got, tc.reads)

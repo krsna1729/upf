@@ -1127,12 +1127,11 @@ func (c *Compiler) delete(req *message.SessionDeletionRequest) message.Message {
 			var err error
 			usage, err = c.terminationReports(context.Background(), s, time.Now())
 			if err != nil {
+				// The session is deleted whatever the counters say, as on the
+				// graph and masked appliance: a failed reading cannot keep a
+				// session alive. On a session-major peer without counted erase
+				// this was the last chance to read the counters.
 				c.log.Warn("session: no termination usage report", "seid", seid, "error", err)
-				// On a session-major peer without counted erase this is the
-				// only chance to read the counters before they are lost.
-				if native {
-					return deleteResponse(req, hdr, causeOf(err))
-				}
 			}
 		}
 	}
