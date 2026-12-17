@@ -21,9 +21,9 @@
 
 namespace upf::appliance {
 
-// A counter bank's worker planes in UpfAppliance, a single-worker module:
-// one, written by whichever worker runs it, unless worker_planes asks for
-// one per worker id (U-6).
+// A counter bank's worker planes in UpfAppliance: one by default, written by
+// worker id 0; `counters.worker_planes` sizes one plane per worker id and
+// must cover every active worker id (U-6).
 inline size_t CounterPlanes(uint32_t worker_planes) noexcept { return worker_planes ? worker_planes : 1; }
 
 struct Stamps { std::atomic<uint64_t> first{0}, last{0}; };

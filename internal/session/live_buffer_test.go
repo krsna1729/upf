@@ -20,6 +20,10 @@ import (
 // liveBuffering is the buffering branch of deploy/session-path.yaml, as upfd's
 // flags spell it (-buffer-store, -buffer-counter, -buffer-gate).
 func liveBuffering(cfg *Config) {
+	if liveAppliance() {
+		cfg.Buffering = &Buffering{Store: "upf", Counter: "buffer_counters", Gate: 1}
+		return
+	}
 	cfg.Buffering = &Buffering{Store: "buf", Counter: "cnt_buf", Gate: 1}
 }
 

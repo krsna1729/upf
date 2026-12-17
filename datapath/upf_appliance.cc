@@ -77,7 +77,7 @@ const Commands UpfAppliance::cmds = {
 
 UpfAppliance::UpfAppliance() : UpfAppliance(false) {}
 UpfAppliance::UpfAppliance(bool session_layout) : session_layout_(session_layout) {
-  max_allowed_workers_ = 1;
+  max_allowed_workers_ = Worker::kMaxWorkers;
 }
 UpfAppliance::~UpfAppliance() = default;
 
@@ -257,11 +257,14 @@ CommandResponse UpfAppliance::CommandGetDrops(const bess::pb::EmptyArg &) {
 CheckConstraintResult UpfAppliance::CheckModuleConstraints() const {
   auto result = Module::CheckModuleConstraints();
   // Every bank has the same planes; buffer_counters exists in both layouts.
-  // One plane is written by whichever worker runs the module.
-  if (buffer_counters_.pages && buffer_counters_.pages->workers() > 1) {
-    for (size_t wid = buffer_counters_.pages->workers(); wid < active_workers().size(); ++wid)
+  // One active worker uses plane 0 whatever its id; more than one worker
+  // needs a plane for each active worker id (worker_planes covers ids).
+  if (buffer_counters_.pages && num_active_workers() > 1) {
+    const size_t planes = buffer_counters_.pages->workers();
+    for (size_t wid = planes; wid < active_workers().size(); ++wid)
       if (active_workers()[wid]) {
-        LOG(ERROR) << name() << ": active worker id exceeds counter worker_planes";
+        LOG(ERROR) << name() << ": active worker id " << wid
+                   << " exceeds counter worker_planes " << planes;
         return CHECK_FATAL_ERROR;
       }
   }

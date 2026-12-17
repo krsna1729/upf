@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include "arp_proxy.h"
 #include "dataplane/resource_registry.h"
@@ -30,14 +31,17 @@ template <typename T, size_t N> struct Spsc {
   std::array<T, N> slots{};
   alignas(64) std::atomic<size_t> producer{0};
   alignas(64) std::atomic<size_t> consumer{0};
-  bool Push(const T &value) noexcept {
+  std::mutex mutex;
+  bool Push(const T &value) {
+    std::lock_guard lock(mutex);
     const size_t p = producer.load(std::memory_order_relaxed);
     if (p - consumer.load(std::memory_order_acquire) == N) return false;
     slots[p % N] = value;
     producer.store(p + 1, std::memory_order_release);
     return true;
   }
-  bool Pop(T &value) noexcept {
+  bool Pop(T &value) {
+    std::lock_guard lock(mutex);
     const size_t c = consumer.load(std::memory_order_relaxed);
     if (c == producer.load(std::memory_order_acquire)) return false;
     value = slots[c % N];

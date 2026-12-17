@@ -608,7 +608,8 @@ func countersOf(t *testing.T, ctx context.Context, client *bess.Client, module s
 	t.Helper()
 	fieldsArg := map[string]any(nil)
 	if liveAppliance() {
-		table := map[string]string{"cnt_ul": "counters_ul", "cnt_dl": "counters_dl"}[module]
+		table := map[string]string{"cnt_ul": "counters_ul", "cnt_dl": "counters_dl",
+			"cnt_buf": "buffer_counters"}[module]
 		fieldsArg = map[string]any{"table": table}
 		module = "upf"
 	}

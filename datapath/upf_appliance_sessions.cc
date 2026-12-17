@@ -750,10 +750,12 @@ std::expected<dp::Resource::Reservation, std::string> SessionResource::Reserve(c
         auto profile = AcquireProfile(*q.spec);
         if (!profile) return std::unexpected(std::format("QER {}: {}", j + 1, profile.error()));
         staged->acquired_.push_back(*profile);
-        // Exclusive: the module runs on one worker (max_allowed_workers_ 1),
-        // the only writer of its own buckets.
+        // Shared when the module may run on more than one worker; exclusive
+        // by default in the single-worker configuration.
         auto built = meter::MeterState::ConstructAt(Meter(session, slot).bytes, **profile,
-                                                    meter::MeterSharing::kWorkerExclusive);
+                                                    limits_.shared_meters
+                                                        ? meter::MeterSharing::kShared
+                                                        : meter::MeterSharing::kWorkerExclusive);
         if (!built) return std::unexpected(std::format("QER {}: {}", j + 1, meter::MeterErrorName(built.error())));
       } else {
         Meter(session, slot).set_shared(q.shared);

@@ -196,18 +196,33 @@ with that original decision, whatever the PDR table says by then.
 Behaviours the graph drops are counted drops (miss, gate 8192, red meter,
 unresolved neighbour, TTL ≤ 1, no tunnel, unknown MAC, malformed GTP-U...).
 
-The counter banks keep one worker plane unless `counters.worker_planes`
-asks for more: the module runs on one worker, which writes plane 0 whatever
-its id, so a bank costs 16 B per ActionId. A `get_counts` without
+Both layouts run on up to `Worker::kMaxWorkers` packet workers. The counter
+banks keep one worker plane unless `counters.worker_planes` asks for more: a
+single active worker writes plane 0 whatever its id, so a bank costs 16 B per
+ActionId; with more than one active worker, `worker_planes` must cover the
+highest active worker id plus one (ids index the planes, and a missing plane is
+refused rather than shared). Outer IPv6 reassembly has one DPDK table per
+active worker, created on `PreResume`. Held packets from any worker enter the
+buffer's multi-producer ingress ring and only the module's task writes the
+store, sidecars and release FIFO; `release`/`drop`/`clear` requests use a
+multi-producer request ring. Session-major meters use shared buckets when
+`worker_planes > 1`, its URR cells and change bitmaps are atomic per worker
+plane, and the slow-path ARP/ND queues synchronize their producers. Output
+packets leave the appliance on the worker that processed them, so downstream
+modules must themselves allow every worker the appliance runs on; put a
+`Queue` before a single-worker module such as `Dump` when needed.
+A `get_counts` without
 `action_ids` walks the bank's live ids, not its capacity, in pages of at most
 2^20 rules (under gRPC's 64 MiB): pass the reply's `next_after` as `after`
 until it is 0. Either layout refuses more than 2^20 `action_ids` per read.
 Evidence: `gtpu_datapath_test` (`upf_appliance_frame_test.cc` key layout,
 `packet_helpers_test.cc` shared per-packet helpers, `upf_appliance_test.cc`
 counter planes and paged reads), `upf_appliance_selftest.cc`
-(table round trip), and `UPF_TARGET=appliance` runs of `ci/session-path.sh`,
+(table round trip), `UPF_TARGET=appliance` runs of `ci/session-path.sh`,
 `ci/n4-path.sh` and `ci/session-report.sh`, which assert the same external
-bytes and counters as the graph arm.
+bytes and counters as the graph arm, and `ci/multiworker.sh` for both appliance
+layouts (`src_dn` on worker 1, the other Sources on worker 0, including the
+buffering live cases).
 
 ## Session-major (`UpfSessionAppliance`)
 

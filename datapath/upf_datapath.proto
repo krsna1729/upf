@@ -524,7 +524,9 @@ message UpfApplianceArg {
   UpfAppliancePdrArg pdr_ul = 2;
   UpfAppliancePdrArg pdr_dl = 3;
   // Same capacity for all three independent banks. worker_planes 0 means one
-  // plane here, written by the module's single worker whatever its id.
+  // plane, used by a single active worker whatever its id; with more than one
+  // active worker, set worker_planes to at least the highest active worker id
+  // plus one.
   UrrCountArg counters = 4;
   UpfApplianceMeterArg meter = 5;
   GtpuEncapArg encap = 6;
