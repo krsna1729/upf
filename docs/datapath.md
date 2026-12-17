@@ -257,6 +257,8 @@ Older daemons and builds without reflection use the pre-erase counter read.
 If that read fails, upfd logs the warning and deletes the session without
 termination reports on every target; a failed reading does not keep a session
 alive (TS 29.244 5.2.2.3.1's report is omitted, not fabricated).
+`TestSessionMajorDeletionNegotiatesCountedErase`'s legacy-read-failure case and
+`TestADeletionWhoseCountersCannotBeReadStillSucceedsWithoutReports` pin that.
 The command remains for reads that do not remove the session. Evidence:
 `SessionStore.ErasingReportsTheSessionsCounters` (the erase's bytes equal a
 `Counts` read taken immediately before, both directions).

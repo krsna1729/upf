@@ -88,6 +88,9 @@ func TestSessionMajorDeletionNegotiatesCountedErase(t *testing.T) {
 				if len(out.UsageReport) != 0 {
 					t.Errorf("the response carries %d usage reports built from no reading", len(out.UsageReport))
 				}
+				if entry := sessionEntry(t, rec.last()); entry.Value != nil {
+					t.Errorf("the erase transaction did not erase the session entry")
+				}
 			} else {
 				got := terminationWindows(t, out)
 				want := Usage{Packets: 9, Octets: 2052}
