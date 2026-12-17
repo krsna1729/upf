@@ -509,7 +509,7 @@ message UpfApplianceRouterArg {
   // Inner router: route by destination through the route-domain FIB instead of
   // the PDR action's next_hop_id. Requires max_ipv4_routes and/or
   // max_ipv6_routes; max_domains bounds the domains. The transport router
-  // always routes by destination and ignores this field.
+  // always routes by destination; setting this field on it is refused.
   bool route_by_destination = 13;
 }
 message UpfApplianceBufferArg {

@@ -9,8 +9,9 @@
 # chosen by the packet's own address in its route domain.
 #
 # The lane is session-path's, run with its two overrides on every target. The
-# graph's own comments (deploy/route-path.yaml) and the appliance fixtures say
-# what changed and why the UpdateTTL modules are absent.
+# graph's own comments (deploy/route-path.yaml) say what changed and why its
+# UpdateTTL modules are absent; the appliance layouts route by destination
+# internally (docs/datapath.md).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 for target in graph appliance; do
