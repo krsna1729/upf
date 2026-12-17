@@ -83,7 +83,7 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
         continue;
       }
       if (result == upf::datapath::ReassemblyResult::kDropped) {
-        Drop(s, Reason::kReassemblyFailed);
+        Drop(s, Reason::kReassemblyCopyFailed);
         continue;
       }
       if (result == upf::datapath::ReassemblyResult::kReassembled) {

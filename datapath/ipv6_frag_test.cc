@@ -34,9 +34,9 @@ void BringUpEal() {
 }
 
 struct TestPool {
-  explicit TestPool(const char *name) {
-    pool = rte_pktmbuf_pool_create(name, 128, 0, bess::kPacketPrivateSize, 4096,
-                                   bess::utils::MemoryNode());
+  explicit TestPool(const char *name, uint16_t data_room = 4096) {
+    pool = rte_pktmbuf_pool_create(name, 128, 0, bess::kPacketPrivateSize,
+                                   data_room, bess::utils::MemoryNode());
   }
   ~TestPool() {
     if (pool != nullptr) rte_mempool_free(pool);
@@ -215,6 +215,21 @@ TEST(Ipv6Frag, PassesThroughUnfragmentedAndRefusesAlreadyFragmented) {
                                            0x1234, out, std::size(out), &count));
   EXPECT_EQ(count, 0u);
   PacketFree(options);
+}
+
+TEST(Ipv6Frag, RefusesDatagramThatNeedsMoreThanEightFragments) {
+  BringUpEal();
+  TestPool test_pool("ipv6_frag_too_many", 16384);
+  ASSERT_NE(test_pool.pool, nullptr);
+  const std::vector<uint8_t> frame = OuterFrame(11000);
+  PacketHandle input = MakePacket(test_pool.pool, frame, 0x44);
+  ASSERT_NE(input, nullptr);
+  PacketHandle out[upf::datapath::kMaxIpv6Fragments]{};
+  size_t count = 99;
+  EXPECT_FALSE(upf::datapath::FragmentIpv6(input, test_pool.pool, 1280, 0x1234,
+                                           out, std::size(out), &count));
+  EXPECT_EQ(count, 0u);
+  PacketFree(input);
 }
 
 TEST(Ipv6Frag, ReassemblesOutOfOrder) {

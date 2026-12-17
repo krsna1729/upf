@@ -107,7 +107,7 @@ enum class Reason : size_t {
   kSessionGone,
   kControlEchoResponse,
   kPacketRate,
-  kReassemblyFailed,
+  kReassemblyCopyFailed,
   kCount
 };
 }  // namespace upf::appliance

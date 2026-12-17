@@ -453,8 +453,10 @@ reassembles received outer IPv6 fragments with DPDK `rte_ip_frag` in one
 fragment slot and then enters F-TEID admission, while pending, expired, or
 dropped fragments leave the batch without a gate. DPDK holds up to eight
 fragments of one datagram, which covers the default 2048-byte packet pool; a
-jumbo deployment must account for that DPDK limit. The inline fragment check
-is false for ordinary IPv4 and unfragmented IPv6 frames.
+jumbo deployment must account for that DPDK limit. If the memory scope refuses
+a worker's table, the worker logs the refusal and outer IPv6 fragments drop as
+malformed until a later resume can allocate it. The inline fragment check is
+false for ordinary IPv4 and unfragmented IPv6 frames.
 
 `GtpuDecap` parses the outer Ethernet/IP/UDP/GTP-U frame, builds the composite
 key, and performs one batched exact lookup. A hit decapsulates an IPv4/IPv6
@@ -565,7 +567,8 @@ payload) exceeds `outer_mtu` with DPDK `rte_ipv6_fragment_packet`, copying
 Ethernet and BESS metadata to every fragment and setting a nonzero
 per-datagram ID; the UDP checksum written by `GtpuEncap` remains valid after
 reassembly because fragments do not change the UDP bytes. An already-fragmented
-frame or one with an extension header is refused. `outer_mtu` 0 selects 1500,
+frame or one with an extension header is refused, and a datagram that would
+need more than DPDK's eight fragments is dropped rather than emitted. `outer_mtu` 0 selects 1500,
 the accepted range is 1280–65535, and IPv4 frames pass through unchanged.
 `GtpuEncapArg.outer_mtu` provides the same path MTU for `UpfAppliance`, which
 fragments its encapsulated IPv6 output in `Finish` rather than through this

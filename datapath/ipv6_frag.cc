@@ -103,7 +103,12 @@ void Ipv6Reassembler::Reset() noexcept {
 
 void Ipv6Reassembler::BeginBatch(uint64_t now_tsc) noexcept {
   if (table_ != nullptr) {
+    // DPDK's death row has a fixed 288-entry bound and no check on
+    // IP_FRAG_MBUF2DR insert. Expiry stops before filling the row; drain it
+    // before processing so a later fragment error cannot overflow it.
+    if (death_row_.cnt != 0) rte_ip_frag_free_death_row(&death_row_, 4);
     rte_ip_frag_table_del_expired_entries(table_, &death_row_, now_tsc);
+    if (death_row_.cnt != 0) rte_ip_frag_free_death_row(&death_row_, 4);
   }
 }
 
@@ -153,6 +158,9 @@ ReassemblyResult Ipv6Reassembler::Process(bess::PacketHandle &packet,
   struct rte_mbuf *result = rte_ipv6_frag_reassemble_packet(
       table_, &death_row_, mb, now_tsc, reinterpret_cast<struct rte_ipv6_hdr *>(ip),
       reinterpret_cast<struct rte_ipv6_fragment_ext *>(frag));
+  // One DPDK call can queue duplicate, malformed or stale fragments on the
+  // death row; drain it before the next packet can add another mbuf.
+  if (death_row_.cnt != 0) rte_ip_frag_free_death_row(&death_row_, 4);
   if (result == nullptr) return ReassemblyResult::kOwned;
   if (rte_pktmbuf_linearize(result) != 0) {
     // The chain now includes the input, so freeing the result consumes the

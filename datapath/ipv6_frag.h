@@ -23,7 +23,11 @@ namespace upf::datapath {
 // its DPDK mbufs stay in one place.
 inline constexpr uint16_t kDefaultOuterMtu = 1500;
 inline constexpr uint16_t kMinOuterMtu = 1280;  // RFC 8200 link MTU
-inline constexpr size_t kMaxIpv6Fragments = 64;
+// DPDK's reassembly table holds at most RTE_LIBRTE_IP_FRAG_MAX_FRAG (8)
+// fragments of one datagram; source fragmentation uses the same bound so a
+// peer running this stack can reassemble the result.
+inline constexpr size_t kMaxIpv6Fragments = RTE_LIBRTE_IP_FRAG_MAX_FRAG;
+static_assert(kMaxIpv6Fragments >= 2);
 
 // The IPv6 path MTU is a deployment value: BESS's Router does not run PMTUD.
 // `configured` 0 selects the Ethernet 1500-byte default; a value below the
