@@ -415,6 +415,13 @@ modules:
       interfaces:
         - {id: 1, egress_gate: 0, mac_addr: "02:00:00:00:03:01", addresses: ["192.0.2.1/24", "2001:db8:1::1/64"]}
         - {id: 2, egress_gate: 1, mac_addr: "02:00:00:00:09:01", addresses: ["192.0.2.3/24", "2001:db8:9::1/64"]}
+  # Outer IPv6 source fragmentation sits after the transport Router: the
+  # Router resolves the neighbor on the unfragmented packet, while non-initial
+  # fragments carry no L4 ports for its destination lookup. The path MTU is
+  # the deployment's value (1280..65535; default 1500); IPv4 is not fragmented.
+  - name: frag_v6
+    mclass: Ipv6Fragment
+    arg: {outer_mtu: 1500}
 
   # -- egress ------------------------------------------------------------------
   - name: n6_out
@@ -494,8 +501,9 @@ connections:
   - {upstream: rt, downstream: tag_vn, ogate: 4}
   - {upstream: tag_vn, downstream: parse_dl}
   - {upstream: enc, downstream: rt_transport}
-  - {upstream: rt_transport, downstream: n3_out}
-  - {upstream: rt_transport, downstream: n3_out, ogate: 1}
+  - {upstream: rt_transport, downstream: frag_v6}
+  - {upstream: rt_transport, downstream: frag_v6, ogate: 1}
+  - {upstream: frag_v6, downstream: n3_out}
   - {upstream: cp_in_n3, downstream: set_marker_domain_n3}
   - {upstream: set_marker_domain_n3, downstream: rt_transport}
   - {upstream: cp_in_n9, downstream: set_marker_domain_n9}

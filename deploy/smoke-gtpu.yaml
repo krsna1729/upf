@@ -9,8 +9,9 @@
 #
 # Uplink: Sources rewrite frames into G-PDUs, tag endpoint 1, and let
 # GtpuDecap admit the complete (endpoint, outer family, local address, TEID)
-# identity. The decap writes TEID, endpoint, family, address and QFI metadata;
-# an unknown or control packet takes gate 2 to GtpuResponder.
+# identity. Two outer IPv6 fragments reassemble into one G-PDU first. The decap
+# writes TEID, endpoint, family, address and QFI metadata; an unknown or
+# control packet takes gate 2 to GtpuResponder.
 #
 # Downlink: an inner IP packet gets the session's ActionId (setattr) -- what a
 # PDR rule's {gate, action_id} would deliver -- and the plugin writes the outer
@@ -32,6 +33,45 @@ modules:
     arg:
       attrs:
         - {name: endpoint_id, size: 4, value_int: 1}
+  # Two fragments of one outer IPv6 G-PDU arrive on separate Source chains.
+  # GtpuDecap reassembles them with DPDK rte_ip_frag before F-TEID admission.
+  - name: src_reasm
+    mclass: Source
+    arg: {pkt_size: 78, burst: 1}
+  - name: rewrite_reasm
+    mclass: Rewrite
+    arg:
+      templates:
+        - "AgAAAAABAgAAAAACht1gAAAAABgsQCABDbgAAQAAAAAAAAAAAAIgAQ24AAEAAAAAAAAAAAABEQAAARI0VngIaAhoACRQSDD/ABRVZneJ"
+  - name: tag_reasm
+    mclass: SetMetadata
+    arg:
+      attrs:
+        - {name: endpoint_id, size: 4, value_int: 1}
+  - name: src_reasm2
+    mclass: Source
+    arg: {pkt_size: 82, burst: 1}
+  - name: rewrite_reasm2
+    mclass: Rewrite
+    arg:
+      templates:
+        - "AgAAAAABAgAAAAACht1gAAAAABwsQCABDbgAAQAAAAAAAAAAAAIgAQ24AAEAAAAAAAAAAAABEQAAEBI0VnhFAAAUAAAAAAAAAAAAAAAAAAAAAA=="
+  - name: tag_reasm2
+    mclass: SetMetadata
+    arg:
+      attrs:
+        - {name: endpoint_id, size: 4, value_int: 1}
+  - name: decap_reasm
+    mclass: GtpuDecap
+  - name: mt_reasm
+    mclass: MetadataTest
+    arg:
+      read: {fteid_context: 4, qfi: 1}
+  - name: dump_reasm
+    mclass: Dump
+    arg: {interval: 1}
+  - name: sink_reasm
+    mclass: Sink
   # F-TEID admission is the decap's exact resource, keyed by endpoint,
   # address family, local outer address and TEID.
   - name: decap0
@@ -327,6 +367,15 @@ connections:
   - {upstream: decap0, downstream: mt_md, ogate: 0}
   - {upstream: mt_md, downstream: dump_up}
   - {upstream: dump_up, downstream: sink_up}
+  - {upstream: src_reasm, downstream: rewrite_reasm}
+  - {upstream: rewrite_reasm, downstream: tag_reasm}
+  - {upstream: tag_reasm, downstream: decap_reasm}
+  - {upstream: src_reasm2, downstream: rewrite_reasm2}
+  - {upstream: rewrite_reasm2, downstream: tag_reasm2}
+  - {upstream: tag_reasm2, downstream: decap_reasm}
+  - {upstream: decap_reasm, downstream: mt_reasm, ogate: 0}
+  - {upstream: mt_reasm, downstream: dump_reasm}
+  - {upstream: dump_reasm, downstream: sink_reasm}
   - {upstream: src_nocont, downstream: rewrite_nocont}
   - {upstream: rewrite_nocont, downstream: tag_nocont}
   - {upstream: tag_nocont, downstream: decap_nocont}
@@ -394,6 +443,11 @@ resources:
   decap_nocont/fteids:
     - key: {endpoint_id: 1, address_family: 4, local_address: "ChQeAQ==", teid: 287454021}
       value: {direction: 0, context_id: 202374882}
+  # decap_reasm admits the IPv6 G-PDU after its two outer fragments are
+  # reassembled; its context_id is distinct from the IPv4 entries.
+  decap_reasm/fteids:
+    - key: {endpoint_id: 1, address_family: 6, local_address: "IAENuAABAAAAAAAAAAAAAQ==", teid: 1432778633}
+      value: {direction: 0, context_id: 202374883}
   # GtpuEncap leaves Ethernet source/destination unresolved. It writes the
   # local source and peer destination for the post-encap Router.
   encap0/tunnels:

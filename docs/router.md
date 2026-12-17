@@ -21,6 +21,9 @@ metadata context.
 `route_domain`. `GtpuEncap` writes the tunnel's transport domain. N3/N9 input
 tags and End Marker inputs set the domain before their frames reach
 `rt_transport`. The N3/N9 logical endpoints can share a physical port.
+`deploy/upf.yaml` places `frag_v6` (`Ipv6Fragment`) after `rt_transport` so an
+oversized outer IPv6 packet is fragmented after routing, not before; see
+[datapath.md](datapath.md).
 
 ## Routes and next hops
 

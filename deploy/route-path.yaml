@@ -238,6 +238,10 @@ modules:
   - name: rt_transport
     mclass: Router
     arg: {mode: ROUTE_MODE_DESTINATION, max_domains: 3, max_ipv4_routes: 64, domain_attr: transport_route_domain}
+  # Outer IPv6 fragmentation after the transport Router; IPv4 passes through.
+  - name: frag_v6
+    mclass: Ipv6Fragment
+    arg: {outer_mtu: 1500}
   - name: mt_transport
     mclass: MetadataTest
     arg: {read: {transport_route_domain: 4}}
@@ -315,7 +319,8 @@ connections:
   - {upstream: atsss, downstream: rt}
   - {upstream: rt, downstream: enc, ogate: 1}
   - {upstream: enc, downstream: rt_transport}
-  - {upstream: rt_transport, downstream: mt_transport}
+  - {upstream: rt_transport, downstream: frag_v6}
+  - {upstream: frag_v6, downstream: mt_transport}
   - {upstream: mt_transport, downstream: dump_d}
   - {upstream: dump_d, downstream: sink_n3}
 

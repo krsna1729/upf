@@ -3,6 +3,7 @@
 #ifndef UPF_DATAPATH_GTPU_DECAP_H_
 #define UPF_DATAPATH_GTPU_DECAP_H_
 
+#include <array>
 #include <cstddef>
 #include "flow/shared_exact_index.h"
 #include "fteid_resource.h"
@@ -13,6 +14,7 @@
 #include "framework/resource_bindings.h"
 #include "module.h"
 #include "upf_datapath.pb.h"
+#include "ipv6_frag.h"
 
 // Strips outer Ethernet/IP/UDP/GTP-U headers after endpoint-scoped admission.
 // The selected local endpoint and TEID are written to metadata; no payload is
@@ -29,6 +31,7 @@ class GtpuDecap final : public Module {
 
   CommandResponse Init(const upf::pb::GtpuDecapArg &arg);
   void DeInit() override;
+  int OnEvent(bess::Event event) override;
 
   void ProcessBatch(Context *ctx, bess::PacketBatch *batch) override;
 
@@ -46,6 +49,10 @@ class GtpuDecap final : public Module {
   bess::framework::Sized<bess::flow::SharedExactIndex> fteid_table_;
   size_t max_fteids_ = 0;
   bess::framework::ResourceBinding binding_;
+  // One table per worker that runs this module; fragments of one datagram
+  // are assumed to reach the same worker (NIC RSS hashes IPv6 fragments by
+  // their addresses and flow label).
+  std::array<upf::datapath::Ipv6Reassembler, Worker::kMaxWorkers> reassembly_;
 };
 
 #endif  // UPF_DATAPATH_GTPU_DECAP_H_

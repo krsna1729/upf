@@ -170,6 +170,18 @@ message GtpuEncapArg {
   uint32 dst_port = 3;
   uint32 max_tunnels = 4;
   string tunnel_attr = 5;
+  // The outer IPv6 path MTU in bytes (IPv6 header included), for the
+  // appliance targets. Zero means 1500; the minimum is 1280 (RFC 8200). IPv6
+  // packets larger than this are source-fragmented after the transport
+  // Router. IPv4 is not fragmented here.
+  uint32 outer_mtu = 6;
+}
+
+// Ipv6FragmentArg configures the post-Router outer IPv6 fragmentation module
+// of a graph. The appliance targets use GtpuEncapArg.outer_mtu for the same
+// value.
+message Ipv6FragmentArg {
+  uint32 outer_mtu = 1;
 }
 
 // AtsssSteerArg configures active/standby access steering (TS 29.244 7.5.2.8,

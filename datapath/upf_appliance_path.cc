@@ -32,6 +32,7 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   uint64_t values[kBurst];
   uint64_t candidates = 0, markers = 0;
   const uint16_t ingress = ctx->current_igate;
+  reassembler_.BeginBatch(ctx->current_tsc);
   const upf::pb::UpfApplianceMarkerInput *marker = nullptr;
   for (const auto &m : marker_inputs_) if (m.ingress_gate() == ingress) { marker = &m; break; }
   bool known_input = marker != nullptr;
@@ -73,6 +74,22 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     if (s.interface->n6) {
       s.lane = Lane::kDl; s.direction = 1;
       continue;
+    }
+    if (upf::datapath::IsOuterIpv6Fragment(p)) {
+      bess::PacketHandle out = nullptr;
+      const auto result = reassembler_.Process(batch->handles()[i], ctx->current_tsc, &out);
+      if (result == upf::datapath::ReassemblyResult::kOwned) {
+        s.lane = Lane::kHeld;
+        continue;
+      }
+      if (result == upf::datapath::ReassemblyResult::kDropped) {
+        Drop(s, Reason::kReassemblyCopyFailed);
+        continue;
+      }
+      if (result == upf::datapath::ReassemblyResult::kReassembled) {
+        batch->handles()[i] = out;
+        p = bess::PacketRef(out);
+      }
     }
     switch (gtpu::ParseGtpuAdmission(Bytes(p), p.total_len(), port_, s.endpoint_id, &parsed[i])) {
       case gtpu::GtpuParseKind::kMalformed:
@@ -125,6 +142,7 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   MeterCountRoute(ctx, batch, states, n);
   Transport(batch, states, n);
   Finish(ctx, batch, states, n);
+  reassembler_.EndBatch();
   if (markers) [[unlikely]] RelayEndMarkers(ctx, markers, hits, values);
 }
 
@@ -496,7 +514,7 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
       if (!cls) { Drop(s, Reason::kBadEgress); continue; }
       switch (cls->action()) {
         case upf::pb::UpfApplianceNextHopClass::OUTPUT:
-          s.output_gate = cls->output_gate(); s.lane = Lane::kOutput; break;
+          s.output_gate = cls->output_gate(); s.encap_ipv6 = false; s.lane = Lane::kOutput; break;
         case upf::pb::UpfApplianceNextHopClass::ENCAP: {
           Tunnel local;
           const Tunnel *t = nullptr;
@@ -508,7 +526,9 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
           }
           if (!t) { Drop(s, Reason::kNoTunnel); break; }
           if (!Encap(p, *t)) { Drop(s, Reason::kEncapFailed); break; }
-          s.transport_route_domain = t->transport_route_domain; s.lane = Lane::kTransport; break;
+          s.transport_route_domain = t->transport_route_domain;
+          s.encap_ipv6 = t->family == 6;
+          s.lane = Lane::kTransport; break;
         }
         case upf::pb::UpfApplianceNextHopClass::REINJECT_DL:
           if (s.repass != 0) Drop(s, Reason::kRepassLimit);
@@ -558,14 +578,43 @@ bool UpfAppliance::Encap(bess::PacketRef p, const Tunnel &t) const {
 
 void UpfAppliance::Finish(Context *ctx, bess::PacketBatch *batch, State *states, size_t n) {
   gate_idx_t gates[kBurst];
+  std::array<bess::PacketHandle, kBurst * (upf::datapath::kMaxIpv6Fragments - 1)> extras;
+  std::array<gate_idx_t, kBurst * (upf::datapath::kMaxIpv6Fragments - 1)> extra_gates;
+  size_t extra_count = 0;
   size_t keep = 0;
   for (size_t i = 0; i < n; ++i) {
     if (states[i].lane == Lane::kHeld) continue;
+    gate_idx_t gate = states[i].lane == Lane::kOutput ? states[i].output_gate : DROP_GATE;
+    if (states[i].lane == Lane::kOutput && states[i].encap_ipv6 &&
+        batch->packet(i).total_len() > size_t{14} + outer_mtu_) {
+      bess::PacketHandle frags[upf::datapath::kMaxIpv6Fragments];
+      size_t count = 0;
+      if (!upf::datapath::FragmentIpv6(batch->handles()[i],
+                                       current_worker.packet_pool()->pool(),
+                                       outer_mtu_, upf::datapath::NextIpv6FragmentId(),
+                                       frags, std::size(frags), &count) ||
+          count == 0) {
+        gate = DROP_GATE;
+      } else {
+        batch->handles()[i] = frags[0];
+        for (size_t f = 1; f < count; ++f) {
+          if (extra_count < extras.size()) {
+            extras[extra_count] = frags[f];
+            extra_gates[extra_count++] = gate;
+          } else {
+            bess::PacketFree(frags[f]);
+          }
+        }
+      }
+    }
     batch->handles()[keep] = batch->handles()[i];
-    gates[keep++] = states[i].lane == Lane::kOutput ? states[i].output_gate : DROP_GATE;
+    gates[keep++] = gate;
   }
   batch->set_cnt(keep);
   if (keep) EmitBatch(ctx, batch, gates);
+  for (size_t e = 0; e < extra_count; ++e) {
+    EmitPacket(ctx, bess::PacketRef(extras[e]), extra_gates[e]);
+  }
 }
 void UpfAppliance::Resume(Context *ctx, bess::PacketBatch *batch, State *states, size_t n) {
   for (size_t i = 0; i < n; ++i) {

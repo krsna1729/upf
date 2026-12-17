@@ -13,6 +13,7 @@
 #include "report_wakeup.h"
 #include "pb/module_msg.pb.h"
 #include "upf_datapath.pb.h"
+#include "ipv6_frag.h"
 #include "arp_responder_resource.h"
 #include "atsss_select.h"
 #include "fteid_resource.h"
@@ -83,6 +84,7 @@ struct FrameState {
   PdrL3 inner;
   gate_idx_t output_gate = DROP_GATE;
   uint32_t held_pdr_domain = 0;  // masked appliance: domain before the PDR result
+  bool encap_ipv6 = false;       // the packet carries an outer IPv6 header from encap
 };
 // Stable operational reason ids; consumed control frames are counted too.
 enum class Reason : size_t {
@@ -105,6 +107,7 @@ enum class Reason : size_t {
   kSessionGone,
   kControlEchoResponse,
   kPacketRate,
+  kReassemblyCopyFailed,
   kCount
 };
 }  // namespace upf::appliance
@@ -200,7 +203,7 @@ class UpfAppliance : public Module {
   std::vector<upf::appliance::Interface> interfaces_;
   std::vector<upf::pb::UpfApplianceNextHopClass> next_hop_classes_;
   std::vector<upf::pb::UpfApplianceMarkerInput> marker_inputs_;
-  uint16_t port_ = 2152, src_port_ = 0, dst_port_ = 2152;
+  uint16_t port_ = 2152, src_port_ = 0, dst_port_ = 2152, outer_mtu_ = 1500;
   uint32_t stamp_ = 0;
   size_t capacity_ = 65536;
   std::array<std::atomic<uint64_t>, static_cast<size_t>(Reason::kCount)> reasons_{};
@@ -228,6 +231,7 @@ class UpfAppliance : public Module {
   bess::framework::Sized<upf::datapath::ErrorIndicationLog> errors_;
   bess::framework::Sized<upf::datapath::EndMarkerLog> end_markers_;
   bess::framework::Sized<upf::datapath::EchoResponseLog> echo_responses_;
+  upf::datapath::Ipv6Reassembler reassembler_;
   bess::framework::Sized<bess::route::Router> router_, transport_router_;
   std::vector<bess::framework::ResourceBinding> bindings_;
   std::vector<std::string> registered_;

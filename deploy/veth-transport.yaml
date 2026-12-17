@@ -212,6 +212,11 @@ modules:
       neighbor_unreachable_retry_ms: 500
       interfaces:
         - {id: 1, egress_gate: 0, mac_addr: "02:00:00:00:51:01", addresses: ["198.51.100.1/24", "2001:db8:51::1/64"]}
+  # Outer IPv6 fragmentation after the transport Router; unresolved packets
+  # keep rt_transport's punt gate 2 straight to sink_unresolved.
+  - name: frag_v6
+    mclass: Ipv6Fragment
+    arg: {outer_mtu: 1500}
   - name: sink_unresolved
     mclass: Sink
   - name: port_out
@@ -259,7 +264,8 @@ connections:
   - {upstream: enc, downstream: rt_transport}
   - {upstream: cp_in_n3, downstream: set_marker_domain_n3}
   - {upstream: set_marker_domain_n3, downstream: rt_transport}
-  - {upstream: rt_transport, downstream: port_out}
+  - {upstream: rt_transport, downstream: frag_v6}
+  - {upstream: frag_v6, downstream: port_out}
   - {upstream: rt_transport, downstream: sink_unresolved, ogate: 2}
 
 workers:
