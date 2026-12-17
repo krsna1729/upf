@@ -386,10 +386,18 @@ CommandResponse UpfAppliance::InitSlow(const upf::pb::UpfApplianceArg &arg) {
     const size_t hops = a.max_next_hops() ? a.max_next_hops() : 4096;
     const size_t domains = a.max_domains() ? a.max_domains() : (transport ? 3 : 1);
     const bool destination = transport || a.route_by_destination();
-    if (transport && a.route_by_destination())
-      return CommandFailure(EINVAL, "transport_router always routes by destination");
-    if (!destination && (a.max_ipv4_routes() || a.max_ipv6_routes() || a.max_groups() || domains != 1))
-      return CommandFailure(EINVAL, "inner router is next-hop-only; set route_by_destination for routes or groups");
+    switch (upf::appliance::RouterConfigProblemFor(transport, a.route_by_destination(),
+                                                   a.max_ipv4_routes(), a.max_ipv6_routes(),
+                                                   a.max_groups(), domains)) {
+      case upf::appliance::RouterConfigProblem::kTransportByDestination:
+        return CommandFailure(EINVAL, "transport_router always routes by destination");
+      case upf::appliance::RouterConfigProblem::kInnerRoutesWithoutDestination:
+        return CommandFailure(EINVAL, "inner router is next-hop-only; set route_by_destination for routes or groups");
+      case upf::appliance::RouterConfigProblem::kDestinationWithoutFamily:
+        return CommandFailure(EINVAL, "route_by_destination needs max_ipv4_routes or max_ipv6_routes");
+      case upf::appliance::RouterConfigProblem::kNone:
+        break;
+    }
     route::Router::Config config;
     if (transport) {
       route::LpmRouteTable::Config v4; v4.max_routes = a.max_ipv4_routes() ? a.max_ipv4_routes() : 64;
@@ -402,8 +410,6 @@ CommandResponse UpfAppliance::InitSlow(const upf::pb::UpfApplianceArg &arg) {
       if (a.max_ipv6_routes()) {
         route::Ipv6RouteTable::Config v6; v6.max_routes = a.max_ipv6_routes(); config.ipv6 = v6;
       }
-      if (!config.ipv4 && !config.ipv6)
-        return CommandFailure(EINVAL, "route_by_destination needs max_ipv4_routes or max_ipv6_routes");
     }
     auto resolver_config = ResolverConfig(a, hops, static_cast<uint64_t>(tick_us));
     if (!resolver_config) return CommandFailure(EINVAL, "%s", resolver_config.error().c_str());

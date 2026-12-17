@@ -210,7 +210,7 @@ Run the lane that proves the path you touched:
 | `ci/route-path.sh` | the same session with the inner Router in destination mode on all three targets: the FIB, not the action's hop, picks the exit |
 | `ci/n4-path.sh` | PFCP message → compiler → one transaction → packets; restart and checkpoint replay |
 | `ci/session-report.sh` | URR reports — period, threshold, quota — over PFCP |
-| `ci/buffer-path.sh` | BAR buffering, DDN, and the duration's expiry |
+| `ci/buffer-path.sh` | BAR buffering, DDN, and the duration's expiry on all three targets |
 | `ci/graph-bindings.sh` | startup bindings for shipped and generated graphs, including all nine veth layouts; no dataplane ports opened and no packets sent; a refused apply that tears down a PacketRate before the rules naming it leaves the daemon and its graph |
 | `ci/iface-path.sh` | every Source/Destination Interface value and the exit it names; a ULCL session's two uplink PDRs take the data network's hop and an N9 tunnel, and its remote PSA's downlink arrives on N9; Mode 4's N9 transit, N19 through a group-level session, and Mode 6's indirect forwarding step by step, End Markers relayed through its tunnels and Mode 4's; Modes 1 to 6 and N19 live together with every stream at once, each session's bytes at its own exit |
 | `ci/veth-port.sh` | one PMD port split into N3/N6/N9; the post-encap Router resolves its outer next hop on the veth (needs root) |
@@ -224,8 +224,8 @@ Run the lane that proves the path you touched:
 Push and pull request checks and the nightly run execute `ci/session-path.sh`,
 `ci/n4-path.sh` and `ci/session-report.sh` for `UPF_TARGET=graph`, `appliance`
 and `session-major`; `ci/route-path.sh`, `ci/session-instances.sh`,
-`ci/gtpu-path-echo.sh`, `ci/pdu-session-type.sh` and `ci/subscriber-ipv6.sh`
-loop the three targets themselves.
+`ci/gtpu-path-echo.sh`, `ci/pdu-session-type.sh`, `ci/subscriber-ipv6.sh` and
+`ci/buffer-path.sh` loop the three targets themselves.
 The weekly evidence run includes the root-only veth lanes; they do not run
 on pushes, pull requests or the nightly run.
 

@@ -10,7 +10,11 @@
 # and the instruction that moves the path releases what was held, into the action
 # path the same request wrote.
 #
+# Runs on graph, appliance and session-major: the appliance layouts buffer
+# inside UpfAppliance and reuse the session-path fixtures.
+#
 #   ci/buffer-path.sh
+#   UPF_TARGET=appliance ci/buffer-path.sh
 #   STAGE=/some/prefix ci/buffer-path.sh
 #
 # This arm needs a bessd built with BESS's key_attrs change (packet_store.c,
@@ -35,6 +39,19 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+if [ -z "${UPF_TARGET:-}" ]; then
+  for target in graph appliance; do
+    UPF_TARGET=$target "$0"
+  done
+  UPF_TARGET=session-major exec "$0"
+fi
+TARGET=$UPF_TARGET
+case "$TARGET" in
+  graph) DEFAULT_GRAPH=$ROOT/deploy/buffer-path.yaml ;;
+  appliance) DEFAULT_GRAPH=$ROOT/deploy/session-path-appliance.yaml ;;
+  session-major) DEFAULT_GRAPH=$ROOT/deploy/session-path-session-major.yaml ;;
+  *) echo "UPF_TARGET must be graph, appliance or session-major" >&2; exit 2 ;;
+esac
 . "$ROOT/ci/bess-env.sh"
 # Scratch under TMPDIR (default build/run), never /tmp (docs/engineering-guide.md).
 export TMPDIR=${TMPDIR:-$ROOT/build/run}
@@ -42,7 +59,8 @@ mkdir -p "$TMPDIR"
 export GLOG_log_dir=${GLOG_log_dir:-$TMPDIR/glog}
 mkdir -p "$GLOG_log_dir"
 PLUG=${PLUG:-$ROOT/datapath/build}
-GRAPH=${GRAPH:-$ROOT/deploy/buffer-path.yaml}
+GRAPH=${GRAPH:-$DEFAULT_GRAPH}
+export UPF_TARGET=$TARGET
 GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
 
 TICK=${TICK:-1s}
@@ -79,7 +97,7 @@ cleanup() {
   stop_bessd
   if [ "$status" = 0 ]; then
     rm -rf "$WORK"
-    [ -z "${MARKER_SOCK:-}" ] || rm -f "$MARKER_SOCK.1"
+    [ -z "${MARKER_SOCK:-}" ] || rm -f "$MARKER_SOCK".*
   else
     # A failed run keeps what it left: the daemon's log is where the refusal
     # is, and the controller's is where its own account of it is.

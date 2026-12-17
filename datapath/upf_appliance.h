@@ -36,6 +36,7 @@
 #include "counter_ids.h"
 #include "upf_appliance_sessions.h"
 #include "counter_changes.h"
+#include "appliance_routing.h"
 
 namespace upf::appliance {
 using Id = bess::dataplane::ActionId;
@@ -110,6 +111,25 @@ enum class Reason : size_t {
   kReassemblyCopyFailed,
   kCount
 };
+inline Reason RouteFailureReason(RouteFailure failure) {
+  switch (failure) {
+    case RouteFailure::kUnresolved:
+      return Reason::kUnresolved;
+    case RouteFailure::kLocalHop:
+      return Reason::kLocalHop;
+    case RouteFailure::kTtlExpired:
+      return Reason::kTtlExpired;
+    case RouteFailure::kBadEgress:
+      return Reason::kBadEgress;
+    case RouteFailure::kNoNextHop:
+      return Reason::kNoNextHop;
+    case RouteFailure::kRouterMalformed:
+      return Reason::kRouterMalformed;
+    case RouteFailure::kNone:
+      break;
+  }
+  return Reason::kRouterMalformed;
+}
 }  // namespace upf::appliance
 
 // UpfAppliance runs the owned masked layout; UpfSessionAppliance (below) is

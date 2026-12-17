@@ -11,6 +11,8 @@
 #include <memory>
 #include <vector>
 
+#include "appliance_routing.h"
+#include "upf_appliance.h"
 #include "counter_ids.h"
 #include "dataplane/action_id.h"
 #include "flow/shared_exact_index.h"
@@ -226,6 +228,57 @@ TEST(ApplianceCounters, BufferPagesAreRetainedOnAbortAndReleasedWithTheirScope) 
     EXPECT_EQ(cells->bytes() + table->bytes(), memory.admitted_bytes());
   }
   EXPECT_EQ(0u, memory.admitted_bytes()) << "table teardown releases pages and their admission";
+}
+
+TEST(ApplianceRouting, RouterConfigRefusesTheUnsupportedShapes) {
+  using P = upf::appliance::RouterConfigProblem;
+  EXPECT_EQ(P::kNone, upf::appliance::RouterConfigProblemFor(false, false, 0, 0, 0, 1));
+  EXPECT_EQ(P::kInnerRoutesWithoutDestination,
+            upf::appliance::RouterConfigProblemFor(false, false, 1, 0, 0, 1));
+  EXPECT_EQ(P::kInnerRoutesWithoutDestination,
+            upf::appliance::RouterConfigProblemFor(false, false, 0, 1, 0, 1));
+  EXPECT_EQ(P::kInnerRoutesWithoutDestination,
+            upf::appliance::RouterConfigProblemFor(false, false, 0, 0, 1, 1));
+  EXPECT_EQ(P::kInnerRoutesWithoutDestination,
+            upf::appliance::RouterConfigProblemFor(false, false, 0, 0, 0, 2));
+  EXPECT_EQ(P::kNone, upf::appliance::RouterConfigProblemFor(false, true, 1, 0, 0, 1));
+  EXPECT_EQ(P::kNone, upf::appliance::RouterConfigProblemFor(false, true, 0, 1, 0, 1));
+  EXPECT_EQ(P::kNone, upf::appliance::RouterConfigProblemFor(false, true, 1, 1, 0, 3));
+  EXPECT_EQ(P::kDestinationWithoutFamily,
+            upf::appliance::RouterConfigProblemFor(false, true, 0, 0, 0, 1));
+  EXPECT_EQ(P::kTransportByDestination,
+            upf::appliance::RouterConfigProblemFor(true, true, 1, 0, 0, 1));
+  EXPECT_EQ(P::kNone, upf::appliance::RouterConfigProblemFor(true, false, 0, 0, 0, 3));
+}
+
+TEST(ApplianceRouting, ForwardVerdictsMapToOperationalReasons) {
+  using V = bess::route::ForwardVerdict;
+  using F = upf::appliance::RouteFailure;
+  using R = upf::appliance::Reason;
+  const struct {
+    V verdict;
+    F failure;
+    R reason;
+  } cases[] = {
+      {V::kForward, F::kNone, R::kRouterMalformed},
+      {V::kUnresolved, F::kUnresolved, R::kUnresolved},
+      {V::kLocalDelivery, F::kLocalHop, R::kLocalHop},
+      {V::kTtlExpired, F::kTtlExpired, R::kTtlExpired},
+      {V::kNoEgress, F::kBadEgress, R::kBadEgress},
+      {V::kNoRoute, F::kNoNextHop, R::kNoNextHop},
+      {V::kFamilyDisabled, F::kNoNextHop, R::kNoNextHop},
+      {V::kLinkScope, F::kNoNextHop, R::kNoNextHop},
+      {V::kNotIp, F::kRouterMalformed, R::kRouterMalformed},
+      {V::kMalformed, F::kRouterMalformed, R::kRouterMalformed},
+      {V::kNonInitialFragment, F::kRouterMalformed, R::kRouterMalformed},
+  };
+  for (const auto &c : cases) {
+    const F failure = upf::appliance::RouteFailureFor(c.verdict);
+    EXPECT_EQ(failure, c.failure);
+    if (failure != F::kNone) {
+      EXPECT_EQ(upf::appliance::RouteFailureReason(failure), c.reason);
+    }
+  }
 }
 
 }  // namespace
