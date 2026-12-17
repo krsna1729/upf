@@ -4114,9 +4114,9 @@ recorded cells are the set covered by phases 1, 2, 4 and 5 of
 3) was not run. Those cells were collected before the driver existed by the
 scratch runner `build/run/perf-dim-evidence/run_matrix.sh` (not committed),
 which set the performance governor and used the `perf-latest` staged bessd;
-the driver now records the same commands. The graph reference run used a
-different bessd/plugin build and logged `cpu11=powersave`, so its absolute ns
-is not directly comparable with the matrix cells. The host was the
+the driver now records the same commands. The graph reference run came from
+the same scratch runner with the graph baseline and logged `cpu11=powersave`,
+so its absolute ns is not directly comparable with the matrix cells. The host was the
 i9-13900H workstation with turbo disabled. The timer numbers are
 load-sensitive, so the ABBA round wins and the instruction/cycle counters carry
 more weight than a single nanosecond value.
@@ -4212,7 +4212,7 @@ The graph reference is the same A/B client without `--baseline-plugin`, with
 absolute paths because `ci/bench-ab.sh` changes to `$TMPDIR` before it starts:
 
 ```sh
-PLUG="$PWD/build/run/perf-dim-plugin"
+TMPDIR="$PWD/build/run" PLUG="$PWD/build/run/perf-dim-plugin" \
 ci/bench-ab.sh "$PWD/build/run/graph-masked.log" \
   --sessions 10000 --rounds 4 --duration 1 --warmup 0.5 --verify 200000 \
   --dirs ul,dl --layout masked --max-actions 2 --max-qers 2 --counters

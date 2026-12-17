@@ -56,7 +56,7 @@
   <text x="148" y="371" class="small">uplink</text>
   <rect x="205" y="360" width="12" height="12" class="dl"/>
   <text x="223" y="371" class="small">downlink</text>
-  <text x="130" y="398" class="small">Graph row: separate reference run; masked/session: packaged matrix run.</text>
+  <text x="130" y="398" class="small">Graph row: separate reference run; masked/session: matrix cell p1-n10k-2x2.</text>
 
   <!-- Right: stride sweep, cycles per packet -->
   <text x="520" y="82" class="label" font-weight="600">Session-major stride sweep at 10k sessions (cycles/packet)</text>
