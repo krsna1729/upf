@@ -120,6 +120,7 @@ def host_meta(worker_cpu, control_cpu):
 def set_governors(wanted):
     old = {}
     failed = []
+    changed = 0
     for policy in Path("/sys/devices/system/cpu").glob("cpufreq/policy*"):
         path = policy / "scaling_governor"
         if not path.exists():
@@ -129,12 +130,13 @@ def set_governors(wanted):
             old[str(path)] = before
         try:
             path.write_text(wanted)
+            changed += 1
         except OSError as e:
             failed.append(f"{path}: {e.strerror}")
     if failed:
         print("bench-modes: --set-governor could not set: " + "; ".join(failed[:4]) +
               (" ..." if len(failed) > 4 else ""), file=sys.stderr)
-    return old
+    return old, changed, failed
 
 
 def restore_governors(old):
@@ -263,8 +265,10 @@ def main(argv=None):
 
     old_governors = {}
     if args.set_governor:
-        old_governors = set_governors("performance")
-        meta["host"]["governor_set"] = "performance"
+        old_governors, changed, failures = set_governors("performance")
+        meta["host"]["governor_set"] = (
+            "performance" if changed and not failures else
+            f"partial ({changed} policies)" if changed else "failed")
         save(out / "meta.json", meta)
     results = {}
     failed = []
