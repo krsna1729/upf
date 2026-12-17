@@ -24,6 +24,19 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+if [ -z "${UPF_TARGET:-}" ]; then
+  for target in graph appliance; do
+    UPF_TARGET=$target "$0"
+  done
+  UPF_TARGET=session-major exec "$0"
+fi
+TARGET=$UPF_TARGET
+case "$TARGET" in
+  graph) DEFAULT_GRAPH=$ROOT/deploy/session-instances.yaml ;;
+  appliance) DEFAULT_GRAPH=$ROOT/deploy/session-instances-appliance.yaml ;;
+  session-major) DEFAULT_GRAPH=$ROOT/deploy/session-instances-session-major.yaml ;;
+  *) echo "UPF_TARGET must be graph, appliance or session-major" >&2; exit 2 ;;
+esac
 . "$ROOT/ci/bess-env.sh"
 # Scratch under TMPDIR (default build/run), never /tmp (docs/engineering-guide.md).
 export TMPDIR=${TMPDIR:-$ROOT/build/run}
@@ -31,7 +44,8 @@ mkdir -p "$TMPDIR"
 export GLOG_log_dir=${GLOG_log_dir:-$TMPDIR/glog}
 mkdir -p "$GLOG_log_dir"
 PLUG=${PLUG:-$ROOT/datapath/build}
-GRAPH=${GRAPH:-$ROOT/deploy/session-instances.yaml}
+GRAPH=${GRAPH:-$DEFAULT_GRAPH}
+export UPF_TARGET=$TARGET
 GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
 SECONDS_RUN=${SECONDS_RUN:-3}
 
@@ -68,6 +82,7 @@ sleep "$SECONDS_RUN"
 FAIL=0
 . "$ROOT/ci/dumphex.sh"
 TEID_HEX=$(dump_hex dump_t "$LOG")
+TEID2_HEX=$(dump_hex dump_t2 "$LOG")
 check() { # check <description> <the dump's hex> <fixed string it must contain>
   if printf '%s\n' "$2" | grep -Fq -- "$3"; then
     echo "ok: $1"
@@ -77,12 +92,12 @@ check() { # check <description> <the dump's hex> <fixed string it must contain>
   fi
 }
 
-# Both tunnels are on the wire: the two sessions' F-TEIDs, in the G-PDUs the
-# graph's two sources send. The dump precedes endpoint tagging and GtpuDecap,
-# so it records the input TEIDs; the Go half's separate gate counts above show
-# which session's admission and PDR path each stream uses.
+# Both tunnels are on the wire: the two sessions' F-TEIDs, in the G-PDUs each
+# source sends through its own dump. The dumps precede endpoint tagging and
+# GtpuDecap, so they record the input TEIDs; the Go half's separate gate counts
+# above show which session's admission and PDR path each stream uses.
 check "the internet stream's G-PDU carries its tunnel" "$TEID_HEX" "11 22 33 44"
-check "the ims stream's G-PDU carries its tunnel" "$TEID_HEX" "11 22 33 45"
+check "the ims stream's G-PDU carries its tunnel" "$TEID2_HEX" "11 22 33 45"
 
 check_clean_shutdown "$BESSD_PID" || FAIL=1
 if [ "$FAIL" = 0 ]; then

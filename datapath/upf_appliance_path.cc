@@ -518,16 +518,75 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
       }
       positions[count] = i; tunnel_ids[count] = tunnel_id; ids[count++] = route::NextHopId(s.next_hop_id);
     }
-    const uint64_t found = count ? router_->LookupNextHops(std::span(ids, count), std::span(hops, count)) : 0;
+    uint64_t found = 0;
+    uint16_t l3_offsets[kBurst]{};
+    bool ipv6_frames[kBurst]{};
+    if (inner_destination_) {
+      bool done[kBurst]{};
+      for (size_t first = 0; first < count; ++first) {
+        if (done[first]) continue;
+        const uint32_t domain = states[positions[first]].route_domain;
+        std::span<const uint8_t> frames[kBurst];
+        size_t lengths[kBurst], order[kBurst];
+        size_t group = 0;
+        for (size_t k = first; k < count; ++k) {
+          if (done[k] || states[positions[k]].route_domain != domain) continue;
+          done[k] = true;
+          auto p = batch->packet(positions[k]);
+          frames[group] = {p.head_data<const uint8_t *>(), p.head_len()};
+          lengths[group] = p.total_len();
+          order[group++] = k;
+        }
+        route::FrameRoute routes[kBurst];
+        route::ResolveFrames(*router_, route::RouteDomainId(domain),
+            std::span(frames, group), std::span(lengths, group), std::span(routes, group));
+        for (size_t j = 0; j < group; ++j) {
+          const size_t k = order[j];
+          auto &s = states[positions[k]];
+          const auto &r = routes[j];
+          using V = route::ForwardVerdict;
+          switch (r.verdict) {
+            case V::kForward:
+              found |= uint64_t{1} << k;
+              hops[k] = r.hop;
+              l3_offsets[k] = r.l3_offset;
+              ipv6_frames[k] = r.family == route::L3Family::kIpv6;
+              break;
+            case V::kUnresolved: Drop(s, Reason::kUnresolved); break;
+            case V::kLocalDelivery: Drop(s, Reason::kLocalHop); break;
+            case V::kTtlExpired: Drop(s, Reason::kTtlExpired); break;
+            case V::kNoEgress: Drop(s, Reason::kBadEgress); break;
+            case V::kNoRoute:
+            case V::kFamilyDisabled:
+            case V::kLinkScope:
+              Drop(s, Reason::kNoNextHop); break;
+            case V::kNotIp:
+            case V::kMalformed:
+            case V::kNonInitialFragment:
+            default:
+              Drop(s, Reason::kRouterMalformed); break;
+          }
+        }
+      }
+    } else {
+      found = count ? router_->LookupNextHops(std::span(ids, count), std::span(hops, count)) : 0;
+    }
     bool reinject = false;
     for (size_t k = 0; k < count; ++k) {
       const size_t i = positions[k]; auto &s = states[i];
-      if (!(found & (uint64_t{1} << k))) { Drop(s, Reason::kNoNextHop); continue; }
+      if (!(found & (uint64_t{1} << k))) {
+        if (!inner_destination_) Drop(s, Reason::kNoNextHop);
+        continue;
+      }
       const auto &hop = *hops[k];
-      if (hop.kind == route::NextHopKind::kLocal) { Drop(s, Reason::kLocalHop); continue; }
-      if (hop.neighbor != route::NeighborState::kResolved) { Drop(s, Reason::kUnresolved); continue; }
+      if (!inner_destination_) {
+        if (hop.kind == route::NextHopKind::kLocal) { Drop(s, Reason::kLocalHop); continue; }
+        if (hop.neighbor != route::NeighborState::kResolved) { Drop(s, Reason::kUnresolved); continue; }
+      }
       auto p = batch->packet(i);
-      if (s.inner.offset == 0) {
+      if (inner_destination_) {
+        s.inner = {.offset = l3_offsets[k], .ipv6 = ipv6_frames[k]};
+      } else if (s.inner.offset == 0) {
         // A resumed buffered packet carries an action, not its old parse.
         bess::packet::ParsedFrame parsed;
         if (!ParsePdrFrame(Bytes(p), p.total_len(), parsed)) {

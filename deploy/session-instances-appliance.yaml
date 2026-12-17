@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# The two-instance live lane on the masked appliance: the same two uplink
+# streams and next hops as deploy/session-instances.yaml, with the appliance's
+# internal decap, PDR, meter, counter and inner router.
+modules:
+- name: upf
+  mclass: UpfAppliance
+  arg:
+    packet_rate_capacity: 1024
+    interfaces:
+    - ingress_gate: 0
+      output_gate: 1
+      id: 1
+      endpoint_id: 1
+      mac_addr: 02:00:00:00:00:02
+      ip_addr: 192.0.2.1
+      addresses:
+      - 192.0.2.1/24
+      transport_route_domain: 1
+    marker_inputs: []
+    next_hop_classes:
+    - {egress_gate: 0, action: OUTPUT, output_gate: 0}
+    - {egress_gate: 1, action: ENCAP}
+    - {egress_gate: 2, action: OUTPUT, output_gate: 2}
+- name: src_up
+  mclass: Source
+  arg: {pkt_size: 87, burst: 32}
+- name: rewrite_up
+  mclass: Rewrite
+  arg:
+    templates:
+    - "AgAAAAACAgAAAAABCABFAABJAAFAAEARUIwKFB4CwAACAQhoCGgANQAAMP8AJREiM0RFAAAlAAFAAEARIIkKLQACCAgICBOIADUAEQAAaGVsbG8tdXBm"
+- name: src_up2
+  mclass: Source
+  arg: {pkt_size: 87, burst: 4}
+- name: rewrite_up2
+  mclass: Rewrite
+  arg:
+    templates:
+    - "AgAAAAACAgAAAAABCABFAABJAAFAAEARUIwKFB4CwAACAQhoCGgANQAAMP8AJREiM0VFAAAlAAFAAEARIIkKLQACCAgICBOIADUAEQAAaGVsbG8tdXBm"
+- name: merge_up
+  mclass: Merge
+- name: dump_t
+  mclass: Dump
+  arg: {interval: 1}
+- name: dump_t2
+  mclass: Dump
+  arg: {interval: 1}
+- name: sink_n6
+  mclass: Sink
+- name: sink_n3
+  mclass: Sink
+- name: sink_n9
+  mclass: Sink
+connections:
+- {upstream: src_up, downstream: rewrite_up}
+- {upstream: src_up2, downstream: rewrite_up2}
+- {upstream: rewrite_up, downstream: dump_t}
+- {upstream: dump_t, downstream: merge_up}
+- {upstream: rewrite_up2, downstream: dump_t2}
+- {upstream: dump_t2, downstream: merge_up}
+- {upstream: merge_up, downstream: upf, igate: 0}
+- {upstream: upf, downstream: sink_n6, ogate: 0}
+- {upstream: upf, downstream: sink_n3, ogate: 1}
+- {upstream: upf, downstream: sink_n9, ogate: 2}
+workers:
+- {wid: 0, core: 0}
+resources:
+  upf/next_hops:
+  - key: {id: 1}
+    value: {egress_gate: 0}
+  - key: {id: 2}
+    value: {egress_gate: 1}
+  - key: {id: 3}
+    value: {egress_gate: 2}

@@ -371,8 +371,10 @@ func TestLivePduSessionContainerType(t *testing.T) {
 }
 
 // relayGPDU is the burst's i-th G-PDU on the relay F-TEID: from the RAN
-// (10.20.30.2) to N3, the UE's UDP packet to 8.8.8.8:53 with its sequence in
-// the IP identification.
+// (10.20.30.2) to N3, the UE's UDP packet with its sequence in the IP
+// identification. Its destination is the data network's 8.8.8.8 in hop mode.
+// In destination routing the packet's own destination selects the exit, so it
+// names the subscriber route the deployment sends to the encap instead.
 func relayGPDU(i uint16) []byte {
 	inner := make([]byte, 20+8+4)
 	inner[0] = 0x45
@@ -380,7 +382,11 @@ func relayGPDU(i uint16) []byte {
 	binary.BigEndian.PutUint16(inner[4:6], i)
 	inner[8], inner[9] = 64, 17
 	copy(inner[12:16], netip.MustParseAddr(relayUE).AsSlice())
-	copy(inner[16:20], []byte{8, 8, 8, 8})
+	dest := netip.MustParseAddr("8.8.8.8")
+	if os.Getenv("UPF_ROUTE_MODE") == "destination" {
+		dest = netip.MustParseAddr("10.45.0.2")
+	}
+	copy(inner[16:20], dest.AsSlice())
 	binary.BigEndian.PutUint16(inner[10:12], ipv4Checksum(inner[:20]))
 	binary.BigEndian.PutUint16(inner[20:22], 5000)
 	binary.BigEndian.PutUint16(inner[22:24], 53)

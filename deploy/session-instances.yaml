@@ -6,9 +6,9 @@
 # figures `ci/bench-graph.sh` recorded for it (docs/design.md's envelope), so
 # this arm lives in its own file rather than moving that baseline.
 #
-#   uplink    src_up  -> rewrite_up  -\
-#                                      > merge_up -> dump_t -> set_n3_endpoint -> decap0 -> pdr_ul -> mt_ul -> cnt_ul -> rt -> sink_n6 / sink_n9
-#             src_up2 -> rewrite_up2 -/
+#   uplink    src_up  -> rewrite_up  -> dump_t  -\
+#                                      > merge_up -> set_n3_endpoint -> decap0 -> pdr_ul -> mt_ul -> cnt_ul -> rt -> sink_n6 / sink_n9
+#             src_up2 -> rewrite_up2 -> dump_t2 -/
 #   downlink  src_dn -> rewrite_dn -> set_dn_domain -> pdr_dl -> mt_dl -> cnt_dl -> atsss -> rt -> enc -> sink_n3
 #
 # Two uplink streams with one UE address and two tunnels. That is what a
@@ -72,12 +72,16 @@ modules:
     arg:
       templates:
         - "AgAAAAACAgAAAAABCABFAABJAAFAAEARUIwKFB4CwAACAQhoCGgANQAAMP8AJREiM0VFAAAlAAFAAEARIIkKLQACCAgICBOIADUAEQAAaGVsbG8tdXBm"
-  # Both streams reach the same N3 endpoint after the Merge/Dump fan-in.
+  # Both streams reach the same N3 endpoint after the Merge fan-in.
   - name: merge_up
     mclass: Merge
-  # The G-PDUs as they arrive, before endpoint tagging and decapsulation, are
+  # Each stream's G-PDUs as they arrive, before endpoint tagging and
+  # decapsulation: one dump on each branch so both TEIDs are sampled. They are
   # what ci/session-instances.sh checks.
   - name: dump_t
+    mclass: Dump
+    arg: {interval: 1}
+  - name: dump_t2
     mclass: Dump
     arg: {interval: 1}
   - name: set_n3_endpoint
@@ -202,10 +206,11 @@ modules:
 connections:
   - {upstream: src_up, downstream: rewrite_up}
   - {upstream: src_up2, downstream: rewrite_up2}
-  - {upstream: rewrite_up, downstream: merge_up}
-  - {upstream: rewrite_up2, downstream: merge_up}
-  - {upstream: merge_up, downstream: dump_t}
-  - {upstream: dump_t, downstream: set_n3_endpoint}
+  - {upstream: rewrite_up, downstream: dump_t}
+  - {upstream: dump_t, downstream: merge_up}
+  - {upstream: rewrite_up2, downstream: dump_t2}
+  - {upstream: dump_t2, downstream: merge_up}
+  - {upstream: merge_up, downstream: set_n3_endpoint}
   - {upstream: set_n3_endpoint, downstream: decap0}
   - {upstream: decap0, downstream: mt_md, ogate: 0}
   - {upstream: decap0, downstream: pdr_dl, ogate: 1}

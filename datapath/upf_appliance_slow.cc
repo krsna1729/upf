@@ -377,6 +377,7 @@ CommandResponse UpfAppliance::InitSlow(const upf::pb::UpfApplianceArg &arg) {
   slow_ = std::make_shared<Slow>(); slow_->lease = std::move(lease);
   const auto tick_us = init_context().ticks().interval().count();
   if (tick_us <= 0) return CommandFailure(EINVAL, "appliance neighbor and buffer timers need maintenance loop");
+  inner_destination_ = arg.router().route_by_destination();
   const uint64_t now = init_context().ticks().current_tick();
   for (bool transport : {false, true}) {
     const auto &a = transport ? arg.transport_router() : arg.router();
@@ -384,13 +385,25 @@ CommandResponse UpfAppliance::InitSlow(const upf::pb::UpfApplianceArg &arg) {
     auto &side = transport ? slow_->transport : slow_->inner;
     const size_t hops = a.max_next_hops() ? a.max_next_hops() : 4096;
     const size_t domains = a.max_domains() ? a.max_domains() : (transport ? 3 : 1);
-    if (!transport && (a.max_ipv4_routes() || a.max_ipv6_routes() || a.max_groups() || domains != 1))
-      return CommandFailure(EINVAL, "inner router is next-hop-only");
+    const bool destination = transport || a.route_by_destination();
+    if (transport && a.route_by_destination())
+      return CommandFailure(EINVAL, "transport_router always routes by destination");
+    if (!destination && (a.max_ipv4_routes() || a.max_ipv6_routes() || a.max_groups() || domains != 1))
+      return CommandFailure(EINVAL, "inner router is next-hop-only; set route_by_destination for routes or groups");
     route::Router::Config config;
     if (transport) {
       route::LpmRouteTable::Config v4; v4.max_routes = a.max_ipv4_routes() ? a.max_ipv4_routes() : 64;
       route::Ipv6RouteTable::Config v6; v6.max_routes = a.max_ipv6_routes() ? a.max_ipv6_routes() : 64;
       config.ipv4 = v4; config.ipv6 = v6;
+    } else if (a.route_by_destination()) {
+      if (a.max_ipv4_routes()) {
+        route::LpmRouteTable::Config v4; v4.max_routes = a.max_ipv4_routes(); config.ipv4 = v4;
+      }
+      if (a.max_ipv6_routes()) {
+        route::Ipv6RouteTable::Config v6; v6.max_routes = a.max_ipv6_routes(); config.ipv6 = v6;
+      }
+      if (!config.ipv4 && !config.ipv6)
+        return CommandFailure(EINVAL, "route_by_destination needs max_ipv4_routes or max_ipv6_routes");
     }
     auto resolver_config = ResolverConfig(a, hops, static_cast<uint64_t>(tick_us));
     if (!resolver_config) return CommandFailure(EINVAL, "%s", resolver_config.error().c_str());
@@ -431,7 +444,7 @@ CommandResponse UpfAppliance::InitSlow(const upf::pb::UpfApplianceArg &arg) {
     if (!policy_result) return CommandFailure(route::RouteErrno(policy_result.error()), "%s", route::RouteErrorName(policy_result.error()));
     auto enrolled = target->Enroll(init_context().resources());
     if (!enrolled) return CommandFailure(EINVAL, "%s", enrolled.error().c_str());
-    BindRouter(init_context().codecs(), *target, transport, slow_->bindings);
+    BindRouter(init_context().codecs(), *target, destination, slow_->bindings);
   }
   if (RegisterTask(nullptr) == INVALID_TASK_ID) return CommandFailure(ENOMEM, "appliance task registration failed");
   slow_->tick = fw::TickEndpoint(init_context().ticks(), std::chrono::steady_clock::duration::zero(),

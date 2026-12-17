@@ -284,6 +284,10 @@ func bindAppliance(g bess.Graph, m bess.GraphModule) (Config, Binding, error) {
 	b := Binding{Target: TargetAppliance, MaxDomains: routing.MaxDomains}
 	cfg := Config{Appliance: m.Name}
 	cfg.GTPUDecap, cfg.GTPUErrors, cfg.GTPUEndMarkers, cfg.Atsss = m.Name, m.Name, m.Name, m.Name
+	if router := argMessage(m.Arg, "router"); argBool(router, "route_by_destination") {
+		cfg.RouteMode = RouteByDestination
+		b.MaxDomains = max(uint32(argUint(router, "max_domains")), 1)
+	}
 	for _, d := range []*Direction{&cfg.Up, &cfg.Down} {
 		d.PDRTable, d.Meters, d.Counters, d.Tunnels = m.Name, m.Name, m.Name, m.Name
 	}

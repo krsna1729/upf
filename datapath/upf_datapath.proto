@@ -506,6 +506,11 @@ message UpfApplianceRouterArg {
   optional uint64 neighbor_reachable_lifetime_ms = 10;
   optional uint64 neighbor_unreachable_retry_ms = 11;
   optional uint32 neighbor_max_probes = 12;
+  // Inner router: route by destination through the route-domain FIB instead of
+  // the PDR action's next_hop_id. Requires max_ipv4_routes and/or
+  // max_ipv6_routes; max_domains bounds the domains. The transport router
+  // always routes by destination and ignores this field.
+  bool route_by_destination = 13;
 }
 message UpfApplianceBufferArg {
   uint32 max_packets = 1; // zero: 65536
