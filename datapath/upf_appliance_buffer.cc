@@ -45,6 +45,7 @@ struct UpfAppliance::Buffer {
   static_assert(sizeof(Held) % 4 == 0);
 
   static constexpr size_t kIngressSlots = 4096;
+  static constexpr size_t kIngressPerRun = 1024;
 
   explicit Buffer(UpfAppliance &module) : owner(module) {}
 
@@ -145,15 +146,17 @@ struct UpfAppliance::Buffer {
     return false;
   }
 
-  void ApplySnapshot() {
+  size_t ApplySnapshot(size_t max) {
     if (pending_count == 0) {
+      if (max == 0) return 0;
       // Snapshot the request count once: commands posted after this point wait
-      // for a later run. Ingress packets were drained by the owner first.
-      const unsigned due = rte_ring_count(requests.get());
+      // for a later run. The owner drains the ingress packets that were in the
+      // ring before these requests before applying them.
+      const unsigned due = static_cast<unsigned>(std::min(max, pending_capacity));
       pending_count = rte_ring_sc_dequeue_burst_elem(
           requests.get(), pending.get(), sizeof(Request), due, nullptr);
     }
-    if (pending_count == 0) return;
+    if (pending_count == 0) return 0;
 
     size_t after_clear = 0;
     uint64_t clear_sequence = 0;
@@ -176,7 +179,7 @@ struct UpfAppliance::Buffer {
       // A release never loses a packet because another release is still being
       // emitted. Leave this command snapshot pending until the FIFO has room
       // for everything it could release; later commands remain behind it.
-      return;
+      return 0;
     }
     for (size_t i = after_clear; i < pending_count; ++i) {
       const Request &request = pending[i];
@@ -196,10 +199,12 @@ struct UpfAppliance::Buffer {
           break;
       }
     }
+    const size_t applied = pending_count;
     pending_count = 0;
     // A later untracked clear may subsume a tracked clear in this snapshot.
     if (clear_sequence != 0)
       completed_clear_sequence.store(clear_sequence, std::memory_order_release);
+    return applied;
   }
 
   UpfAppliance &owner;
@@ -216,9 +221,11 @@ struct UpfAppliance::Buffer {
   std::unique_ptr<Request[]> pending;
   std::unique_ptr<Sidecar[]> sidecars;
   std::unique_ptr<bess::PacketHandle[]> released;
-  size_t sidecar_mask = 0, pending_count = 0;
+  size_t sidecar_mask = 0, pending_count = 0, pending_capacity = 0;
   size_t released_head = 0, released_count = 0;
   uint32_t max_packets = 0;
+  uint32_t requests_due = 0;
+  uint32_t ingress_owed = 0;
   std::atomic<uint64_t> next_clear_sequence{0};  // ticket issuer for tracked clears
   std::atomic<uint64_t> completed_clear_sequence{0};
 };
@@ -263,6 +270,7 @@ CommandResponse UpfAppliance::InitBuffer(const upf::pb::UpfApplianceArg &arg) {
   buffer->sidecars = std::make_unique<Buffer::Sidecar[]>(sidecar_count);
   buffer->released = std::make_unique<bess::PacketHandle[]>(config.max_packets);
   buffer->pending = std::make_unique<Buffer::Request[]>(slots - 1);
+  buffer->pending_capacity = slots - 1;
   buffer->ring_lease = memory.Lease("buffer_requests", ring_bytes, ring_bytes);
   buffer->requests.reset(static_cast<rte_ring *>(bess::utils::AllocRingMem(ring_bytes)));
   if (!buffer->requests)
@@ -331,17 +339,28 @@ void UpfAppliance::BufferTask(Context *ctx, bess::PacketBatch *batch) {
   // Stamps and sweeps use the owner's TSC clock only: PacketStore computes
   // now - stamp unsigned, so a second clock could make every packet expire.
   const uint64_t now_ns = tsc_to_ns(current_worker.current_tsc());
-  // Drain the packets other workers held, then expire and apply commands on
-  // the owner task's worker.
+  // A request must not pass a packet that was in the ingress ring before it.
+  // Snapshot the request count first, then the ingress count it owes, drain at
+  // most kIngressPerRun a run, and apply requests only once nothing is owed.
+  if (buffer.requests_due == 0 && rte_ring_count(buffer.requests.get()) > 0) {
+    const unsigned due = rte_ring_count(buffer.requests.get());
+    buffer.ingress_owed = rte_ring_count(buffer.ingress.get());
+    buffer.requests_due = due;
+  }
+  const uint32_t budget = buffer.requests_due != 0
+      ? static_cast<uint32_t>(std::min<size_t>(Buffer::kIngressPerRun, buffer.ingress_owed))
+      : Buffer::kIngressPerRun;
   Buffer::Held held[bess::PacketBatch::kMaxBurst];
-  size_t budget = 1024;
-  while (budget > 0) {
+  size_t handed = 0;
+  size_t remaining = budget;
+  while (remaining > 0) {
     const unsigned n = rte_ring_sc_dequeue_burst_elem(
         buffer.ingress.get(), held, sizeof(held[0]),
-        static_cast<unsigned>(std::min<size_t>(budget, bess::PacketBatch::kMaxBurst)),
+        static_cast<unsigned>(std::min<size_t>(remaining, bess::PacketBatch::kMaxBurst)),
         nullptr);
     if (n == 0) break;
-    budget -= n;
+    remaining -= n;
+    handed += n;
     for (unsigned i = 0; i < n; ++i) {
       const bess::PacketHandle handle = held[i].handle;
       buffer.Save(handle, held[i].state);
@@ -354,8 +373,14 @@ void UpfAppliance::BufferTask(Context *ctx, bess::PacketBatch *batch) {
           });
     }
   }
+  buffer.ingress_owed = handed >= buffer.ingress_owed
+      ? 0 : buffer.ingress_owed - static_cast<uint32_t>(handed);
   buffer.store->ExpireBounded(*buffer.limits, now_ns);
-  buffer.ApplySnapshot();
+  if (buffer.ingress_owed == 0 && buffer.requests_due != 0) {
+    const size_t applied = buffer.ApplySnapshot(buffer.requests_due);
+    buffer.requests_due = applied >= buffer.requests_due
+        ? 0 : buffer.requests_due - static_cast<uint32_t>(applied);
+  }
   batch->clear();
   State states[bess::PacketBatch::kMaxBurst];
   size_t count = 0;

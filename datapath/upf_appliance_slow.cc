@@ -24,9 +24,11 @@ using upf::appliance::Lane;
 using Ethernet = bess::utils::Ethernet;
 using Resolver = route::NeighborResolver;
 
-// One worker produces receive frames; the control-side tick produces wire
-// solicitations. Fixed slots are admitted with Slow, with no packet allocation
-// or control-frame payload copy on the receive path.
+// Workers produce receive frames and ARP copies; the control-side tick
+// produces wire solicitations. The lock covers push (multiple receive
+// workers); each queue has one consumer, so pop is lock-free and a preempted
+// control thread cannot block a worker. Fixed slots are admitted with Slow,
+// with no packet allocation or control-frame payload copy on the receive path.
 template <typename T, size_t N> struct Spsc {
   std::array<T, N> slots{};
   alignas(64) std::atomic<size_t> producer{0};
@@ -41,7 +43,6 @@ template <typename T, size_t N> struct Spsc {
     return true;
   }
   bool Pop(T &value) {
-    std::lock_guard lock(mutex);
     const size_t c = consumer.load(std::memory_order_relaxed);
     if (c == producer.load(std::memory_order_acquire)) return false;
     value = slots[c % N];

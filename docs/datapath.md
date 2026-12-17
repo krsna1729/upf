@@ -197,17 +197,19 @@ Behaviours the graph drops are counted drops (miss, gate 8192, red meter,
 unresolved neighbour, TTL ≤ 1, no tunnel, unknown MAC, malformed GTP-U...).
 
 Both layouts run on up to `Worker::kMaxWorkers` packet workers. The counter
-banks keep one worker plane unless `counters.worker_planes` asks for more: a
-single active worker writes plane 0 whatever its id, so a bank costs 16 B per
-ActionId; with more than one active worker, `worker_planes` must cover the
-highest active worker id plus one (ids index the planes, and a missing plane is
-refused rather than shared). Outer IPv6 reassembly has one DPDK table per
-active worker, created on `PreResume`. Held packets from any worker enter the
-buffer's multi-producer ingress ring and only the module's task writes the
-store, sidecars and release FIFO; `release`/`drop`/`clear` requests use a
-multi-producer request ring. Session-major meters use shared buckets when
-`worker_planes > 1`, its URR cells and change bitmaps are atomic per worker
-plane, and the slow-path ARP/ND queues synchronize their producers. Output
+banks keep one worker plane unless `counters.worker_planes` asks for more: with
+one plane a single active worker writes plane 0 whatever its id, so a bank
+costs 16 B per ActionId; with `worker_planes > 1` or more than one active
+worker, every active worker id must be below `worker_planes` (ids index the
+planes, and a missing plane is refused rather than shared). Outer IPv6
+reassembly has one DPDK table per active worker, created on `PreResume`. Held
+packets from any worker enter the buffer's multi-producer ingress ring and only
+the module's task writes the store, sidecars and release FIFO; a request never
+passes ingress packets that were already queued before it. `release`/`drop`/
+`clear` requests use a multi-producer request ring. Session-major meters use
+shared buckets when `worker_planes > 1`; its URR cells are shared atomic
+counters and its change bitmaps are per worker plane. The slow-path ARP/ND
+queues synchronize their producers. Output
 packets leave the appliance on the worker that processed them, so downstream
 modules must themselves allow every worker the appliance runs on; put a
 `Queue` before a single-worker module such as `Dump` when needed.

@@ -42,6 +42,17 @@ TEST(ApplianceCounters, DefaultsGiveOnePlaneOf16BytesPerId) {
   EXPECT_EQ(upf::appliance::CounterPlanes(4), 4u);
 }
 
+TEST(ApplianceCounters, WorkerPlanesCoverSingleHighWorkerId) {
+  std::vector<bool> one(4, false);
+  one[2] = true;
+  EXPECT_FALSE(upf::appliance::CounterPlanesCover(2, 1, one));
+  EXPECT_TRUE(upf::appliance::CounterPlanesCover(1, 1, one));
+  std::vector<bool> two(4, false);
+  two[0] = two[1] = true;
+  EXPECT_FALSE(upf::appliance::CounterPlanesCover(1, 2, two));
+  EXPECT_TRUE(upf::appliance::CounterPlanesCover(2, 2, two));
+}
+
 TEST(ApplianceCounters, ReadWithoutIdsWalksLiveIdsInPages) {
   BringUpEal();
   constexpr size_t kCapacity = 1000000;

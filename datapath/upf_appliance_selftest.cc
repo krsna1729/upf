@@ -170,7 +170,7 @@ CommandResponse UpfAppliance::SessionSelfTest(const std::array<std::byte, kPdrUl
     auto &bucket = sessions_->Meter(sid, first.config.meter[0] - 1).meter();
     (void)bucket.Check(meter::MeterNow(), 600);
     const auto before = bucket.Inspect();
-    for (unsigned i = 0; i < 7; ++i) cells.urr[0].Add(64, 100 + i);
+    for (unsigned i = 0; i < 7; ++i) cells.urr[0].Add(64, 100 + i, false);
     SessionValue tunnelled = v;
     upf::appliance::Tunnel t{.teid = 9, .family = 4};
     t.local[12] = 192; t.local[15] = 1; t.peer[12] = 10; t.peer[15] = 2;

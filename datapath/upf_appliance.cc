@@ -257,16 +257,21 @@ CommandResponse UpfAppliance::CommandGetDrops(const bess::pb::EmptyArg &) {
 CheckConstraintResult UpfAppliance::CheckModuleConstraints() const {
   auto result = Module::CheckModuleConstraints();
   // Every bank has the same planes; buffer_counters exists in both layouts.
-  // One active worker uses plane 0 whatever its id; more than one worker
-  // needs a plane for each active worker id (worker_planes covers ids).
-  if (buffer_counters_.pages && num_active_workers() > 1) {
+  // One plane is safe for a single active worker whatever its id; multiple
+  // planes or multiple active workers require every active worker id to be
+  // below the plane count (worker_planes covers ids).
+  if (buffer_counters_.pages) {
     const size_t planes = buffer_counters_.pages->workers();
-    for (size_t wid = planes; wid < active_workers().size(); ++wid)
-      if (active_workers()[wid]) {
-        LOG(ERROR) << name() << ": active worker id " << wid
-                   << " exceeds counter worker_planes " << planes;
-        return CHECK_FATAL_ERROR;
-      }
+    const size_t active = num_active_workers();
+    if (!upf::appliance::CounterPlanesCover(planes, active, active_workers())) {
+      for (size_t wid = planes; wid < active_workers().size(); ++wid)
+        if (active_workers()[wid]) {
+          LOG(ERROR) << name() << ": active worker id " << wid
+                     << " exceeds counter worker_planes " << planes;
+          break;
+        }
+      return CHECK_FATAL_ERROR;
+    }
   }
   return result;
 }

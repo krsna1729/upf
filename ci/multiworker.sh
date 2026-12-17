@@ -38,10 +38,16 @@ RENDERED=$(mktemp "$TMPDIR/multiworker-$TARGET-XXXXXX.yaml")
 LOG=$(mktemp "$TMPDIR/upf-multiworker-XXXXXX.log")
 PIDFILE=$(mktemp "$TMPDIR/upf-multiworker-XXXXXX.pid")
 cleanup() {
+  local rc=$?
   if [ -n "${BESSD_PID:-}" ]; then
     bessd_stop
   fi
-  rm -f "$RENDERED" "$LOG" "$PIDFILE"
+  rm -f "$RENDERED"
+  if [ "$rc" -eq 0 ]; then
+    rm -f "$LOG" "$PIDFILE"
+  else
+    echo "multiworker: kept log $LOG (rc=$rc)" >&2
+  fi
 }
 trap cleanup EXIT
 python3 "$ROOT/ci/multiworker.py" "$SOURCE" "$RENDERED"
@@ -67,5 +73,5 @@ bessd_apply "$RENDERED"
 )
 check_clean_shutdown "$BESSD_PID"
 BESSD_PID=
-rm -f "$LOG" "$PIDFILE"
+rm -f "$PIDFILE"
 echo "multiworker: ok ($TARGET, two workers)"

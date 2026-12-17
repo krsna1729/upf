@@ -113,16 +113,25 @@ struct alignas(RTE_CACHE_LINE_SIZE) ActionConfig {
 };
 static_assert(sizeof(ActionConfig) == RTE_CACHE_LINE_SIZE);
 
-// Independent directional histories: any worker that runs the session adds
-// with atomic read-modify-write; control reads the same atomics beside it.
+// Independent directional histories: written by one worker with relaxed
+// load/store, or by any worker with atomic read-modify-write when shared.
 struct SessionUrr {
   std::atomic<uint64_t> packets{0}, octets{0}, first_ns{0}, last_ns{0};
-  void Add(uint64_t bytes, uint64_t now_ns) noexcept {
+  void Add(uint64_t bytes, uint64_t now_ns, bool shared) noexcept {
     constexpr auto relaxed = std::memory_order_relaxed;
+    if (!shared) {
+      packets.store(packets.load(relaxed) + 1, relaxed);
+      octets.store(octets.load(relaxed) + bytes, relaxed);
+      if (first_ns.load(relaxed) == 0) first_ns.store(now_ns, relaxed);
+      last_ns.store(now_ns, relaxed);
+      return;
+    }
     packets.fetch_add(1, relaxed);
     octets.fetch_add(bytes, relaxed);
-    uint64_t empty = 0;
-    first_ns.compare_exchange_strong(empty, now_ns, relaxed);
+    if (first_ns.load(relaxed) == 0) {
+      uint64_t empty = 0;
+      first_ns.compare_exchange_strong(empty, now_ns, relaxed);
+    }
     uint64_t last = last_ns.load(relaxed);
     while (last < now_ns && !last_ns.compare_exchange_weak(last, now_ns, relaxed)) {}
   }
