@@ -4091,3 +4091,132 @@ transport, not these decode or watcher paths.
 Evidence: `.scratch/evidence/latest-20261216/diag-stack/{A1,B0,A2,B1}`,
 `plugin-abba/{old-1,new-2,new-3,old-4}`, `bess-abba/{old-1,new-2,new-3,old-4}`,
 and `final-abba/{A-1,B-2,B-3,A-4}` under `latest-20261216/`.
+
+## 2026-12-17: datapath mode dimensioning and the three-way graph reference
+
+**Question.** Which of the three UPF datapath targets should carry a session
+population, and what does per-session state cost per packet as the population
+grows, the per-session action/QER limits change, the SDF masks multiply, or the
+memory backing changes? The three targets are the module graph (`deploy/upf.yaml`),
+masked `UpfAppliance` (`UPF_TARGET=appliance`) and session-major
+`UpfSessionAppliance` (`UPF_TARGET=session-major`).
+
+**Method.** `datapath/bench/upf_ab.cc` runs two datapaths on identical seeded
+traffic in alternating ABBA rounds, with a byte-identical stream digest and
+per-rule packet/octet check before either arm's timing is reported. The
+appliance matrix compares masked against session-major through
+`ci/bench-modes.py`; the graph reference uses the same client with the graph arm
+against each appliance layout (`ci/bench-ab.sh --layout masked|session`). Worker
+CPU 11, control CPU 9, 32-packet bursts, normal memory unless noted, 0.5 s
+warmup, 1 s rounds, and `perf stat` counters on the appliance cells. The
+recorded cells are the set covered by phases 1, 2, 4 and 5 of
+`ci/bench-modes.py` (`--phases 1,2,4,5`); the 100k-session stride sweep (phase
+3) was not run. Those cells were collected before the driver existed by the
+scratch runner `build/run/perf-dim-evidence/run_matrix.sh` (not committed),
+which set the performance governor and used the `perf-latest` staged bessd;
+the driver now records the same commands. The graph reference run came from
+the same scratch runner with the graph baseline and logged `cpu11=powersave`,
+so its absolute ns is not directly comparable with the matrix cells. The host was the
+i9-13900H workstation with turbo disabled. The timer numbers are
+load-sensitive, so the ABBA round wins and the instruction/cycle counters carry
+more weight than a single nanosecond value.
+
+**10,000 sessions, 2 actions and 2 QERs per session (768 B stride).**
+
+| target | UL ns/pkt | UL Mpps | DL ns/pkt | DL Mpps | VmHWM |
+|---|---:|---:|---:|---:|---:|
+| graph (single worker, reference run) | 328.7 | 3.04 | 338.3 | 2.96 | 358.5 MiB |
+| masked appliance (`p1-n10k-2x2`) | 242.5 | 4.12 | 274.3 | 3.65 | 404.4 MiB |
+| session-major appliance (`p1-n10k-2x2`) | 206.4 | 4.84 | 226.2 | 4.42 | 404.4 MiB |
+
+Graph numbers come from the separate reference run (scratch runner, graph
+baseline; no PMU counters; four ABBA rounds, both directions IDENTICAL,
+governor powersave);
+the appliance rows are the `p1-n10k-2x2` cell under the performance governor.
+The graph run's own appliance arms were 240.0/274.5 masked and 203.8/222.6
+session-major, close to the matrix cell; the graph row is not a controlled
+apples-to-apples comparison with the performance-governed appliance rows.
+
+**Population sweep.** `masked` / `session-major` ns per packet; ratio is
+session/masked, and a value below 1 is faster session-major.
+
+| sessions | UL masked | UL session | ratio | DL masked | DL session | ratio |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 194.8 | 175.2 | 0.90 | 209.2 | 203.4 | 0.97 |
+| 10,000 | 242.5 | 206.4 | 0.85 | 274.3 | 226.2 | 0.83 |
+| 100,000 | 903.6 | 771.4 | 0.85 | 946.1 | 739.5 | 0.92 |
+
+The session-major stride is 768 B at 2/2, so 100k sessions occupy about
+75 MiB of hot state; the masked tables grow independently. Memory VmHWM at 100k
+was 627.5 MiB masked and 560.9 MiB session-major (normal pages).
+
+**Per-session stride at 10,000 sessions.** Only the same two actions and two
+QERs per session are programmed in every row; the columns are the session
+table's configured limits (`--max-actions/--max-qers`), and stride is
+`256 * max_actions + 128 * max_qers` bytes. This measures the cost of a sparse
+session table with a large capacity stride, not the cost of 16 active rules.
+
+| max A/Q | stride B | UL masked | UL session | DL masked | DL session | session IPC UL/DL |
+|---|---:|---:|---:|---:|---:|---:|
+| 2/2 | 768 | 242.5 | 206.4 | 274.3 | 226.2 | 3.35 / 3.56 |
+| 4/4 | 1,536 | 243.5 | 217.3 | 279.7 | 228.5 | 3.17 / 3.52 |
+| 8/4 | 2,560 | 246.8 | 227.8 | 275.1 | 234.1 | 3.03 / 3.44 |
+| 16/4 | 4,608 | 245.4 | 228.9 | 273.6 | 238.9 | 3.02 / 3.37 |
+| 16/16 | 6,144 | 246.3 | 236.1 | 716.0 | 634.1 | 2.93 / 3.62 |
+
+The 16/16 DL-cell ns value (session 634 ns, masked 716 ns) is not a cache
+cliff: the ABBA interval was 325–775 ns and both arms had the same cycle and
+instruction counts as the 2/2 cell (session 550 vs 568 cycles; masked 631 vs
+693; instructions 1,994 vs 2,022). We infer a host frequency/load excursion in
+that timing window [INFERENCE; not measured directly]. The real cost of the
+large capacity stride is memory: session-major VmHWM rose from 404.4 MiB at
+2/2 to 534.6 MiB at 16/16, while masked stayed near 404.4 MiB. The chart uses
+cycles per packet for this reason.
+
+**Mask shapes and backing.** Sixteen distinct SDF mask shapes at 2/2 raised
+both arms to about 500 ns/packet (UL 502.4 session / 552.9 masked; DL 489.7 /
+584.4) and roughly doubled instructions (3,307 / 3,412 UL; 3,400 / 3,472 DL):
+the shape diversity, not the layout, is the cost. Huge pages at 16/16 moved
+most of the memory into hugetlb pages instead of reducing total footprint:
+masked VmHWM 74.0 MiB + 104.0 MiB hugetlb = 178.0 MiB, session-major 73.3 MiB
++ 158.0 MiB = 231.3 MiB, vs 404.4 MiB masked and 534.6 MiB session-major on
+normal pages at 16/16. The timing cells were close (session UL 224.5, DL 242.4;
+masked UL 238.4, DL 264.8; cycle counts mixed), so the timing does not show a
+TLB benefit; the total-memory reduction is the measured result.
+
+**Decision.** Keep all three targets. Session-major is the best default for
+session-dense, modest-stride deployments (2–4 actions/QERs): it beats masked by
+roughly 10–18% in packet time and has the same standing memory at 10k, while
+its stride cost is explicit and measurable. Masked is the fallback when
+per-session capacity limits are large and the stride would dominate memory
+(16/16: 404.4 vs 534.6 MiB), and session-major remained faster in every
+measured cell, including 16 mask shapes. Graph remains the deployment that
+uses separate modules, arbitrary features and multiple workers (its packet
+worker count is a graph placement choice; the `feat/appliance-workers` change
+adds `counters.worker_planes` to the two appliance targets). Do not use the
+1,000-session numbers as a capacity rating; they show the fixed instruction
+floor (about 1.75k UL / 2.0k DL instructions per packet) that dominates when
+the table fits in cache.
+
+**Reproduce.** Build the plugin with `-Dbench=true`, then run the appliance
+matrix. `--set-governor` needs write access to cpufreq and restores the old
+governors on exit; drop it if the host is managed externally. The script writes
+one log per cell, `results.json`, and `results.md`:
+
+```sh
+PLUG="$PWD/build/run/perf-dim-plugin"
+ci/bench-modes.py --out "$PWD/build/run/perf-dim-results" --plugin "$PLUG" \
+  --set-governor --phases 1,2,4,5
+```
+
+The graph reference is the same A/B client without `--baseline-plugin`, with
+absolute paths because `ci/bench-ab.sh` changes to `$TMPDIR` before it starts:
+
+```sh
+TMPDIR="$PWD/build/run" PLUG="$PWD/build/run/perf-dim-plugin" \
+ci/bench-ab.sh "$PWD/build/run/graph-masked.log" \
+  --sessions 10000 --rounds 4 --duration 1 --warmup 0.5 --verify 200000 \
+  --dirs ul,dl --layout masked --max-actions 2 --max-qers 2 --counters
+```
+
+![Mode benchmark](mode-benchmark.svg)
