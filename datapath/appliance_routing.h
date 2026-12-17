@@ -22,13 +22,13 @@ inline RouterConfigProblem RouterConfigProblemFor(bool transport,
                                                   uint32_t max_ipv4_routes,
                                                   uint32_t max_ipv6_routes,
                                                   uint32_t max_groups,
-                                                  uint32_t max_domains) {
+                                                  uint32_t domains) {
   if (transport && route_by_destination) {
     return RouterConfigProblem::kTransportByDestination;
   }
   const bool destination = transport || route_by_destination;
   if (!destination &&
-      (max_ipv4_routes || max_ipv6_routes || max_groups || max_domains != 1)) {
+      (max_ipv4_routes || max_ipv6_routes || max_groups || domains != 1)) {
     return RouterConfigProblem::kInnerRoutesWithoutDestination;
   }
   if (!transport && route_by_destination && !max_ipv4_routes &&

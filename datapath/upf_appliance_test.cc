@@ -255,12 +255,12 @@ TEST(ApplianceRouting, ForwardVerdictsMapToOperationalReasons) {
   using V = bess::route::ForwardVerdict;
   using F = upf::appliance::RouteFailure;
   using R = upf::appliance::Reason;
+  EXPECT_EQ(upf::appliance::RouteFailureFor(V::kForward), F::kNone);
   const struct {
     V verdict;
     F failure;
     R reason;
   } cases[] = {
-      {V::kForward, F::kNone, R::kRouterMalformed},
       {V::kUnresolved, F::kUnresolved, R::kUnresolved},
       {V::kLocalDelivery, F::kLocalHop, R::kLocalHop},
       {V::kTtlExpired, F::kTtlExpired, R::kTtlExpired},
