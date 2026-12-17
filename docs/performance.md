@@ -4129,8 +4129,9 @@ more weight than a single nanosecond value.
 | masked appliance (`p1-n10k-2x2`) | 242.5 | 4.12 | 274.3 | 3.65 | 404.4 MiB |
 | session-major appliance (`p1-n10k-2x2`) | 206.4 | 4.84 | 226.2 | 4.42 | 404.4 MiB |
 
-Graph numbers come from the separate `ci/bench-ab.sh` reference run (no PMU
-counters; four ABBA rounds, both directions IDENTICAL, governor powersave);
+Graph numbers come from the separate reference run (scratch runner, graph
+baseline; no PMU counters; four ABBA rounds, both directions IDENTICAL,
+governor powersave);
 the appliance rows are the `p1-n10k-2x2` cell under the performance governor.
 The graph run's own appliance arms were 240.0/274.5 masked and 203.8/222.6
 session-major, close to the matrix cell; the graph row is not a controlled
