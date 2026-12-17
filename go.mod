@@ -6,18 +6,17 @@ go 1.27.2
 //
 //	github.com/krsna1729/bess/sdk/go
 //
-// It is required below by pseudo-version, resolved from the public repository, so
-// a plain build works with no workspace at all (GOWORK=off). Two ways to build
-// against a local checkout instead:
+// It is required below by the release tag v1.0.0 (git tag sdk/go/v1.0.0),
+// resolved from the public repository, so a plain build works with no
+// workspace at all (GOWORK=off). Two ways to build against a local checkout instead:
 //
 //	go.work                              (untracked, machine-local: overrides go.mod)
 //	replace ... => ${BESS_SRC}/sdk/go    (ci/build-bess.sh writes go.mod.work)
 //
-// A release tag, sdk/go/vX.Y.Z, replaces the pseudo-version when the SDK is
-// released; the fork's docs/control-sdk.md has the details.
+// The fork's docs/control-sdk.md has the details.
 
 require (
-	github.com/krsna1729/bess/sdk/go v0.0.0-20261215123642-db74b6d73380
+	github.com/krsna1729/bess/sdk/go v1.0.0
 	github.com/wmnsk/go-pfcp v0.0.24
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
