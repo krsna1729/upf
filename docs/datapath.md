@@ -254,8 +254,11 @@ when the daemon exposes both the plugin's `SessionEraseCounts` type through
 `GetSchema` and the control reply's `observed` field through gRPC reflection.
 The check is cached when upfd reads the schema, not made per deletion.
 Older daemons and builds without reflection use the pre-erase counter read.
-If that read fails on session-major, upfd refuses the deletion rather than
-erasing the last counters.
+If that read fails, upfd logs the warning and deletes the session without
+termination reports on every target; a failed reading does not keep a session
+alive (TS 29.244 5.2.2.3.1's report is omitted, not fabricated).
+`TestSessionMajorDeletionNegotiatesCountedErase`'s legacy-read-failure case and
+`TestADeletionWhoseCountersCannotBeReadStillSucceedsWithoutReports` pin that.
 The command remains for reads that do not remove the session. Evidence:
 `SessionStore.ErasingReportsTheSessionsCounters` (the erase's bytes equal a
 `Counts` read taken immediately before, both directions).
