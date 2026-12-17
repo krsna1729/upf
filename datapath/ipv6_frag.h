@@ -98,7 +98,7 @@ class Ipv6Reassembler {
 
 // Fragments a linear Ethernet+IPv6 UDP frame whose IPv6 packet (40-byte header
 // plus payload) exceeds `mtu` into fragments of at most `mtu` IPv6 bytes.
-// The Ethernet header and every BESS metadata attribute are copied to every
+// The Ethernet header and every BESS private packet byte are copied to every
 // fragment. On success the input handle is freed and out[0..*count) are owned
 // by the caller (count >= 2). On failure the input is left valid and *count is
 // 0. The caller must check the frame is IPv6 and larger than mtu first, or a

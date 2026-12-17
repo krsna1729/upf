@@ -202,8 +202,8 @@ bool FragmentIpv6(bess::PacketHandle input, struct rte_mempool *pool,
 
   uint8_t ethernet[kEthernetBytes];
   std::memcpy(ethernet, frame, sizeof(ethernet));
-  std::array<char, bess::metadata::kMetadataTotalSize> metadata;
-  std::memcpy(metadata.data(), pkt.metadata(), metadata.size());
+  std::array<char, bess::kPacketPrivateSize> private_data;
+  std::memcpy(private_data.data(), pkt.metadata(), private_data.size());
 
   pkt.adj(kEthernetBytes);
   rte_mbuf *mbufs[kMaxIpv6Fragments]{};
@@ -233,7 +233,7 @@ bool FragmentIpv6(bess::PacketHandle input, struct rte_mempool *pool,
     // DPDK 25.11 and 26.11 write id 0 in __fill_ipv6hdr_frag; the source must
     // put a nonzero, per-datagram id into every fragment (RFC 8200 4.5).
     Put32(frag_frame + kEthernetBytes + kIpv6Bytes + 4, fragment_id);
-    std::memcpy(rte_mbuf_to_priv(m), metadata.data(), metadata.size());
+    std::memcpy(rte_mbuf_to_priv(m), private_data.data(), private_data.size());
     out[attached++] = m;
   }
   if (!ok) {
