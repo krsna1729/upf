@@ -16,8 +16,8 @@ import (
 	"github.com/krsna1729/upf/internal/bess"
 )
 
-// liveConfig is the graph deploy/session-live.yaml deploys: the module names,
-// exactly as a deployment spells them.
+// liveConfig is the session-live lane's graph fixture with the module names
+// the graph spells; the appliance layouts map those roles onto their module.
 func liveConfig() Config {
 	cfg := testConfig()
 	if liveAppliance() {
@@ -99,8 +99,8 @@ func liveNextHopsResource() string {
 // writes, and it commits all of it or none of it. Nothing here is recorded:
 // a message the daemon does not accept fails the test with what it said.
 //
-// ci/session-live.sh starts the daemon, applies deploy/session-live.yaml and
-// runs this test with UPF_BESS_TARGET set.
+// ci/session-live.sh starts the daemon, applies the selected target fixture
+// and runs this test with UPF_BESS_TARGET set.
 func TestLiveSessionProgramsTheDaemon(t *testing.T) {
 	target := os.Getenv("UPF_BESS_TARGET")
 	if target == "" {

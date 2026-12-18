@@ -1614,11 +1614,13 @@ routing adds a fixed **100.3 MiB per route domain** in `bessd`).
   `deploy/smoke-gtpu.yaml`, and checks the decapsulated frame, the TEID in
   metadata, the drop of a TEID no rule names, and the encapsulated outer headers
   against the log's packet dumps.
-- `ci/session-live.sh` — the control path against a real daemon:
-  `deploy/session-live.yaml` is the graph, and the Go test it runs programs a
-  whole session into the running `bessd` through the SDK (establish, retransmit,
-  modify, delete, retransmit the delete). Every message is built from the
-  daemon's own schema, so a key or value it does not accept fails the test with
+- `ci/session-live.sh` — the control path against a real daemon on graph,
+  appliance and session-major; `deploy/session-live.yaml` is the graph fixture
+  and the appliance layouts use their session-path fixtures, and the Go tests
+  it runs program a whole session into the running `bessd` through the SDK
+  (establish, retransmit, modify, delete, retransmit the delete). Every message
+  is built from the daemon's own schema, so a key or value it does not accept
+  fails the test with
   what it said -- the class of mistake no recorder catches, and the one this
   layer made (an F-TEID keyed as a dense id).
 - `ci/bench-chain.sh` — the plugin's arms for the perf tool: a GTP-U decap or

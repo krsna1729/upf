@@ -5,6 +5,7 @@ package session
 import (
 	"context"
 	"log/slog"
+	"net"
 	"os"
 	"testing"
 	"time"
@@ -14,6 +15,129 @@ import (
 
 	"github.com/krsna1729/upf/internal/bess"
 )
+
+// TestLiveTwoQERsComposeOneMeterStack sends two QERs on one PDR through the
+// real compiler and daemon on every target. The PDR names QER 1 on both its
+// uplink and downlink rules and QER 2 only on uplink, so QER 1 is the
+// session's shared bucket and QER 2 the flow bucket: the rule result carries
+// both meter ids in that order and the two-level meter must enforce each. A
+// fresh session is used for each ordering so a spent bucket from the previous
+// case cannot mask a missing level.
+func TestLiveTwoQERsComposeOneMeterStack(t *testing.T) {
+	target := os.Getenv("UPF_BESS_TARGET")
+	if target == "" {
+		t.Skip("set UPF_BESS_TARGET (ci/session-path.sh does) to run against a live bessd")
+	}
+	ctx := context.Background()
+	client, err := bess.Dial(ctx, target)
+	if err != nil {
+		t.Fatalf("dialing %s: %v", target, err)
+	}
+	defer client.Close()
+	if err := client.Refresh(ctx); err != nil {
+		t.Fatalf("reading the daemon's schema: %v", err)
+	}
+	cfg := liveConfig()
+	c := New(cfg, client, quietLogger())
+	const generous = uint64(10_000_000)
+	const tiny = uint64(1)
+	qer := func(id uint32, rate uint64) *ie.IE {
+		return ie.NewCreateQER(ie.NewQERID(id),
+			ie.NewGateStatus(ie.GateStatusOpen, ie.GateStatusOpen),
+			ie.NewMBR(rate, rate))
+	}
+	establish := func(seid uint64, q1, q2 *ie.IE) uint64 {
+		resp := c.Establish(twoQERPathEstablishment(seid, q1, q2)).(*message.SessionEstablishmentResponse)
+		if got := cause(t, resp); got != ie.CauseRequestAccepted {
+			t.Fatalf("establishment cause %d", got)
+		}
+		return upFSEID(t, resp)
+	}
+	drop := func(seid uint64) {
+		if got := cause(t, c.Delete(message.NewSessionDeletionRequest(0, 0, seid, 2, 0))); got != ie.CauseRequestAccepted {
+			t.Fatalf("deletion cause %d", got)
+		}
+	}
+
+	// Both levels generous: the session carries traffic, so the drops below
+	// cannot be blamed on a session that never matched.
+	seid := establish(0x7501, qer(1, generous), qer(2, generous))
+	before := gatePackets(t, ctx, client, "mt_ul")
+	waitUntil(t, func() bool { return gatePackets(t, ctx, client, "mt_ul") > before },
+		func() string { return "the two-QER session never carried a packet" })
+	drop(seid)
+
+	expectDropped := func(seid uint64, what string) {
+		t.Helper()
+		// Open the window once the worker has classified past the commit, as
+		// TestLivePacketRateStopsTheTraffic does: a batch already past the
+		// classifier leaves with the old rule.
+		fence := gatePackets(t, ctx, client, "src_up")
+		var moved float64
+		waitUntil(t, func() bool {
+			moved = gatePackets(t, ctx, client, "src_up")
+			return moved > fence
+		}, func() string { return "src_up stopped producing packets" })
+		forwarded := gatePackets(t, ctx, client, "mt_ul")
+		produced := waitForSource(t, ctx, client, "src_up")
+		if after := gatePackets(t, ctx, client, "mt_ul"); after != forwarded {
+			t.Errorf("%s: %v packets passed the meter while the source produced %v",
+				what, after-forwarded, produced)
+		}
+		drop(seid)
+	}
+
+	// Shared bucket tiny, flow bucket generous: the shared level must drop.
+	seid = establish(0x7502, qer(1, tiny), qer(2, generous))
+	expectDropped(seid, "shared QER level")
+
+	// Flow bucket tiny, shared bucket generous: the own level must drop.
+	seid = establish(0x7503, qer(1, generous), qer(2, tiny))
+	expectDropped(seid, "flow QER level")
+}
+
+func twoQERPathEstablishment(cpSEID uint64, q1, q2 *ie.IE) *message.SessionEstablishmentRequest {
+	return message.NewSessionEstablishmentRequest(0, 0, cpSEID, 1, 0,
+		ie.NewNodeID("", "", "smf"),
+		ie.NewFSEID(cpSEID, nil, nil),
+		ie.NewCreatePDR(
+			ie.NewPDRID(1),
+			ie.NewPrecedence(100),
+			ie.NewPDI(
+				ie.NewSourceInterface(ie.SrcInterfaceAccess),
+				ie.NewFTEID(0x01, pathUpTEID, net.ParseIP("192.0.2.1"), nil, 0),
+				ie.NewUEIPAddress(0x02, "10.45.0.2", "", 0, 0),
+			),
+			ie.NewFARID(1),
+			ie.NewQERID(1),
+			ie.NewQERID(2),
+		),
+		ie.NewCreatePDR(
+			ie.NewPDRID(2),
+			ie.NewPrecedence(100),
+			ie.NewPDI(
+				ie.NewSourceInterface(ie.SrcInterfaceCore),
+				ie.NewUEIPAddress(0x06, "10.45.0.2", "", 0, 0),
+				ie.NewSDFFilter("permit out udp from any to assigned 53", "", "", "", 0),
+			),
+			ie.NewFARID(2),
+			ie.NewQERID(1),
+		),
+		ie.NewCreateFAR(
+			ie.NewFARID(1),
+			ie.NewApplyAction(applyForw),
+			ie.NewForwardingParameters(ie.NewDestinationInterface(ie.DstInterfaceCore)),
+		),
+		ie.NewCreateFAR(
+			ie.NewFARID(2),
+			ie.NewApplyAction(applyForw),
+			ie.NewForwardingParameters(
+				ie.NewDestinationInterface(ie.DstInterfaceAccess),
+				ie.NewOuterHeaderCreation(0x0100, pathDownTEID, "10.20.30.2", "", 0, 0, 0),
+			),
+		),
+		q1, q2)
+}
 
 // TestLiveGBRSplitsTheMeter is finding 6's GBR half with nothing faked: the
 // lane's graph meters the uplink with a two-rate three-colour meter whose

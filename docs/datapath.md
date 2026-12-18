@@ -322,47 +322,6 @@ Correlation ID in the compiler, so upfd never emits shared meters although
 the module supports them; a per-session stride size; graph-only test lanes
 listed under "Target parity and graph-only exemptions."
 
-## Target parity and graph-only exemptions
-
-Critical session behavior is implemented and exercised on all three targets:
-- **QERs, meters and packet rates**: `ci/session-path.sh` runs the GBR split,
-  directional QER meter and packet-rate tests on graph, appliance and
-  session-major; `ci/session-live.sh` runs the session lifecycle on all three;
-  `ci/session-report.sh` runs URR reporting on all three.
-- **Routing and forwarding**: `ci/session-path.sh` covers the hop path;
-  `ci/route-path.sh` covers destination-mode routing and TTL;
-  `ci/session-instances.sh` covers multiple network instances and exits;
-  `ci/gtpu-path-echo.sh` covers the routed transport path. Both appliance
-  layouts carry the same `OUTPUT`, `ENCAP` and `REINJECT_DL` next-hop actions
-  and internal/transport routers as the graph.
-- **Buffering and error paths**: `ci/buffer-path.sh` runs on all three targets;
-  error indication, End Marker tracking and relay are part of the same
-  appliance module commands and are covered by the all-target lanes above.
-
-Graph-only lanes are deliberate test-composition exemptions, not missing
-target features:
-- `ci/meter-compose.sh`: isolated `Meter(levels: 2)` composition probe; the
-  integrated QER/meter tests above run on all targets.
-- `ci/atsss-steer.sh`: isolated `AtsssSteer` module windows; the appliance
-  modules enable ATSSS internally and the same policy/health state is part of
-  their session path.
-- `ci/smoke-gtpu.sh`: byte-level single-module admission/decap/echo/encap
-  probe; the all-target packet lanes cover the equivalent data paths.
-- `ci/iface-path.sh`: graph-wiring matrix for the interface grammar. Its driver
-  observes graph module gates (`rt`, `arp_n6`, `decap0`, `em_relay`) that have
-  no separate appliance module; the shared compiler enforces the same grammar
-  and the appliance next-hop classes cover the same egress actions. Keeping
-  this driver graph-only avoids baking graph module names into appliance
-  metrics; it remains the reference for every Source/Destination Interface
-  combination.
-- `ci/veth-port.sh`, `ci/veth-transport.sh`, `ci/veth-layouts.sh`: root-only
-  veth/PMD and production-graph layout lanes; the appliance layouts are driven
-  over socket fixtures by the all-target lanes and on two workers by
-  `ci/multiworker.sh`.
-- Custom PDR key field selection is graph-only (`docs/datapath.md` limits):
-  appliance PDR keys are fixed normalized layouts, while every 3GPP PDR
-  matching input is supported and QER/meters/routing remain at parity.
-
 **Replacement scope.** The session resource is the session-major appliance's
 atomic unit, and no generic `ReplaceScope` wraps it. Its two-version stride
 already gives the per-session old-or-new action configuration; the rule set's
@@ -376,8 +335,55 @@ Evidence: `upf_appliance_sessions_test` (the store driven through
 Reserve/Publish while a reader thread classifies: no mixed version, no miss,
 no lost count or refilled bucket across 2000 rewrites; built only when the
 vendored `build/bess/fast` has `libbess_meter.a`, which bess-dev-static does
-not ship) and `ci/session-path.sh`, `ci/n4-path.sh`, `ci/session-report.sh`, `ci/session-live.sh`
-with `UPF_TARGET=session-major`.
+not ship) and `ci/session-path.sh`, `ci/n4-path.sh`, `ci/session-report.sh`,
+`ci/session-live.sh` with `UPF_TARGET=session-major`.
+
+## Target parity and graph-only exemptions
+
+Critical session behavior is implemented on all three targets and exercised
+by the all-target lanes:
+- **QERs, meters and packet rates**: `ci/session-path.sh` runs the GBR split,
+  directional QER meter, packet-rate and two-QER meter-stack tests on graph,
+  appliance and session-major; `ci/session-live.sh` runs the session lifecycle
+  on all three; `ci/session-report.sh` runs URR reporting on all three.
+- **Routing and forwarding**: `ci/session-path.sh` covers the hop path;
+  `ci/route-path.sh` covers destination-mode routing and TTL;
+  `ci/session-instances.sh` covers multiple network instances and exits;
+  `ci/gtpu-path-echo.sh` covers the routed transport path. Both appliance
+  layouts implement the same OUTPUT, ENCAP and REINJECT_DL next-hop actions and
+  internal/transport routers as the graph. OUTPUT and ENCAP are driven on all
+  targets; REINJECT_DL (5G VN re-injection) is implemented on the appliance
+  layouts but its packet proof is only the graph `iface-path` lane.
+- **Buffering and error paths**: `ci/buffer-path.sh` runs on all three targets;
+  error indication, End Marker tracking and relay are part of the same
+  appliance module commands and are covered by the all-target lanes above.
+
+Graph-only lanes are deliberate test-composition exemptions:
+- `ci/meter-compose.sh`: isolated `Meter(levels: 2)` module fixture. The
+  all-target `TestLiveTwoQERsComposeOneMeterStack` now exercises the same
+  two-QER stack through the compiler and real PFCP; the graph fixture remains
+  as the direct module probe.
+- `ci/atsss-steer.sh`: isolated `AtsssSteer` module windows; the appliance
+  modules enable ATSSS internally and their policy/health state is part of the
+  session path, but no all-target packet lane exercises MAR access selection.
+- `ci/smoke-gtpu.sh`: byte-level single-module admission/decap/echo/encap
+  probe; the all-target packet lanes cover the equivalent data paths.
+- `ci/iface-path.sh`: graph-wiring matrix for the interface grammar. Its driver
+  observes graph module gates (`rt`, `arp_n6`, `decap0`, `em_relay`) that have
+  no separate appliance module. The shared compiler enforces the same grammar
+  and the appliance next-hop classes cover the same egress actions, but the
+  graph lane remains the packet proof for ULCL, N19, Mode 4 transit, Mode 6
+  forwarding and REINJECT_DL; no appliance fixture exists for those
+  combinations yet.
+- `ci/veth-port.sh`, `ci/veth-transport.sh`, `ci/veth-layouts.sh`: root-only
+  veth/PMD and production-graph layout lanes; the appliance layouts are driven
+  by socket fixtures in the all-target lanes and on two workers by
+  `ci/multiworker.sh`. Dynamic ARP/ND resolution, neighbor MAC changes,
+  unreachable gateway behavior and outer IPv6 fragmentation are not proven by
+  an appliance-specific lane.
+- Custom PDR key field selection is graph-only (Limits above): appliance PDR
+  keys are fixed normalized layouts, while every 3GPP PDR matching input is
+  supported.
 
 ## The graph
 
