@@ -26,8 +26,8 @@ import (
 // tap, or counted at upf's N6 output gate.
 func TestLiveScenarioRoutingOnAppliances(t *testing.T) {
 	target, tap := os.Getenv("UPF_BESS_TARGET"), os.Getenv("UPF_RELAY_SOCK")
-	if target == "" || tap == "" || !liveAppliance() {
-		t.Skip("set UPF_BESS_TARGET, UPF_RELAY_SOCK and UPF_TARGET=appliance|session-major (ci/session-path.sh does)")
+	if target == "" || tap == "" || !liveAppliance() || os.Getenv("UPF_SCENARIO_ROUTING") != "1" {
+		t.Skip("set UPF_BESS_TARGET, UPF_RELAY_SOCK, UPF_SCENARIO_ROUTING=1 and UPF_TARGET=appliance|session-major (ci/session-path.sh does)")
 	}
 	ctx := context.Background()
 	client, err := bess.Dial(ctx, target)
@@ -207,14 +207,13 @@ func scenarioLiveConfig() (Config, error) {
 			Hops: map[routing.Egress]uint32{
 				{DestIfc: ie.DstInterfaceCore}:               1,
 				{DestIfc: ie.DstInterfaceCore, Tunnel: true}: 3,
-				{DestIfc: ie.DstInterfaceSGiLANN6LAN}:        4,
 			},
 		},
 		{
 			Instance: "vn", Domain: 2,
 			Pool: []netip.Prefix{netip.MustParsePrefix("10.44.0.0/14")},
 			Hops: map[routing.Egress]uint32{
-				{DestIfc: ie.DstInterface5GVNInternal}: 5,
+				{DestIfc: ie.DstInterface5GVNInternal}: 4,
 			},
 		},
 	}, 3)

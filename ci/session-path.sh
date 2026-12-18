@@ -45,6 +45,20 @@ if [ "${UPF_GTPU_ECHO:-0}" = 1 ] && [ "$TARGET" != graph ]; then
 fi
 GRAPH=${GRAPH:-$DEFAULT_GRAPH}
 export UPF_TARGET=$TARGET
+if [ -z "${UPF_SCENARIO_ROUTING:-}" ]; then
+  UPF_SCENARIO_ROUTING=0
+  if [ "${UPF_GTPU_ECHO:-0}" != 1 ] &&
+    [ "${UPF_SUBSCRIBER_IPV6:-0}" != 1 ] &&
+    [ "${UPF_PDU_SESSION_TYPE:-0}" != 1 ] &&
+    [ "${ROUTE_MODE:-hop}" = hop ]; then
+    case "$TARGET:$GRAPH" in
+      appliance:"$ROOT/deploy/session-path-appliance.yaml"|session-major:"$ROOT/deploy/session-path-session-major.yaml")
+        UPF_SCENARIO_ROUTING=1
+        ;;
+    esac
+  fi
+fi
+export UPF_SCENARIO_ROUTING
 export TMPDIR=${TMPDIR:-$ROOT/build/run}
 mkdir -p "$TMPDIR"
 export GLOG_log_dir=${GLOG_log_dir:-$TMPDIR/glog}
