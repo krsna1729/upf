@@ -205,7 +205,8 @@ Run the lane that proves the path you touched:
 | lane | what it proves |
 |---|---|
 | `ci/smoke-gtpu.sh` | decap, encap, echo reply, Error Indication; QFI and DSCP bytes |
-| `ci/session-path.sh` | one session programmed over the SDK; both chains and the End Marker byte-checked |
+| `ci/session-path.sh` | one session programmed over the SDK; both chains and the End Marker byte-checked, on all three targets |
+| `ci/session-live.sh` | session lifecycle, restart sweep, shared records and directional QER/rate deletion against a live daemon, on all three targets |
 | `ci/multiworker.sh` | both appliance layouts on two workers: `session-path` plus the buffering live cases, with `src_dn` on worker 1 |
 | `ci/route-path.sh` | the same session with the inner Router in destination mode on all three targets: the FIB, not the action's hop, picks the exit |
 | `ci/n4-path.sh` | PFCP message → compiler → one transaction → packets; restart and checkpoint replay |
@@ -224,8 +225,11 @@ Run the lane that proves the path you touched:
 Push and pull request checks and the nightly run execute `ci/session-path.sh`,
 `ci/n4-path.sh` and `ci/session-report.sh` for `UPF_TARGET=graph`, `appliance`
 and `session-major`; `ci/route-path.sh`, `ci/session-instances.sh`,
-`ci/gtpu-path-echo.sh`, `ci/pdu-session-type.sh`, `ci/subscriber-ipv6.sh` and
-`ci/buffer-path.sh` loop the three targets themselves.
+`ci/gtpu-path-echo.sh`, `ci/pdu-session-type.sh`, `ci/subscriber-ipv6.sh`,
+`ci/buffer-path.sh` and `ci/session-live.sh` loop the three targets themselves.
+Graph-only module/veth probes (`meter-compose`, `atsss-steer`, `smoke-gtpu`,
+`iface-path`, `veth-*`) are listed under "Target parity and graph-only
+exemptions" in `docs/datapath.md`; QERs, meters and routing run on all targets.
 The weekly evidence run includes the root-only veth lanes; they do not run
 on pushes, pull requests or the nightly run.
 

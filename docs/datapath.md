@@ -62,11 +62,12 @@ run from the repository root (substitute the deployed addresses):
 The behavioral lanes choose `UPF_TARGET=graph` (default), `UPF_TARGET=appliance`
 or `UPF_TARGET=session-major` for `ci/session-path.sh`, `ci/n4-path.sh` and
 `ci/session-report.sh`. `ci/route-path.sh`, `ci/session-instances.sh`,
-`ci/gtpu-path-echo.sh`, `ci/pdu-session-type.sh`, `ci/subscriber-ipv6.sh` and
-`ci/buffer-path.sh` run every target themselves. `STAGE`, `PLUG`, `DPDK_LIB`,
-`GO` and `TMPDIR` remain overrides. The appliance and session-major fixtures
-(`deploy/session-path-appliance.yaml` and `deploy/session-path-session-major.yaml`)
-use external Sources, Rewrites, Dumps and Sinks, not appliance internals.
+`ci/gtpu-path-echo.sh`, `ci/pdu-session-type.sh`, `ci/subscriber-ipv6.sh`,
+`ci/buffer-path.sh` and `ci/session-live.sh` run every target themselves.
+`STAGE`, `PLUG`, `DPDK_LIB`, `GO` and `TMPDIR` remain overrides. The appliance
+and session-major fixtures (`deploy/session-path-appliance.yaml` and
+`deploy/session-path-session-major.yaml`) use external Sources, Rewrites,
+Dumps and Sinks, not appliance internals.
 The graph exposes the pre-routing decap frame; both appliance layouts check
 the preserved UDP payload at N6 instead. The GBR color-split assertion reads
 `bess_upf_meter_packets_total` with `direction=ul` and `color=green|yellow|red`
@@ -318,8 +319,49 @@ Not provided: atomic replacement of a session's whole rule *set* (a packet
 can match a transitional winner among overlapping rules whose keys or
 priorities change during the commit, as in graph and appliance); QER
 Correlation ID in the compiler, so upfd never emits shared meters although
-the module supports them; a per-session stride size; the `iface-path` and
-`veth-layouts` lanes, which only know graph compositions.
+the module supports them; a per-session stride size; graph-only test lanes
+listed under "Target parity and graph-only exemptions."
+
+## Target parity and graph-only exemptions
+
+Critical session behavior is implemented and exercised on all three targets:
+- **QERs, meters and packet rates**: `ci/session-path.sh` runs the GBR split,
+  directional QER meter and packet-rate tests on graph, appliance and
+  session-major; `ci/session-live.sh` runs the session lifecycle on all three;
+  `ci/session-report.sh` runs URR reporting on all three.
+- **Routing and forwarding**: `ci/session-path.sh` covers the hop path;
+  `ci/route-path.sh` covers destination-mode routing and TTL;
+  `ci/session-instances.sh` covers multiple network instances and exits;
+  `ci/gtpu-path-echo.sh` covers the routed transport path. Both appliance
+  layouts carry the same `OUTPUT`, `ENCAP` and `REINJECT_DL` next-hop actions
+  and internal/transport routers as the graph.
+- **Buffering and error paths**: `ci/buffer-path.sh` runs on all three targets;
+  error indication, End Marker tracking and relay are part of the same
+  appliance module commands and are covered by the all-target lanes above.
+
+Graph-only lanes are deliberate test-composition exemptions, not missing
+target features:
+- `ci/meter-compose.sh`: isolated `Meter(levels: 2)` composition probe; the
+  integrated QER/meter tests above run on all targets.
+- `ci/atsss-steer.sh`: isolated `AtsssSteer` module windows; the appliance
+  modules enable ATSSS internally and the same policy/health state is part of
+  their session path.
+- `ci/smoke-gtpu.sh`: byte-level single-module admission/decap/echo/encap
+  probe; the all-target packet lanes cover the equivalent data paths.
+- `ci/iface-path.sh`: graph-wiring matrix for the interface grammar. Its driver
+  observes graph module gates (`rt`, `arp_n6`, `decap0`, `em_relay`) that have
+  no separate appliance module; the shared compiler enforces the same grammar
+  and the appliance next-hop classes cover the same egress actions. Keeping
+  this driver graph-only avoids baking graph module names into appliance
+  metrics; it remains the reference for every Source/Destination Interface
+  combination.
+- `ci/veth-port.sh`, `ci/veth-transport.sh`, `ci/veth-layouts.sh`: root-only
+  veth/PMD and production-graph layout lanes; the appliance layouts are driven
+  over socket fixtures by the all-target lanes and on two workers by
+  `ci/multiworker.sh`.
+- Custom PDR key field selection is graph-only (`docs/datapath.md` limits):
+  appliance PDR keys are fixed normalized layouts, while every 3GPP PDR
+  matching input is supported and QER/meters/routing remain at parity.
 
 **Replacement scope.** The session resource is the session-major appliance's
 atomic unit, and no generic `ReplaceScope` wraps it. Its two-version stride
@@ -334,7 +376,7 @@ Evidence: `upf_appliance_sessions_test` (the store driven through
 Reserve/Publish while a reader thread classifies: no mixed version, no miss,
 no lost count or refilled bucket across 2000 rewrites; built only when the
 vendored `build/bess/fast` has `libbess_meter.a`, which bess-dev-static does
-not ship) and `ci/session-path.sh`, `ci/n4-path.sh`, `ci/session-report.sh`
+not ship) and `ci/session-path.sh`, `ci/n4-path.sh`, `ci/session-report.sh`, `ci/session-live.sh`
 with `UPF_TARGET=session-major`.
 
 ## The graph
@@ -412,7 +454,7 @@ attachment); synthetic graphs dump it for byte checks.
 |---|---|---|
 | `deploy/upf.yaml` | the deployment | N3/N6 PMD ports; N3/N9 Vif on the N3 port and N6 Vif on N6; endpoint-scoped decap; N6 ARP responder; inner and post-encap Routers; outer IPv6 fragmentation (`frag_v6`); dynamic ARP/ND; domain-specific End Marker sockets; no buffering branch |
 | `deploy/session-path.yaml` | `ci/session-path.sh`, `ci/n4-path.sh`, `ci/session-report.sh`, `ci/pdu-session-type.sh` | packet and control-plane fixture with decap admission, PDR chains, N6 ARP/Vif, Dumps, and End Marker byte checks; the PDU Session Container lane renders in an N3 egress tap (`ci/pdu-type-graph.py`) |
-| `deploy/session-live.yaml` | `ci/session-live.sh` | session resources and transactions only; no packet sources |
+| `deploy/session-live.yaml` | `ci/session-live.sh` | session resources and transactions only, no packet sources; the appliance layouts use their session-path fixtures |
 | `deploy/session-instances.yaml` | `ci/session-instances.sh` | multiple network instances in one compiler and graph |
 | `deploy/session-instances-appliance.yaml`, `deploy/session-instances-session-major.yaml` | `ci/session-instances.sh` | the same two-instance lane on the appliance layouts, with the module's internal decap, PDR, meter, counter and inner router |
 | `deploy/path-echo-appliance.yaml`, `deploy/path-echo-session-major.yaml` | `ci/gtpu-path-echo.sh` | a routed GTP-U path Echo round trip on the appliance layouts' transport router |

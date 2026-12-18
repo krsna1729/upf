@@ -76,6 +76,22 @@ func liveAppliance() bool {
 	return t == "appliance" || t == "session-major"
 }
 
+// The appliance exposes the deployment-owned ATSSS and inner-router tables
+// on its one module; the graph has separate modules.
+func liveAtsssModule() string {
+	if liveAppliance() {
+		return "upf"
+	}
+	return "atsss"
+}
+
+func liveNextHopsResource() string {
+	if liveAppliance() {
+		return "upf/next_hops"
+	}
+	return "rt/next_hops"
+}
+
 // TestLiveSessionProgramsTheDaemon runs the whole control path against a real
 // bessd with the plugin loaded: the compiler's transaction is built from the
 // daemon's own schema (every message named as the descriptor says, protobuf
@@ -199,13 +215,17 @@ func TestLiveStartupSweepErasesStaleSessions(t *testing.T) {
 	}
 	c := client
 	cfg := liveConfig()
-	cfg.Atsss = "atsss"
+	atsss := liveAtsssModule()
+	cfg.Atsss = atsss
+	health := atsss + "/health"
+	policies := atsss + "/policies"
+	hops := liveNextHopsResource()
 	health1 := bess.JSON(`{"health_id":1}`)
 	health2 := bess.JSON(`{"health_id":2}`)
 	if err := c.Apply(ctx,
-		bess.Change{Resource: "atsss/health", Key: health1, Value: bess.JSON(`{"available":true}`)},
-		bess.Change{Resource: "atsss/health", Key: health2, Value: bess.JSON(`{"available":true}`)},
-		bess.Change{Resource: "atsss/policies", Key: bess.JSON(`{"policy_id":1}`),
+		bess.Change{Resource: health, Key: health1, Value: bess.JSON(`{"available":true}`)},
+		bess.Change{Resource: health, Key: health2, Value: bess.JSON(`{"available":true}`)},
+		bess.Change{Resource: policies, Key: bess.JSON(`{"policy_id":1}`),
 			Value: bess.JSON(`{"access":[{"next_hop_id":1,"health_id":1},{"next_hop_id":2,"health_id":2}]}`)},
 	); err != nil {
 		t.Fatalf("seeding a stale ATSSS policy: %v", err)
@@ -247,28 +267,28 @@ func TestLiveStartupSweepErasesStaleSessions(t *testing.T) {
 			t.Errorf("%s holds %d entries after the sweep, want none", name, n)
 		}
 	}
-	state, err := c.Contents(ctx, "atsss/policies", "atsss/health")
+	state, err := c.Contents(ctx, policies, health)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(state["atsss/policies"]) != 0 || len(state["atsss/health"]) != 2 {
-		t.Fatalf("after sweep: policies %v, deployment health %v", state["atsss/policies"], state["atsss/health"])
+	if len(state[policies]) != 0 || len(state[health]) != 2 {
+		t.Fatalf("after sweep: policies %v, deployment health %v", state[policies], state[health])
 	}
 	if err := c.Apply(ctx,
-		bess.Change{Resource: "atsss/health", Key: health1},
-		bess.Change{Resource: "atsss/health", Key: health2},
+		bess.Change{Resource: health, Key: health1},
+		bess.Change{Resource: health, Key: health2},
 	); err != nil {
 		t.Fatalf("removing fixture health entries: %v", err)
 	}
 
-	// The sweep takes out sessions, not the deployment: the graph's own next
-	// hops are not a session's resource and survive.
-	hops, err := c.Contents(ctx, "rt/next_hops")
+	// The sweep takes out sessions, not the deployment: the deployment's own
+	// next hops are not a session's resource and survive.
+	next, err := c.Contents(ctx, hops)
 	if err != nil {
-		t.Fatalf("reading the graph's next hops: %v", err)
+		t.Fatalf("reading the deployment's next hops: %v", err)
 	}
-	if len(hops["rt/next_hops"]) == 0 {
-		t.Error("the sweep erased the graph's own next hops")
+	if len(next[hops]) == 0 {
+		t.Errorf("the sweep erased the deployment's own next hops")
 	}
 }
 
