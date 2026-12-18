@@ -350,10 +350,12 @@ by the all-target lanes:
   `ci/route-path.sh` covers destination-mode routing and TTL;
   `ci/session-instances.sh` covers multiple network instances and exits;
   `ci/gtpu-path-echo.sh` covers the routed transport path. Both appliance
-  layouts implement the same OUTPUT, ENCAP and REINJECT_DL next-hop actions and
-  internal/transport routers as the graph. OUTPUT and ENCAP are driven on all
-  targets; REINJECT_DL (5G VN re-injection) is implemented on the appliance
-  layouts but its packet proof is only the graph `iface-path` lane.
+  layouts implement OUTPUT, ENCAP and REINJECT_DL next-hop actions and the
+  internal/transport routers; `TestLiveScenarioRoutingOnAppliances` drives
+  UL CL (N6 and N9 branches), Mode 4 N9-to-N9 transit, 5G VN S4->S5
+  re-injection, N19 both ways, and Mode 6 forwarding and target downlink switch
+  on appliance and session-major. The graph's `iface-path` lane covers the full
+  Source/Destination Interface grammar matrix.
 - **Buffering and error paths**: `ci/buffer-path.sh` runs on all three targets;
   error indication, End Marker tracking and relay are part of the same
   appliance module commands and are covered by the all-target lanes above.
@@ -370,13 +372,12 @@ Graph-only lanes are deliberate test-composition exemptions:
   this graph lane.
 - `ci/smoke-gtpu.sh`: byte-level single-module admission/decap/echo/encap
   probe; the all-target packet lanes cover the equivalent data paths.
-- `ci/iface-path.sh`: graph-wiring matrix for the interface grammar. Its driver
-  observes graph module gates (`rt`, `arp_n6`, `decap0`, `em_relay`) that have
-  no separate appliance module. The shared compiler enforces the same grammar
-  and the appliance next-hop classes cover the same egress actions, but the
-  graph lane remains the packet proof for ULCL, N19, Mode 4 transit, Mode 6
-  forwarding and REINJECT_DL; no appliance fixture exists for those
-  combinations yet.
+- `ci/iface-path.sh`: graph-wiring matrix for the interface grammar and its
+  exact module gate/ARP byte checks. Its driver observes graph module gates
+  (`rt`, `arp_n6`, `decap0`, `em_relay`) that have no separate appliance
+  module. The shared compiler enforces the same grammar and the appliance
+  routing scenarios are covered by `TestLiveScenarioRoutingOnAppliances`; the
+  graph lane remains the exhaustive grammar and ARP matrix.
 - `ci/veth-port.sh`, `ci/veth-transport.sh`, `ci/veth-layouts.sh`: root-only
   veth/PMD and production-graph layout lanes; the appliance layouts are driven
   by socket fixtures in the all-target lanes and on two workers by
