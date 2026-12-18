@@ -360,12 +360,14 @@ by the all-target lanes:
 
 Graph-only lanes are deliberate test-composition exemptions:
 - `ci/meter-compose.sh`: isolated `Meter(levels: 2)` module fixture. The
-  all-target `TestLiveTwoQERsComposeOneMeterStack` now exercises the same
-  two-QER stack through the compiler and real PFCP; the graph fixture remains
-  as the direct module probe.
+  all-target `TestLiveTwoQERsComposeOneMeterStack` exercises the same two-QER
+  stack through the compiler and real PFCP; the graph fixture remains as the
+  direct module probe.
 - `ci/atsss-steer.sh`: isolated `AtsssSteer` module windows; the appliance
   modules enable ATSSS internally and their policy/health state is part of the
-  session path, but no all-target packet lane exercises MAR access selection.
+  session path. MAR access selection is exercised on all targets by
+  `ci/pdu-session-type.sh`; health-driven access failover is proven only by
+  this graph lane.
 - `ci/smoke-gtpu.sh`: byte-level single-module admission/decap/echo/encap
   probe; the all-target packet lanes cover the equivalent data paths.
 - `ci/iface-path.sh`: graph-wiring matrix for the interface grammar. Its driver

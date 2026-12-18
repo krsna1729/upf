@@ -1620,9 +1620,8 @@ routing adds a fixed **100.3 MiB per route domain** in `bessd`).
   it runs program a whole session into the running `bessd` through the SDK
   (establish, retransmit, modify, delete, retransmit the delete). Every message
   is built from the daemon's own schema, so a key or value it does not accept
-  fails the test with
-  what it said -- the class of mistake no recorder catches, and the one this
-  layer made (an F-TEID keyed as a dense id).
+  fails the test with what it said -- the class of mistake no recorder catches,
+  and the one this layer made (an F-TEID keyed as a dense id).
 - `ci/bench-chain.sh` — the plugin's arms for the perf tool: a GTP-U decap or
   encap arm is not BESS's number to take.
 - `ci/iface-path.sh` + `ci/ifacepath` (`deploy/iface-path.yaml`) — the interface
