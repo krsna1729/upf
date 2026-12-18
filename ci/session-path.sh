@@ -45,6 +45,20 @@ if [ "${UPF_GTPU_ECHO:-0}" = 1 ] && [ "$TARGET" != graph ]; then
 fi
 GRAPH=${GRAPH:-$DEFAULT_GRAPH}
 export UPF_TARGET=$TARGET
+if [ -z "${UPF_SCENARIO_ROUTING:-}" ]; then
+  UPF_SCENARIO_ROUTING=0
+  if [ "${UPF_GTPU_ECHO:-0}" != 1 ] &&
+    [ "${UPF_SUBSCRIBER_IPV6:-0}" != 1 ] &&
+    [ "${UPF_PDU_SESSION_TYPE:-0}" != 1 ] &&
+    [ "${ROUTE_MODE:-hop}" = hop ]; then
+    case "$TARGET:$GRAPH" in
+      appliance:"$ROOT/deploy/session-path-appliance.yaml"|session-major:"$ROOT/deploy/session-path-session-major.yaml")
+        UPF_SCENARIO_ROUTING=1
+        ;;
+    esac
+  fi
+fi
+export UPF_SCENARIO_ROUTING
 export TMPDIR=${TMPDIR:-$ROOT/build/run}
 mkdir -p "$TMPDIR"
 export GLOG_log_dir=${GLOG_log_dir:-$TMPDIR/glog}
@@ -150,7 +164,7 @@ if [ "${UPF_PDU_SESSION_TYPE:-0}" = 1 ]; then
   exit 0
 fi
 MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} UPF_BESS_TARGET=$SERVER UPF_END_MARKER_SOCK=$MARKER_SOCK UPF_RELAY_SOCK=$RELAY_SOCK UPF_ROUTE_MODE=${ROUTE_MODE:-hop} \
-  $GO test "${GO_TEST_EXEC[@]}" ./internal/session/ -run 'TestLiveSessionCarriesPackets.*|TestLiveSessionCarriesNothingOutsideAPortRange|TestLiveSessionCountsTheRulesATURReasures|TestLiveQuotaEvaluationStopsTheTraffic|TestLiveSessionSendsTheEndMarkerOnSNDEM|TestLiveErrorIndicationBecomesAnERIRReport|TestLiveEndMarkerBecomesAnEMRRReport|TestLiveEndMarkerIsRelayedBehindItsGPDUs|TestLiveGBRSplitsTheMeter|TestLiveQERDirectionalMetersRemainDeletable|TestLivePacketRateStopsTheTraffic' -count=1 -v
+  $GO test "${GO_TEST_EXEC[@]}" ./internal/session/ -run 'TestLiveSessionCarriesPackets.*|TestLiveSessionCarriesNothingOutsideAPortRange|TestLiveSessionCountsTheRulesATURReasures|TestLiveQuotaEvaluationStopsTheTraffic|TestLiveSessionSendsTheEndMarkerOnSNDEM|TestLiveErrorIndicationBecomesAnERIRReport|TestLiveEndMarkerBecomesAnEMRRReport|TestLiveEndMarkerIsRelayedBehindItsGPDUs|TestLiveGBRSplitsTheMeter|TestLiveQERDirectionalMetersRemainDeletable|TestLivePacketRateStopsTheTraffic|TestLiveTwoQERsComposeOneMeterStack|TestLiveScenarioRoutingOnAppliances' -count=1 -v
 
 # The packet half: the graph's Dumps in the daemon's log, per dump (the helper
 # is shared with ci/n4-path.sh; see its header for why a dump is scoped).

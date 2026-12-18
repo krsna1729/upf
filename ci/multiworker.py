@@ -4,9 +4,11 @@
 
 The appliance fixtures place every task on worker 0 and feed the single-worker
 Dump test modules directly downstream of the appliance.  A two-worker run
-therefore adds worker 1, places the downlink Source task there, raises
-counters.worker_planes to 2, and puts a Queue on each appliance output gate so
-the single-worker Dump modules stay on the queue task's worker.
+therefore adds worker 1, gives every task an explicit worker (BESS otherwise
+assigns unpinned tasks round-robin by module name, so adding a module moves
+the others), raises counters.worker_planes to 2, and puts a Queue on each
+appliance output gate so the single-worker Dump modules stay on the queue
+task's worker.
 """
 import os
 import sys
@@ -31,7 +33,14 @@ def main() -> int:
     workers.append({"wid": 1, "core": second_core})
 
     tasks = graph.setdefault("tasks", [])
-    tasks.append({"module": "src_dn", "task": 0, "wid": 1})
+    placed = {task["module"] for task in tasks}
+    for module, wid in [
+        ("cp_in", 0), ("relay_in", 1), ("upf", 1),
+        ("src_up", 0), ("src_dn", 1), ("src_err", 1), ("src_em", 0),
+        ("q_n6", 0), ("q_n3", 1),
+    ]:
+        if module not in placed:
+            tasks.append({"module": module, "task": 0, "wid": wid})
 
     graph["modules"].extend([
         {"name": "q_n6", "mclass": "Queue", "arg": {"size": 1024}},

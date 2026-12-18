@@ -53,7 +53,7 @@ trap cleanup EXIT
 python3 "$ROOT/ci/multiworker.py" "$SOURCE" "$RENDERED"
 
 # First phase: the complete packet lane and its Dumps.
-UPF_LANE=multiworker UPF_TARGET=$TARGET GRAPH=$RENDERED "$ROOT/ci/session-path.sh"
+UPF_LANE=multiworker UPF_SCENARIO_ROUTING=1 UPF_TARGET=$TARGET GRAPH=$RENDERED "$ROOT/ci/session-path.sh"
 
 # Second phase: a fresh daemon, buffering live cases on the same two-worker
 # layout. They run after the packet lane because they create sessions and the

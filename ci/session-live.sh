@@ -1,13 +1,13 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# Live test of the session layer: build the datapath plugin, start the staged
-# bessd with it, apply deploy/session-live.yaml, and run the Go test that
-# programs a whole session into the running daemon (establish, retransmit,
-# modify, delete) through the Go SDK -- every transaction built from the
-# daemon's own schema.
+# Live test of the session layer: start the staged bessd with the plugin,
+# apply the target's session fixture, and run the Go tests that program a whole
+# session into the running daemon (establish, retransmit, modify, delete)
+# through the Go SDK -- every transaction built from the daemon's own schema.
 #
-#   ci/session-live.sh                    # default stage: the main checkout's installed stage
+#   ci/session-live.sh                    # all three targets
+#   UPF_TARGET=appliance ci/session-live.sh
 #   STAGE=/some/prefix ci/session-live.sh # any installed bess-dev prefix
 #
 # The plugin must be built first (see README.md); the script uses
@@ -18,6 +18,19 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+if [ -z "${UPF_TARGET:-}" ]; then
+  for target in graph appliance; do
+    UPF_TARGET=$target "$0"
+  done
+  UPF_TARGET=session-major exec "$0"
+fi
+TARGET=$UPF_TARGET
+case "$TARGET" in
+  graph) DEFAULT_GRAPH=$ROOT/deploy/session-live.yaml ;;
+  appliance) DEFAULT_GRAPH=$ROOT/deploy/session-path-appliance.yaml ;;
+  session-major) DEFAULT_GRAPH=$ROOT/deploy/session-path-session-major.yaml ;;
+  *) echo "UPF_TARGET must be graph, appliance or session-major" >&2; exit 2 ;;
+esac
 . "$ROOT/ci/bess-env.sh"
 # Scratch under TMPDIR (default build/run), never /tmp (docs/engineering-guide.md).
 export TMPDIR=${TMPDIR:-$ROOT/build/run}
@@ -25,14 +38,21 @@ mkdir -p "$TMPDIR"
 export GLOG_log_dir=${GLOG_log_dir:-$TMPDIR/glog}
 mkdir -p "$GLOG_log_dir"
 PLUG=${PLUG:-$ROOT/datapath/build}
+GRAPH=${GRAPH:-$DEFAULT_GRAPH}
+export UPF_TARGET=$TARGET
 GO=${GO:-mise exec -- go}
 
 BESSCTL=$STAGE/bin/bessctl
 LOG=$(mktemp "$TMPDIR/upf-live-XXXXXX.log")
 PIDFILE=$(mktemp "$TMPDIR/upf-live-XXXXXX.pid")
+RENDERED=$TMPDIR/upf-live-$BESS_PORT.yaml
+MARKER_SOCK=$TMPDIR/end-marker-$BESS_PORT.sock
 
 bessd_start "$LOG" "$PIDFILE" || exit 1
-cleanup() { bessd_stop; }
+cleanup() {
+  bessd_stop
+  rm -f "$RENDERED" "$MARKER_SOCK" "$MARKER_SOCK".*
+}
 trap cleanup EXIT
 
 if ! bessd_wait 30 1; then
@@ -41,8 +61,9 @@ if ! bessd_wait 30 1; then
   exit 1
 fi
 
-"$BESSCTL" -s "$SERVER" validate "$ROOT/deploy/session-live.yaml" >/dev/null
-bessd_apply "$ROOT/deploy/session-live.yaml"
+sed "s|/tmp/upf-end-marker.sock|$MARKER_SOCK|" "$GRAPH" >"$RENDERED"
+"$BESSCTL" -s "$SERVER" validate "$RENDERED" >/dev/null
+bessd_apply "$RENDERED"
 
 # The test needs the Go toolchain CI pins; run it from the repository root so
 # the module and its workspace resolve.
