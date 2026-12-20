@@ -2,13 +2,16 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Add a second packet worker and buffer-safe output queues to a lane graph.
 
-The appliance fixtures place every task on worker 0 and feed the single-worker
-Dump test modules directly downstream of the appliance.  A two-worker run
-therefore replaces the fixture's worker with two, places every task (BESS
-otherwise assigns unpinned tasks round-robin by module name, so adding a
-module moves the others), raises counters.worker_planes to 2, and puts a Queue
-on each appliance output gate so the single-worker Dump modules stay on the
-queue task's worker.
+The fixtures place every task on worker 0 and feed the single-worker Dump
+test modules directly. A two-worker run therefore replaces the fixture's
+worker with two, places every task (BESS otherwise assigns unpinned tasks
+round-robin by module name, so adding a module moves the others), and puts a
+Queue in front of each Dump a packet from either worker can reach, so each
+Dump stays on its queue task's worker. On the appliances, it raises
+counters.worker_planes to 2 and queues each output gate. On the graph, a
+second uplink Source on worker 1 (src_up2, the same G-PDUs as src_up on
+worker 0) runs the uplink chain on both workers, so pr_ul and cnt_ul charge
+one quota from two workers; dump_u leaves the uplink chain.
 
 The fixture's Sources are free-running, and a packet one worker processes can
 leave on a gate whose Queue the other worker drains (an uplink packet that
@@ -32,8 +35,8 @@ import yaml
 
 
 # Per Source. The live tests' meters that must drop or turn yellow run at most
-# a few thousand bytes a second; four Sources at this rate are a fraction of
-# one worker's drain rate.
+# a few thousand bytes a second; the fixture's four or five Sources at this
+# rate are a fraction of one worker's drain rate.
 SOURCE_PACKETS_PER_SECOND = 50_000
 
 

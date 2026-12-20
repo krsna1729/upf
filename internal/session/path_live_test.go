@@ -392,6 +392,55 @@ func waitForSource(t *testing.T, ctx context.Context, client *bess.Client, sourc
 	return now - start
 }
 
+// uplinkSources reads the output counter of every Source that feeds the
+// uplink chain: src_up, and on the two-worker graph (ci/multiworker.sh)
+// src_up2, which sends the same G-PDUs from the other worker.
+func uplinkSources(t *testing.T, ctx context.Context, client *bess.Client) map[string]float64 {
+	t.Helper()
+	samples, err := client.SDK().Metrics(ctx)
+	if err != nil {
+		t.Fatalf("reading metrics: %v", err)
+	}
+	counts := map[string]float64{}
+	for _, s := range samples {
+		labels := s.GetLabels()
+		if s.GetName() == "bess_gate_packets_total" && labels["direction"] == "out" && labels["gate"] == "0" &&
+			(labels["module"] == "src_up" || labels["module"] == "src_up2") {
+			counts[labels["module"]] = s.GetValue()
+		}
+	}
+	if _, ok := counts["src_up"]; !ok {
+		t.Fatalf("the daemon reports no output counter for src_up")
+	}
+	return counts
+}
+
+// fenceUplinkBatches returns once every uplink Source has produced a batch
+// after the call. A commit publishes a rule and returns; it starts the grace
+// period that frees the old one without waiting for it
+// (TransactionEngine::Apply), so a batch already past the classifier leaves
+// through the chain with the rule it looked up -- one burst, seen whenever a
+// worker is preempted mid-batch. Each Source runs on one worker, and a worker
+// runs a source's batches one after another, so a count past the fence is a
+// later batch and every earlier one has left the chain; fencing every Source
+// covers every worker that feeds it.
+func fenceUplinkBatches(t *testing.T, ctx context.Context, client *bess.Client) {
+	t.Helper()
+	fence := uplinkSources(t, ctx, client)
+	var now map[string]float64
+	waitUntil(t, func() bool {
+		now = uplinkSources(t, ctx, client)
+		for source, before := range fence {
+			if now[source] <= before {
+				return false
+			}
+		}
+		return true
+	}, func() string {
+		return fmt.Sprintf("an uplink source stopped: %v, then %v packets", fence, now)
+	})
+}
+
 // waitForPackets waits until the module's output gate has counted a packet, or
 // fails with what that means: the source is running whether or not a session
 // exists, so a chain that never counts is a rule, an action, a meter, a route
@@ -548,23 +597,9 @@ func TestLiveQuotaEvaluationStopsTheTraffic(t *testing.T) {
 	// The enforcement reached the packet path: while the source produces
 	// sourceWindow more packets, the meter sees none of them.
 	//
-	// The window opens once the worker has finished every batch it classified
-	// before the commit. The commit publishes the drop and returns; it starts
-	// the grace period that frees the old rule without waiting for it
-	// (TransactionEngine::Apply), so a batch already past the classifier
-	// leaves through the meter with the rule it looked up -- one burst, seen
-	// whenever the worker is preempted mid-batch. That batch left the source
-	// before the commit, so it is in this reading; one worker runs a source's
-	// batches one after another, so a source count past it is a later batch,
-	// and every earlier one has left the meter.
-	fence := gatePackets(t, ctx, client, "src_up")
-	var moved float64
-	waitUntil(t, func() bool {
-		moved = gatePackets(t, ctx, client, "src_up")
-		return moved > fence
-	}, func() string {
-		return fmt.Sprintf("src_up stayed at %v packets: the graph's source stopped", moved)
-	})
+	// The window opens once every worker has finished every batch it
+	// classified before the commit (fenceUplinkBatches).
+	fenceUplinkBatches(t, ctx, client)
 	forwarded := gatePackets(t, ctx, client, "mt_ul")
 	produced := waitForSource(t, ctx, client, "src_up")
 	if forwardedAfter := gatePackets(t, ctx, client, "mt_ul"); forwardedAfter != forwarded {
