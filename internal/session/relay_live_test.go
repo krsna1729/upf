@@ -53,7 +53,7 @@ const (
 func TestLiveEndMarkerIsRelayedBehindItsGPDUs(t *testing.T) {
 	target, tap := os.Getenv("UPF_BESS_TARGET"), os.Getenv("UPF_RELAY_SOCK")
 	if target == "" || tap == "" {
-		t.Skip("set UPF_BESS_TARGET and UPF_RELAY_SOCK (ci/session-path.sh does for the appliance targets) to run against a live bessd")
+		t.Skip("set UPF_BESS_TARGET and UPF_RELAY_SOCK (ci/session-path.sh does on every target) to run against a live bessd")
 	}
 	ctx := context.Background()
 	client, err := bess.Dial(ctx, target)

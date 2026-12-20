@@ -76,6 +76,30 @@ def appliance(graph: dict, modules: dict) -> None:
     queue_into(graph, "n3_peer", "q_n3")
 
 
+def relay_per_worker(graph: dict) -> None:
+    """One End Marker relay Queue per worker, its task on that worker.
+
+    decap0's relays wait in em_relay for a later round so they leave behind
+    the G-PDUs their burst carried (deploy/upf.yaml). A Queue another worker
+    drains sends them while the relaying worker is still carrying those
+    G-PDUs, ahead of them; behind a WorkerSplit each worker's relays wait for
+    that worker's own next round.
+    """
+    graph["modules"] = [m for m in graph["modules"] if m["name"] != "em_relay"]
+    graph["modules"] += [{"name": "em_split", "mclass": "WorkerSplit"}] + [
+        {"name": f"em_relay_{wid}", "mclass": "Queue"} for wid in (0, 1)
+    ]
+    for edge in graph["connections"]:
+        if edge["downstream"] == "em_relay":
+            edge["downstream"] = "em_split"
+    graph["connections"] = [e for e in graph["connections"] if e["upstream"] != "em_relay"]
+    for wid in (0, 1):
+        graph["connections"] += [
+            {"upstream": "em_split", "downstream": f"em_relay_{wid}", "ogate": wid},
+            {"upstream": f"em_relay_{wid}", "downstream": "rt_transport"},
+        ]
+
+
 def module_graph(graph: dict, modules: dict) -> None:
     """The graph target: one uplink stream from each worker.
 
@@ -83,7 +107,9 @@ def module_graph(graph: dict, modules: dict) -> None:
     worker 0, so the uplink chain, its PacketRate and its UrrCount run on both
     workers and charge the same quotas. dump_u, a single-worker tap inside the
     uplink chain, is taken out (ci/session-path.sh checks the N6 exit instead);
-    the Dumps at the chains' ends get a Queue each.
+    the Dumps at the chains' ends get a Queue each. The relay tap
+    (ci/relay-tap-graph.py) reads on worker 1, and each worker relays End
+    Markers through its own Queue (relay_per_worker).
     """
     modules["src_up2"] = dict(modules["src_up"], name="src_up2")
     modules["rewrite_up2"] = dict(modules["rewrite_up"], name="rewrite_up2")
@@ -97,8 +123,9 @@ def module_graph(graph: dict, modules: dict) -> None:
         if edge["downstream"] == "dump_u":
             edge["downstream"] = "pdr_ul"
     graph["connections"] = [e for e in graph["connections"] if e["upstream"] != "dump_u"]
+    relay_per_worker(graph)
     place(graph,
-          {"cp_in": 0, "q_n6": 0, "q_n3": 1},
+          {"cp_in": 0, "q_n6": 0, "q_n3": 1, "relay_in": 1, "em_relay_0": 0, "em_relay_1": 1},
           {"src_up": 0, "src_up2": 1, "src_dn": 1, "src_err": 0, "src_em": 0})
     queue_into(graph, "dump_n6", "q_n6")
     queue_into(graph, "dump_d", "q_n3")

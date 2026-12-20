@@ -6,7 +6,8 @@
 # has its own fixture, ci/buffer-path.sh). ci/multiworker.py places the tasks:
 # on the appliances both workers feed the appliance's shared tables; on the
 # graph each worker sends an uplink stream, so the uplink chain's PacketRate
-# and UrrCount charge one quota from both. Output Queues keep the
+# and UrrCount charge one quota from both, and the relay tap reads on worker 1
+# with one End Marker relay Queue per worker. Output Queues keep the
 # single-worker Dump modules on one worker.
 #
 #   UPF_TARGET=graph ci/multiworker.sh
@@ -55,6 +56,13 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+# The graph's relay tap first, so ci/multiworker.py places its tasks;
+# ci/session-path.sh renders the socket's path prefix as for the others.
+if [ "$TARGET" = graph ]; then
+  cp "$SOURCE" "$RENDERED"
+  python3 "$ROOT/ci/relay-tap-graph.py" "$RENDERED" /tmp/upf-end-marker.sock.relay
+  SOURCE=$RENDERED
+fi
 python3 "$ROOT/ci/multiworker.py" "$SOURCE" "$RENDERED"
 
 # First phase: the complete packet lane and its Dumps.

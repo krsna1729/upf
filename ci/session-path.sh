@@ -97,22 +97,24 @@ fi
 # binds, so a second daemon on the host using the graph's own path would take
 # this run's socket.
 MARKER_SOCK=$ROOT/build/run/end-marker-$BESS_PORT.sock
+# The End Marker relay test and the PDU Session Container arm write N3 frames
+# into a tap and read back what N3 sends their peer: the appliance fixtures
+# carry one; the graph target's is rendered in (ci/relay-tap-graph.py) unless
+# the manifest already has it, so the graph fixtures keep the shape
+# ci/bench-graph.sh measured.
 RELAY_SOCK=
 if [ "${UPF_GTPU_ECHO:-0}" = 1 ]; then
   RELAY_SOCK=$MARKER_SOCK.echo
-elif [ "$TARGET" != graph ]; then
+else
   RELAY_SOCK=$MARKER_SOCK.relay
 fi
-# The PDU Session Container arm reads egress frames from a tap: the appliance
-# fixtures carry one; the graph target's is rendered in (ci/pdu-type-graph.py),
-# so session-path.yaml keeps the shape ci/bench-graph.sh measured.
 PDU_TYPE_SOCK=
 if [ "${UPF_PDU_SESSION_TYPE:-0}" = 1 ]; then
   if [ "$GRAPH" != "$DEFAULT_GRAPH" ] || [ "${UPF_GTPU_ECHO:-0}" = 1 ] || [ "${UPF_SUBSCRIBER_IPV6:-0}" = 1 ]; then
     echo "The PDU Session Type check needs the default graph for the selected target" >&2
     exit 2
   fi
-  PDU_TYPE_SOCK=$MARKER_SOCK.relay
+  PDU_TYPE_SOCK=$RELAY_SOCK
 fi
 mkdir -p "$ROOT/build/run"
 RENDERED=$ROOT/build/run/$(basename "$GRAPH" .yaml)-$BESS_PORT.yaml
@@ -123,8 +125,9 @@ fi
 if [ "${UPF_GTPU_ECHO:-0}" = 1 ] && [ "$TARGET" = graph ]; then
   python3 "$ROOT/ci/path-echo-graph.py" "$RENDERED" "$RELAY_SOCK"
 fi
-if [ "${UPF_PDU_SESSION_TYPE:-0}" = 1 ] && [ "$TARGET" = graph ]; then
-  python3 "$ROOT/ci/pdu-type-graph.py" "$RENDERED" "$PDU_TYPE_SOCK"
+if [ "$TARGET" = graph ] && [ "${UPF_GTPU_ECHO:-0}" != 1 ] && [ "${UPF_SUBSCRIBER_IPV6:-0}" != 1 ] &&
+   ! grep -q 'name: relay_tap$' "$RENDERED"; then
+  python3 "$ROOT/ci/relay-tap-graph.py" "$RENDERED" "$RELAY_SOCK"
 fi
 "$BESSCTL" -s "$SERVER" validate "$RENDERED" >/dev/null
 bessd_apply "$RENDERED"

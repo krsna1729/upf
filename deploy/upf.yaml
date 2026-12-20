@@ -298,6 +298,10 @@ modules:
   # (TS 29.244 Table 8.2.64-1 NOTE 2). The queue holds the relays for the
   # worker's next round, so a relay leaves behind the G-PDUs its burst carried
   # ahead of the End Marker: those reach rt_transport through enc in this round.
+  # On more than one worker each worker needs its own: decap0 gate 3 into a
+  # WorkerSplit, one Queue per worker, each Queue's task on its worker. A Queue
+  # another worker drains sends the relays while the relaying worker still
+  # carries the G-PDUs (ci/multiworker.py relay_per_worker).
   - name: em_relay
     mclass: Queue
 
