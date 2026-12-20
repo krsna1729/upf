@@ -23,7 +23,7 @@ import (
 
 // The relay test's tunnel ends: the F-TEID the burst arrives on (endpoint 1,
 // N3 at 192.0.2.1), the UE behind it, and the peer its PDRs forward into,
-// whose N3 frames the appliance graphs hand to relay_tap.
+// whose N3 frames every target's fixture hands to relay_tap.
 const (
 	relayFTEID     = 0x11223360
 	relayUE        = "10.45.0.30"
@@ -34,7 +34,7 @@ const (
 	relayGPDUs     = 16
 )
 
-// TestLiveEndMarkerIsRelayedBehindItsGPDUs drives the appliance targets'
+// TestLiveEndMarkerIsRelayedBehindItsGPDUs drives every target's
 // End Marker relay (TS 29.244 Table 8.2.64-1 NOTE 2; TS 23.502 4.9.1.3.3 step
 // 10b) through a live daemon: a session whose F-TEID's PDRs forward into GTP-U
 // tunnels is modified to move one tunnel and add another, then one burst of 16
@@ -46,8 +46,9 @@ const (
 //
 // The burst is written while the daemon's workers are paused, so the port
 // reads it whole into one batch: the marker shares its burst with the G-PDUs
-// it follows. ci/session-path.sh runs it with UPF_TARGET=appliance or
-// session-major, where the graph has relay_tap (deploy/session-path-*.yaml).
+// it follows. ci/session-path.sh runs it on every target: the appliance
+// fixtures carry relay_tap (deploy/session-path-*.yaml), and the graph's is
+// rendered in with em_relay (ci/relay-tap-graph.py).
 // Its file sorts after path_live_test.go, so it runs after the control arms
 // that require N3 to have sent nothing before their session exists.
 func TestLiveEndMarkerIsRelayedBehindItsGPDUs(t *testing.T) {
