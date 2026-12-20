@@ -49,7 +49,7 @@ func TestGraphBindings(t *testing.T) {
 		"path-echo":                       {TargetGraph, errorsAndMarkers + " track_echo_responses=echo_err", 1, 0, 0},
 		"path-echo-appliance":             {TargetAppliance, "appliance=upf packet_rates=upf track_echo_responses=upf", 1, 0, 0},
 		"path-echo-session-major":         {TargetSessionMajor, "appliance=upf packet_rates=upf track_echo_responses=upf", 1, 0, 0},
-		"pdu-type":                        {TargetGraph, errorsAndMarkers, 1, 0, 0},
+		"relay-tap":                       {TargetGraph, errorsAndMarkers, 1, 0, 0},
 		"route-path":                      {TargetGraph, errorsAndMarkers, 1, 1, 0},
 		"route-path-appliance":            {TargetAppliance, "appliance=upf packet_rates=upf", 1, 1, 0},
 		"route-path-session-major":        {TargetSessionMajor, "appliance=upf packet_rates=upf", 1, 1, 0},

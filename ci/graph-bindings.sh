@@ -49,8 +49,8 @@ for target in graph appliance; do
 done
 cp deploy/session-path.yaml "$WORK/yaml/path-echo.yaml"
 python3 ci/path-echo-graph.py "$WORK/yaml/path-echo.yaml" /tmp/upf-echo-peer.sock
-cp deploy/session-path.yaml "$WORK/yaml/pdu-type.yaml"
-python3 ci/pdu-type-graph.py "$WORK/yaml/pdu-type.yaml" /tmp/upf-end-marker.sock.relay
+cp deploy/session-path.yaml "$WORK/yaml/relay-tap.yaml"
+python3 ci/relay-tap-graph.py "$WORK/yaml/relay-tap.yaml" /tmp/upf-end-marker.sock.relay
 for target in graph appliance session-major; do
   src=deploy/session-path.yaml
   if [[ $target != graph ]]; then src=deploy/session-path-$target.yaml; fi

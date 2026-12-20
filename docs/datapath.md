@@ -177,7 +177,11 @@ and peer address, routed through the transport Router in its domain. The
 relays are emitted after the burst (`RelayEndMarkers`, after `Finish`), so a
 relay leaves behind the G-PDUs its burst carried ahead of it, as the graph's
 `em_relay` Queue has them. A relay no packet buffer is left for is counted as
-`end_marker_relay_unsent`.
+`end_marker_relay_unsent`. The appliances emit each worker's relays from that
+worker. The graph needs one `em_relay` Queue per worker behind a
+`WorkerSplit`, each Queue's task on its worker: with one Queue drained by
+worker 0 and the relay tap on worker 1, `ci/multiworker.sh` saw both relays
+leave ahead of all 16 G-PDUs in 3 of 3 runs, and none with the split.
 
 Per burst: strip one VLAN tag; own ARP/NS is answered before the MAC is matched
 (slow path); interface match by (ingress gate, VLAN, destination MAC); N3/N9
@@ -466,7 +470,7 @@ attachment); synthetic graphs dump it for byte checks.
 | graph | used by | what differs |
 |---|---|---|
 | `deploy/upf.yaml` | the deployment | N3/N6 PMD ports; N3/N9 Vif on the N3 port and N6 Vif on N6; endpoint-scoped decap; N6 ARP responder; inner and post-encap Routers; outer IPv6 fragmentation (`frag_v6`); dynamic ARP/ND; domain-specific End Marker sockets; no buffering branch |
-| `deploy/session-path.yaml` | `ci/session-path.sh`, `ci/n4-path.sh`, `ci/session-report.sh`, `ci/pdu-session-type.sh` | packet and control-plane fixture with decap admission, PDR chains, N6 ARP/Vif, Dumps, and End Marker byte checks; the PDU Session Container lane renders in an N3 egress tap (`ci/pdu-type-graph.py`) |
+| `deploy/session-path.yaml` | `ci/session-path.sh`, `ci/n4-path.sh`, `ci/session-report.sh`, `ci/pdu-session-type.sh` | packet and control-plane fixture with decap admission, PDR chains, N6 ARP/Vif, Dumps, and End Marker byte checks; `ci/session-path.sh` renders in the N3 relay tap and `em_relay` (`ci/relay-tap-graph.py`) for the End Marker relay test and the PDU Session Container lane |
 | `deploy/session-live.yaml` | `ci/session-live.sh` | session resources and transactions only, no packet sources; the appliance layouts use their session-path fixtures |
 | `deploy/session-instances.yaml` | `ci/session-instances.sh` | multiple network instances in one compiler and graph |
 | `deploy/session-instances-appliance.yaml`, `deploy/session-instances-session-major.yaml` | `ci/session-instances.sh` | the same two-instance lane on the appliance layouts, with the module's internal decap, PDR, meter, counter and inner router |
