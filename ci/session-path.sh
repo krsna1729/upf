@@ -186,11 +186,12 @@ check() { # check <description> <the dump's hex> <fixed string it must contain>
 
 # Uplink: the decap replaced the outer headers with a frame around the inner
 # packet, byte for byte the G-PDU's payload (10.45.0.2:5000 -> 8.8.8.8:53).
-if [ "$TARGET" = graph ]; then
+if [ "$TARGET" = graph ] && grep -q 'name: dump_u$' "$GRAPH"; then
   check "decap left the UE's packet in a frame" "$UP_HEX" \
         "02 00 00 00 00 02 02 00 00 00 00 01 08 00 45 00"
 else
-  # No intermediate tap exists inside the owned module. Its N6 output must
+  # No intermediate tap exists inside the owned module (or, in the two-worker
+  # graph, inside the uplink chain: ci/multiworker.py). The N6 output must
   # preserve the complete inner UDP payload after routing instead.
   UP_HEX=$N6_HEX
   check "decapsulation preserved the external UDP payload" "$UP_HEX" \

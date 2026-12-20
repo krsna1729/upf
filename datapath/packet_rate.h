@@ -96,6 +96,8 @@ class PacketRateStore {
 
 class PacketRate final : public Module {
  public:
+  // Any worker: every packet charges the shared store under its quota's lock.
+  PacketRate() : Module() { max_allowed_workers_ = Worker::kMaxWorkers; }
   static const gate_idx_t kNumOGates = 1;
   static const ResourceTables resource_tables;
   static const Commands cmds;

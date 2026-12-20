@@ -304,7 +304,7 @@ The two `cmd/churnbench` rows were added on 2026-11-07, Go 1.27.2 at
 | `lane graph-bindings` | 392 | 133.8 | 310.2 |
 | `lane session-path` | 664 | 459.0 | 525.3 |
 | `lane session-live` | 664 | 460.9 | 525.3 |
-| `lane multiworker` | 480 | 374.1 | 374.1 |
+| `lane multiworker` | 480 | 430.7 (graph target, 2026-12-20) | 374.1 (appliance targets) |
 | `go-race internal/session` | 504 | 301.0-399.0 | 317.6 |
 | `lane smoke-gtpu` | 328 | 206.4 | 261.8 |
 | `lane atsss-steer` | 328 | 194.7 | 262.4 |
