@@ -4,31 +4,36 @@
 
 The appliance fixtures place every task on worker 0 and feed the single-worker
 Dump test modules directly downstream of the appliance.  A two-worker run
-therefore adds worker 1, gives every task an explicit worker (BESS otherwise
-assigns unpinned tasks round-robin by module name, so adding a module moves
-the others), raises counters.worker_planes to 2, and puts a Queue on each
-appliance output gate so the single-worker Dump modules stay on the queue
-task's worker.
+therefore replaces the fixture's worker with two, places every task (BESS
+otherwise assigns unpinned tasks round-robin by module name, so adding a
+module moves the others), raises counters.worker_planes to 2, and puts a Queue
+on each appliance output gate so the single-worker Dump modules stay on the
+queue task's worker.
 
 The fixture's Sources are free-running, and a packet one worker processes can
 leave on a gate whose Queue the other worker drains (an uplink packet that
 misses its session is answered on N3), so an uncapped Source on either worker
 overflows a Queue the other drains and drops the test's own frames with the
-flood. Each Source therefore runs under its own rate_limit traffic class, far
-above any rate a live test meters or counts and far below what one worker
-drains. Queue backpressure is not an option: SignalOverload is not safe from
-two producing workers (core/module.h). Neither worker names a CPU: BESS's
-automatic placement keeps both off the control CPU, whose gRPC threads would
-otherwise take time from the worker on it, and off its SMT sibling.
+flood. Each Source therefore runs under its own rate_limit traffic class on
+its worker: far above the rates the live tests expect to drop or turn yellow,
+and far below what one worker drains. Queue backpressure is not an option:
+SignalOverload is not safe from two producing workers (core/module.h).
+
+Neither worker names a CPU. BESS's automatic placement never uses the control
+CPU, whose gRPC threads would otherwise take time from the worker on it, and
+gives the control CPU's SMT sibling only after every other core's first
+thread, so the lane needs three CPUs.
 """
+import os
 import sys
 from pathlib import Path
 
 import yaml
 
 
-# Per Source. The live tests meter at most a few thousand packets a second;
-# four Sources at this rate are a fraction of one worker's drain rate.
+# Per Source. The live tests' meters that must drop or turn yellow run at most
+# a few thousand bytes a second; four Sources at this rate are a fraction of
+# one worker's drain rate.
 SOURCE_PACKETS_PER_SECOND = 50_000
 
 
@@ -39,6 +44,8 @@ def main() -> int:
     upf = modules["upf"]
     upf["arg"].setdefault("counters", {})["worker_planes"] = 2
 
+    if len(os.sched_getaffinity(0)) < 3:
+        raise SystemExit("multiworker: needs three CPUs (two automatic workers and the control CPU)")
     graph["workers"] = [{"wid": 0}, {"wid": 1}]
 
     sources = {"src_up": 0, "src_dn": 1, "src_err": 1, "src_em": 0}

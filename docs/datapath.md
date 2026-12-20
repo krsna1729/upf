@@ -239,8 +239,9 @@ mapping), `upf_appliance_selftest.cc`
 (table round trip), `UPF_TARGET=appliance` runs of `ci/session-path.sh`,
 `ci/n4-path.sh`, `ci/session-report.sh` and `ci/buffer-path.sh`, which assert
 the same external bytes and counters as the graph arm, and `ci/multiworker.sh` for both appliance
-layouts (`src_dn` on worker 1, the other Sources on worker 0, including the
-buffering live cases).
+layouts (`src_dn` and `src_err` on worker 1, `src_up` and `src_em` on worker
+0, each Source rate-limited, both workers placed by BESS off the control CPU;
+including the buffering live cases).
 
 ## Session-major (`UpfSessionAppliance`)
 
