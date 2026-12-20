@@ -2,13 +2,16 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Add a second packet worker and buffer-safe output queues to a lane graph.
 
-The appliance fixtures place every task on worker 0 and feed the single-worker
-Dump test modules directly downstream of the appliance.  A two-worker run
-therefore replaces the fixture's worker with two, places every task (BESS
-otherwise assigns unpinned tasks round-robin by module name, so adding a
-module moves the others), raises counters.worker_planes to 2, and puts a Queue
-on each appliance output gate so the single-worker Dump modules stay on the
-queue task's worker.
+The fixtures place every task on worker 0 and feed the single-worker Dump
+test modules directly. A two-worker run therefore replaces the fixture's
+worker with two, places every task (BESS otherwise assigns unpinned tasks
+round-robin by module name, so adding a module moves the others), and puts a
+Queue in front of each Dump a packet from either worker can reach, so each
+Dump stays on its queue task's worker. On the appliances, it raises
+counters.worker_planes to 2 and queues each output gate. On the graph, a
+second uplink Source on worker 1 (src_up2, the same G-PDUs as src_up on
+worker 0) runs the uplink chain on both workers, so pr_ul and cnt_ul charge
+one quota from two workers; dump_u leaves the uplink chain.
 
 The fixture's Sources are free-running, and a packet one worker processes can
 leave on a gate whose Queue the other worker drains (an uplink packet that
@@ -32,31 +35,20 @@ import yaml
 
 
 # Per Source. The live tests' meters that must drop or turn yellow run at most
-# a few thousand bytes a second; four Sources at this rate are a fraction of
-# one worker's drain rate.
+# a few thousand bytes a second; the fixture's four or five Sources at this
+# rate are a fraction of one worker's drain rate.
 SOURCE_PACKETS_PER_SECOND = 50_000
 
 
-def main() -> int:
-    source, target = Path(sys.argv[1]), Path(sys.argv[2])
-    graph = yaml.safe_load(source.read_text())
-    modules = {module["name"]: module for module in graph["modules"]}
-    upf = modules["upf"]
-    upf["arg"].setdefault("counters", {})["worker_planes"] = 2
-
+def place(graph: dict, tasks: dict[str, int], sources: dict[str, int]) -> None:
+    """Two automatic workers; each task on its worker, each Source rate-limited."""
     if len(os.sched_getaffinity(0)) < 3:
         raise SystemExit("multiworker: needs three CPUs (two automatic workers and the control CPU)")
     graph["workers"] = [{"wid": 0}, {"wid": 1}]
-
-    sources = {"src_up": 0, "src_dn": 1, "src_err": 1, "src_em": 0}
     graph["tasks"] = [
-        {"module": module, "task": 0, "wid": wid}
-        for module, wid in [
-            ("cp_in", 0), ("relay_in", 1), ("upf", 1), ("q_n6", 0), ("q_n3", 1),
-        ]
+        {"module": module, "task": 0, "wid": wid} for module, wid in tasks.items()
     ] + [
-        {"module": module, "task": 0, "parent": f"rl_{module}"}
-        for module in sources
+        {"module": module, "task": 0, "parent": f"rl_{module}"} for module in sources
     ]
     graph["traffic_classes"] = [
         {"name": f"rl_{module}", "policy": "rate_limit", "resource": "packet",
@@ -64,19 +56,59 @@ def main() -> int:
         for module, wid in sources.items()
     ]
 
-    graph["modules"].extend([
-        {"name": "q_n6", "mclass": "Queue", "arg": {"size": 1024}},
-        {"name": "q_n3", "mclass": "Queue", "arg": {"size": 1024}},
-    ])
+
+def queue_into(graph: dict, downstream: str, queue: str) -> None:
+    """Route every edge into `downstream` through a new Queue."""
+    graph["modules"].append({"name": queue, "mclass": "Queue", "arg": {"size": 1024}})
     for edge in graph["connections"]:
-        if edge.get("upstream") == "upf" and edge.get("ogate") == 0:
-            edge["downstream"] = "q_n6"
-        elif edge.get("upstream") == "upf" and edge.get("ogate") == 1:
-            edge["downstream"] = "q_n3"
-    graph["connections"].extend([
-        {"upstream": "q_n6", "downstream": "dump_n6"},
-        {"upstream": "q_n3", "downstream": "n3_peer"},
-    ])
+        if edge["downstream"] == downstream:
+            edge["downstream"] = queue
+            edge.pop("igate", None)
+    graph["connections"].append({"upstream": queue, "downstream": downstream})
+
+
+def appliance(graph: dict, modules: dict) -> None:
+    modules["upf"]["arg"].setdefault("counters", {})["worker_planes"] = 2
+    place(graph,
+          {"cp_in": 0, "relay_in": 1, "upf": 1, "q_n6": 0, "q_n3": 1},
+          {"src_up": 0, "src_dn": 1, "src_err": 1, "src_em": 0})
+    queue_into(graph, "dump_n6", "q_n6")
+    queue_into(graph, "n3_peer", "q_n3")
+
+
+def module_graph(graph: dict, modules: dict) -> None:
+    """The graph target: one uplink stream from each worker.
+
+    A second uplink Source on worker 1 sends the same G-PDUs as src_up on
+    worker 0, so the uplink chain, its PacketRate and its UrrCount run on both
+    workers and charge the same quotas. dump_u, a single-worker tap inside the
+    uplink chain, is taken out (ci/session-path.sh checks the N6 exit instead);
+    the Dumps at the chains' ends get a Queue each.
+    """
+    modules["src_up2"] = dict(modules["src_up"], name="src_up2")
+    modules["rewrite_up2"] = dict(modules["rewrite_up"], name="rewrite_up2")
+    graph["modules"] += [modules["src_up2"], modules["rewrite_up2"]]
+    graph["connections"] += [
+        {"upstream": "src_up2", "downstream": "rewrite_up2"},
+        {"upstream": "rewrite_up2", "downstream": "set_n3_endpoint"},
+    ]
+    graph["modules"] = [m for m in graph["modules"] if m["name"] != "dump_u"]
+    for edge in graph["connections"]:
+        if edge["downstream"] == "dump_u":
+            edge["downstream"] = "pdr_ul"
+    graph["connections"] = [e for e in graph["connections"] if e["upstream"] != "dump_u"]
+    place(graph,
+          {"cp_in": 0, "q_n6": 0, "q_n3": 1},
+          {"src_up": 0, "src_up2": 1, "src_dn": 1, "src_err": 0, "src_em": 0})
+    queue_into(graph, "dump_n6", "q_n6")
+    queue_into(graph, "dump_d", "q_n3")
+
+
+def main() -> int:
+    source, target = Path(sys.argv[1]), Path(sys.argv[2])
+    graph = yaml.safe_load(source.read_text())
+    modules = {module["name"]: module for module in graph["modules"]}
+    (appliance if "upf" in modules else module_graph)(graph, modules)
     target.write_text(yaml.safe_dump(graph, sort_keys=False))
     return 0
 

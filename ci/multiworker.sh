@@ -1,12 +1,15 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# Run the full session-path lane and the buffering live cases on both
-# appliance layouts with two packet workers: the downlink Source task runs on
-# worker 1, the uplink Sources on worker 0, and both feed the appliance's
-# shared tables. Output Queues keep the single-worker Dump modules on one
-# worker.
+# Run the full session-path lane on two packet workers on every target, and
+# the buffering live cases on both appliance layouts (the graph's buffering
+# has its own fixture, ci/buffer-path.sh). ci/multiworker.py places the tasks:
+# on the appliances both workers feed the appliance's shared tables; on the
+# graph each worker sends an uplink stream, so the uplink chain's PacketRate
+# and UrrCount charge one quota from both. Output Queues keep the
+# single-worker Dump modules on one worker.
 #
+#   UPF_TARGET=graph ci/multiworker.sh
 #   UPF_TARGET=appliance ci/multiworker.sh
 #   UPF_TARGET=session-major ci/multiworker.sh
 
@@ -14,15 +17,17 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 if [ -z "${UPF_TARGET:-}" ]; then
+  UPF_TARGET=graph "$0"
   UPF_TARGET=appliance "$0"
   UPF_TARGET=session-major "$0"
   exit 0
 fi
 TARGET=$UPF_TARGET
 case "$TARGET" in
+  graph) SOURCE=$ROOT/deploy/session-path.yaml ;;
   appliance) SOURCE=$ROOT/deploy/session-path-appliance.yaml ;;
   session-major) SOURCE=$ROOT/deploy/session-path-session-major.yaml ;;
-  *) echo "UPF_TARGET must be appliance or session-major" >&2; exit 2 ;;
+  *) echo "UPF_TARGET must be graph, appliance or session-major" >&2; exit 2 ;;
 esac
 
 . "$ROOT/ci/bess-env.sh"
@@ -54,6 +59,11 @@ python3 "$ROOT/ci/multiworker.py" "$SOURCE" "$RENDERED"
 
 # First phase: the complete packet lane and its Dumps.
 UPF_LANE=multiworker UPF_SCENARIO_ROUTING=1 UPF_TARGET=$TARGET GRAPH=$RENDERED "$ROOT/ci/session-path.sh"
+
+if [ "$TARGET" = graph ]; then
+  echo "multiworker: ok ($TARGET, two workers)"
+  exit 0
+fi
 
 # Second phase: a fresh daemon, buffering live cases on the same two-worker
 # layout. They run after the packet lane because they create sessions and the

@@ -69,15 +69,9 @@ func TestLiveTwoQERsComposeOneMeterStack(t *testing.T) {
 
 	expectDropped := func(seid uint64, what string) {
 		t.Helper()
-		// Open the window once the worker has classified past the commit, as
-		// TestLivePacketRateStopsTheTraffic does: a batch already past the
-		// classifier leaves with the old rule.
-		fence := gatePackets(t, ctx, client, "src_up")
-		var moved float64
-		waitUntil(t, func() bool {
-			moved = gatePackets(t, ctx, client, "src_up")
-			return moved > fence
-		}, func() string { return "src_up stopped producing packets" })
+		// Open the window once every worker has classified past the commit: a
+		// batch already past the classifier leaves with the old rule.
+		fenceUplinkBatches(t, ctx, client)
 		forwarded := gatePackets(t, ctx, client, "mt_ul")
 		produced := waitForSource(t, ctx, client, "src_up")
 		if after := gatePackets(t, ctx, client, "mt_ul"); after != forwarded {
