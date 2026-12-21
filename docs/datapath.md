@@ -1061,6 +1061,20 @@ RSS and one worker per queue are the scale path (`docs/design.md`, the
 placement policy; BESS `docs/decisions.md` D-097 and its performance contract),
 and the measurement that needs a NIC is the one below.
 
+`upfd -steer` reports, per `-instances` UE pool, how the N6 port's RSS spreads
+the pool over its redirection table (RETA). The flag names the port's Toeplitz
+key, the RETA width (`index-bits`, log2 of its size), where the NIC places the
+destination address in its hash input (`v4-offset`, `v6-offset`; a NIC choice,
+so it is configured and checked on the NIC, never assumed), and how much of an
+IPv6 destination it hashes (`v6-prefix`, DPDK's `RTE_ETH_RSS_L3_PRE*`). An IPv6
+port must hash the prefix only: a UE chooses its own interface identifier, so a
+port that hashes past the delegated prefix spreads one session over several
+indexes, and upfd warns about such a pool. The hash is linear over GF(2), so a
+pool reaches 2^rank of the indexes with an equal share each, less the IPv4
+network and broadcast addresses (`internal/steer`); a small or badly aligned
+pool that cannot reach every index is a warning, and the RETA must point only at
+the indexes it reaches.
+
 ### One port, three interfaces
 
 The UPF's N3, N6 and N9 reference points can share a port. `Vif`
