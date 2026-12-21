@@ -139,8 +139,14 @@ class UpfAppliance : public Module {
  public:
   static const gate_idx_t kNumIGates = MAX_GATES;
   static const gate_idx_t kNumOGates = MAX_GATES;
-  static constexpr ModuleCapabilities kCapabilities{
-      ModuleCapabilities::State::kShared, ModuleCapabilities::FlowAffinity::kNone};
+  // Shared state any worker updates, unless `meter.worker_exclusive` makes
+  // each session's meters one worker's: then a session's packets must reach
+  // that worker.
+  static ModuleCapabilities Capabilities(const upf::pb::UpfApplianceArg &arg) {
+    if (arg.meter().worker_exclusive())
+      return {ModuleCapabilities::State::kPerWorker, ModuleCapabilities::FlowAffinity::kRequired};
+    return {ModuleCapabilities::State::kShared, ModuleCapabilities::FlowAffinity::kNone};
+  }
   static const ResourceTables resource_tables;
   static const Commands cmds;
   UpfAppliance();

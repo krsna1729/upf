@@ -247,7 +247,7 @@ void UpfAppliance::ClassifyPdr(bess::PacketBatch *batch, State *states, size_t n
     if (match.gate == DROP_GATE) { Drop(s, Reason::kPdrDrop); continue; }
     if (match.gate != 0 && match.gate != 1) { Drop(s, Reason::kPdrGate); continue; }
     const uint32_t result = pdr.table->RuleAt(match.rule_id).result_id;
-    if (match.gate == 1) s.lane = Lane::kBuffer;
+    if (match.gate == kBufferGate) s.lane = Lane::kBuffer;
     if (session_layout_) {
       s.session_id = SessionResource::SessionOf(result);
       s.version = SessionResource::VersionOf(result);

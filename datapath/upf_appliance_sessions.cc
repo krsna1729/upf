@@ -8,6 +8,7 @@
 #include <sys/time.h>
 #include <utility>
 
+#include "counter_ids.h"
 #include "dataplane/action_id.h"
 #include "gate.h"
 #include "fteid_codec.h"
@@ -334,6 +335,7 @@ std::expected<std::vector<uint8_t>, std::string> SessionResource::Validate(const
     const size_t len = KeyLen(p.dl);
     if (len > Rule::kKeyBytes / 2) return std::unexpected("PDR key exceeds the session-major field layout");
     if (!bess::IsValidGateValue(p.gate)) return std::unexpected("invalid PDR gate");
+    if (limits_.refuse_buffering && p.gate == kBufferGate) return std::unexpected(kNoBufferingMessage);
     if (!keys.insert(std::string(p.dl ? "d" : "u") + RuleKey(p)).second)
       return std::unexpected("two PDRs of the session have one key");
     if (p.action == SessionValue::kNoAction) {
@@ -750,8 +752,9 @@ std::expected<dp::Resource::Reservation, std::string> SessionResource::Reserve(c
         auto profile = AcquireProfile(*q.spec);
         if (!profile) return std::unexpected(std::format("QER {}: {}", j + 1, profile.error()));
         staged->acquired_.push_back(*profile);
-        // Shared when the module may run on more than one worker; exclusive
-        // by default in the single-worker configuration.
+        // Shared when the module may run on more than one worker, unless
+        // meter.worker_exclusive asserts each session's packets reach one
+        // worker (SharedMeters); exclusive in the single-worker configuration.
         auto built = meter::MeterState::ConstructAt(Meter(session, slot).bytes, **profile,
                                                     limits_.shared_meters
                                                         ? meter::MeterSharing::kShared
