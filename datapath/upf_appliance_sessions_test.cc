@@ -27,6 +27,7 @@
 
 #include "dataplane/resource.h"
 #include "flow/shared_exact_index.h"
+#include "counter_ids.h"
 #include "gate.h"
 #include "gtpu_admission.h"
 #include "meter/meter_resource.h"
@@ -506,6 +507,24 @@ TEST(SessionStore, OwnershipAndShapeRefusals) {
   // Nothing refused above left a pending rule or F-TEID behind.
   EXPECT_TRUE(Classify(s).hit);
   EXPECT_TRUE(Classify(s, 9).hit);
+}
+
+// With exclusive meters on several workers, a PDR that buffers is refused:
+// the buffer task would meter its released packets on another worker. The
+// same session is accepted where meters are locked.
+TEST(SessionStore, ExclusiveMetersOnSeveralWorkersRefuseBuffering) {
+  SessionValue buffering = Image(false);
+  buffering.pdrs.back().gate = upf::appliance::kBufferGate;
+  {
+    Store s;
+    EXPECT_TRUE(Applied(s.Put(buffering)));
+  }
+  Store s({.capacity = 8, .max_actions = 4, .max_qers = 4, .max_action_id = kMaxActionId,
+           .refuse_buffering = true});
+  const auto refused = s.Put(buffering);
+  ASSERT_FALSE(Applied(refused));
+  EXPECT_NE(Why(refused).find("buffering needs locked meters"), std::string::npos) << Why(refused);
+  EXPECT_FALSE(Classify(s).hit);
 }
 
 TEST(SessionStore, CellsAndBucketsFollowIdentityNotPosition) {

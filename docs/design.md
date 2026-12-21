@@ -278,14 +278,20 @@ every controller-written meter as `kShared` (`Reconfigure` keeps the mode, so it
 `kShared` for the meter's life): one token bucket, each check under the meter's own
 spinlock. The rate is therefore enforced *once* regardless of how many workers a
 session's flow reaches; the cost is serialization on one cache line, not N times the
-rate. Where every packet of a session reaches one worker (NIC flow rules or a handoff
-upstream), the lock is pure cost, and the operator can drop it: the graph's `Meter`
-takes `worker_exclusive: true` (BESS D-221) and the appliances take
+rate. Where every packet that names a meter reaches one worker (NIC flow rules or a
+handoff upstream), the lock is pure cost, and the operator can drop it: the graph's
+`Meter` takes `worker_exclusive: true` (BESS D-221) and the appliances take
 `meter.worker_exclusive` (both layouts; with one worker plane their meters are
 lock-free already). Both then declare per-worker state with required flow affinity,
 so `ValidatePipeline` shows that the graph depends on steering; upfd does not set
 either, because only the deployment knows that its steering holds. Two workers
-checking one exclusive meter lose token updates.
+checking one exclusive meter corrupt its buckets (the refill clamp races too), so the
+promise covers every path to the meter. Buffering is such a path: released packets
+are metered on the worker of the task that releases them (the appliance's task; the
+graph's `buf` PacketStore feeding `mt_dl`), not the session's. The appliances
+therefore refuse a PDR that buffers while their meters are exclusive on several
+workers, and the session layout keeps its cross-session `<module>/meters` locked; a
+graph with exclusive `mt_dl` must not buffer, which BESS cannot check for it.
 
 The counterpoint is NAT, where a shared table is the multi-worker mode by *decision*
 rather than by default: a binding cannot be partitioned at all -- the rewrite changes

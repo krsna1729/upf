@@ -53,6 +53,11 @@ TEST(ApplianceMeters, LockOnlyWhenSeveralWorkersMayShareAMeter) {
   EXPECT_TRUE(upf::appliance::SharedMeters(2, false));
   EXPECT_FALSE(upf::appliance::SharedMeters(2, true));
   EXPECT_FALSE(upf::appliance::SharedMeters(64, true));
+  // Buffered packets are metered on the buffer task's worker: refused only
+  // where that would be a second unlocked writer of an exclusive meter.
+  EXPECT_FALSE(upf::appliance::RefuseBuffering(0, true));
+  EXPECT_FALSE(upf::appliance::RefuseBuffering(2, false));
+  EXPECT_TRUE(upf::appliance::RefuseBuffering(2, true));
 
   upf::pb::UpfApplianceArg arg;
   ModuleCapabilities caps = UpfAppliance::Capabilities(arg);
