@@ -1109,8 +1109,13 @@ by upfd is chosen so its hash reaches that owner:
 The owner is reported per tier and per index
 (`upf_steer_sessions{tier}`, `upf_steer_session_share{tier}`,
 `upf_steer_index_sessions{index}`, `upf_steer_indexes_used`,
-`upf_steer_index_skew`). This changes only the identifiers upfd allocates; the
-packet path does not read the owner until the datapath steering work lands.
+`upf_steer_index_skew`). Both directions of a session use its one owner index,
+so once the RETA maps that index to a queue on one worker, affinity caps the
+session at one worker; a deployment that maps RETA entries to workers sums
+`upf_steer_index_sessions` over each worker's entries for per-worker skew,
+because upfd does not configure or assume that mapping. This changes only the
+identifiers upfd allocates; the packet path does not read the owner until the
+datapath steering work lands.
 `index-bits` leaves `32-index-bits` TEID bits for pool slots, so upfd refuses
 a graph whose F-TEID capacity exceeds that slot space.
 
