@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Add ingress timestamps and egress latency histograms to both chains.
 
-Each direction has its own metadata attribute. Both attributes are written at
-the two ingress merge points (after `set_n3_endpoint` and after `rewrite_dn`),
-so every upstream path into either exit has a writer; separate attributes keep
-the two Measure readers' scopes independent. The graph-wide metadata check
-requires a writer on every upstream path.
+Each direction has its own metadata attribute. Both attributes are written
+after the two ingress tags (`set_n3_endpoint` and `tag_n6`), so every upstream
+path into either exit has a writer; separate attributes keep the two Measure
+readers' scopes independent. Without a writer on every path, Measure is
+best-effort and would get no offset, recording no samples.
 """
 import sys
 from pathlib import Path
@@ -36,7 +36,7 @@ def splice(upstream, downstream, added):
 
 for ingress, upstream, downstream in (
     ("up", "set_n3_endpoint", "decap0"),
-    ("dn", "rewrite_dn", "tag_n6"),
+    ("dn", "tag_n6", "vif_n6"),
 ):
     splice(
         upstream,

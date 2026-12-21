@@ -4228,38 +4228,51 @@ rate, and measure the instrumentation's own cost.
 
 **Instrumentation.** `ci/bench-graph.sh` adds two metadata attributes, each
 written by a `Timestamp` after `set_n3_endpoint` (after every uplink ingress
-branch merges) and after `rewrite_dn`, with one `Measure` per direction
-immediately before its exit `Dump`. The graph-wide metadata check requires a
-writer on every upstream path, and separate attributes keep the two reader
-scopes independent. The histogram has 100 ns resolution and 10 ms range. The
-measurement window is from the ingress merge tag to just before the exit Dump
-(includes decap, PDR, meter, packet-rate, counter, router, encap and transport
-modules; excludes the ingress `Rewrite`/`SetMetadata` and the exit `Dump`).
-`LATENCY=0 ci/bench-graph.sh` applies the matching graph without timestamps or
-Measures.
+branch merges) and after `tag_n6` (the downlink ingress tag), with one
+`Measure` per direction immediately before its exit `Dump`. Every upstream path
+to a reader has a writer; otherwise Measure is best-effort, gets no offset and
+records no samples. Separate attributes keep the two reader scopes independent.
+The histogram has 100 ns resolution and 10 ms range; the lane also prints the
+sample count above that range (`ul_above`, `dl_above`), so a clipped percentile
+is visible. The measurement window starts after the ingress tag and ends just
+before the exit Dump (includes decap, PDR, meter, packet-rate, counter, router,
+encap and transport modules; excludes ingress `Rewrite`/`SetMetadata` and exit
+`Dump`). `LATENCY=0 ci/bench-graph.sh` applies the matching graph without
+timestamps or Measures.
 
-**Three 5 s rounds, one worker core, shared host load 1.4--1.5.** The
-instrumented graph carries both Mpps directions at 1.66--1.71 Mpps each
-(3.32--3.41 Mpps input together). Latency below is the median of the three
+**Three 5 s rounds, one worker core, shared host load 0.6--1.3.** The
+instrumented graph carried 1.68--1.83 Mpps uplink and 1.68--1.71 Mpps downlink
+(3.35--3.54 Mpps input together). Latency below is the median of the three
 rounds, with the round range where it matters:
 
-| Direction | input Mpps (range) | p50, ns | p99, ns (range) | p99.9, ns (range) |
-|---|---:|---:|---:|---:|
-| uplink, delivered to N6 | 1.68 (1.66--1.71) | 6500 | 19400 (18500--19500) | 474700 (61800--8484000) |
-| downlink, delivered to N3 | 1.68 (1.66--1.71) | 10200 | 22300 (22200--22800) | 37100 (36000--39400) |
+| Direction | input Mpps (range) | p50, ns | p99, ns (range) | p99.9, ns (range) | above 10 ms, samples (range) |
+|---|---:|---:|---:|---:|---:|
+| uplink, delivered to N6 | 1.71 (1.68--1.83) | 6500 | 18800 (17800--23000) | 1028400 (51400--10000000*) | 0 (0--64) |
+| downlink, delivered to N3 | 1.71 (1.68--1.71) | 10000 | 21700 (17600--22300) | 36300 (35600--36600) | 0 (0--32) |
 
-The uplink exit is the QER MBR's 1000 kbit/s delivered flow (`0.003 Mpps`), so
-its histogram has roughly 3,000 packets/s and its p99.9 is a handful of
-packets; the 8.48 ms round is a scheduler stall on the shared host, not a
-per-packet chain cost. The downlink exit is unmetered and its p99.9 is stable.
-These are lab observations on a shared host, not a deployment latency claim.
+\* The uplink round with 64 samples above 10 ms clips p99.9 at 10,000,000 ns;
+the other two rounds' p99.9 were 1,028,400 and 51,400 ns. The uplink exit is
+the QER MBR's 1000 kbit/s delivered flow (`0.003 Mpps`), so its histogram has
+roughly 3,000 packets/s and p99.9 is a handful of packets; these tails are
+scheduler stalls on the shared host, not per-packet chain cost. The downlink
+exit is unmetered but had 32 above-range samples in one round; its p99.9 was
+still below 40 us. These are lab observations on a shared host, not a
+deployment latency claim.
 
-**Observer overhead (ABBA).** One 3 s round per arm, plain / instrumented /
-instrumented / plain, load average 0.7--1.0: input Mpps were `3.561, 3.439,
-3.547, 3.677`. The two instrumented arms were 3.4% and 3.5% below their
-preceding/following plain arm (about 3.5% overhead from the four `Timestamp`
-and two `Measure` modules at this load). Keep the plain control when comparing
-throughput with older uninstrumented runs.
+**Observer overhead (ABBA).** Two 3 s rounds per arm, plain / instrumented /
+instrumented / plain, load average 0.7--1.0. Input Mpps were:
+
+| arm | round 1 | round 2 | mean |
+|---|---:|---:|---:|
+| plain (control) | 3.433 | 3.748 | 3.591 |
+| instrumented (first) | 3.514 | 3.523 | 3.519 |
+| instrumented (second) | 3.481 | 3.528 | 3.505 |
+| plain (control) | 3.678 | 3.649 | 3.664 |
+
+The instrumented arms were 2.0% and 4.3% below their neighboring plain arms
+(about 3.2% mean overhead from the four `Timestamp` and two `Measure`
+modules). Keep the plain control when comparing throughput with older
+uninstrumented runs.
 
 **Reproduce.**
 

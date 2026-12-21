@@ -124,7 +124,8 @@ pack() { # pack <module> <gate>
       index($0, "gate=\"" g "\"") && index($0, "direction=\"out\"") { print $NF }'
 }
 
-# latency(): one direction's p50/p99/p99.9 from Measure's get_summary (ns).
+# latency(): one direction's p50/p99/p99.9 from Measure's get_summary (ns),
+# then the count of samples above the 10 ms histogram range.
 latency() { # latency <module>
   "$BESSCTL" -s "127.0.0.1:$BESS_PORT" action "$1" get_summary \
     '{"latency_percentiles": [50, 99, 99.9]}' 2>/dev/null |
@@ -136,7 +137,7 @@ if int(h.get("count", 0)) == 0:
 v = h.get("percentile_values_ns", h.get("percentileValuesNs", []))
 if len(v) < 3:
     sys.exit(f"bench-graph: expected three latency percentiles, got {v}")
-print(" ".join(str(int(x)) for x in v))
+print(" ".join(str(int(x)) for x in v), int(h.get("above_range", 0)))
 '
 }
 clear_latency() {
@@ -146,9 +147,10 @@ clear_latency() {
 }
 
 if [ "$LATENCY" = 1 ]; then
-  printf '\n%5s %14s %11s %11s %10s %9s %9s %9s %9s %9s %9s\n' \
+  printf '\n%5s %14s %11s %11s %10s %9s %9s %9s %9s %9s %9s %9s %9s\n' \
     round decapped_to_N6 metered_ul dl_to_N3 input_Mpps \
-    ul_p50_ns ul_p99_ns ul_p999_ns dl_p50_ns dl_p99_ns dl_p999_ns
+    ul_p50_ns ul_p99_ns ul_p999_ns dl_p50_ns dl_p99_ns dl_p999_ns \
+    ul_above dl_above
 else
   printf '\n%5s %14s %11s %11s %10s\n' \
     round decapped_to_N6 metered_ul dl_to_N3 input_Mpps
@@ -161,12 +163,12 @@ for r in $(seq 1 "$ROUNDS"); do
   sleep "$SECONDS_RUN"
   a1=$(pack dump_u 0); b1=$(pack rt 0); c1=$(pack dump_d 0)
   if [ "$LATENCY" = 1 ]; then
-    read -r u50 u99 u999 < <(latency bench_measure_ul)
-    read -r d50 d99 d999 < <(latency bench_measure_dl)
+    read -r u50 u99 u999 uabove < <(latency bench_measure_ul)
+    read -r d50 d99 d999 dabove < <(latency bench_measure_dl)
     awk -v r="$r" -v a0="$a0" -v a1="$a1" -v b0="$b0" -v b1="$b1" -v c0="$c0" -v c1="$c1" \
-      -v u50="$u50" -v u99="$u99" -v u999="$u999" \
-      -v d50="$d50" -v d99="$d99" -v d999="$d999" \
-      -v s="$SECONDS_RUN" 'BEGIN { printf "%5s %14.3f %11.3f %11.3f %10.3f %9d %9d %9d %9d %9d %9d\n", r, (a1-a0)/s/1e6, (b1-b0)/s/1e6, (c1-c0)/s/1e6, ((a1-a0)+(c1-c0))/s/1e6, u50, u99, u999, d50, d99, d999 }'
+      -v u50="$u50" -v u99="$u99" -v u999="$u999" -v uabove="$uabove" \
+      -v d50="$d50" -v d99="$d99" -v d999="$d999" -v dabove="$dabove" \
+      -v s="$SECONDS_RUN" 'BEGIN { printf "%5s %14.3f %11.3f %11.3f %10.3f %9d %9d %9d %9d %9d %9d %9d %9d\n", r, (a1-a0)/s/1e6, (b1-b0)/s/1e6, (c1-c0)/s/1e6, ((a1-a0)+(c1-c0))/s/1e6, u50, u99, u999, d50, d99, d999, uabove, dabove }'
   else
     awk -v r="$r" -v a0="$a0" -v a1="$a1" -v b0="$b0" -v b1="$b1" -v c0="$c0" -v c1="$c1" \
       -v s="$SECONDS_RUN" 'BEGIN { printf "%5s %14.3f %11.3f %11.3f %10.3f\n", r, (a1-a0)/s/1e6, (b1-b0)/s/1e6, (c1-c0)/s/1e6, ((a1-a0)+(c1-c0))/s/1e6 }'
@@ -182,8 +184,9 @@ if [ "$LATENCY" = 1 ]; then
   echo "         ul/dl p50/p99/p99.9 = latency in ns (100 ns resolution) of the"
   echo "         instrumented chain, from the Timestamp after each ingress tag to the"
   echo "         Measure before each direction's exit Dump; Mpps is of the graph with"
-  echo "         those Timestamp/Measure modules. LATENCY=0 gives the control without"
-  echo "         them."
+  echo "         those Timestamp/Measure modules. ul/dl_above = samples above the"
+  echo "         10 ms histogram range; a percentile of 10000000 ns there is clipped."
+  echo "         LATENCY=0 gives the control without them."
 fi
 # The run's own files, not a result: this bench prints numbers rather than
 # samples, so a green run leaves nothing behind. A failed one keeps everything
