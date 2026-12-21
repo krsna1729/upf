@@ -1843,7 +1843,7 @@ type urr struct {
 	// The window-state flags.
 	enforcing bool // a reached quota compiles its PDRs to drop
 	stamped   bool // the current window has packet timestamps
-	baselined bool // the first counter reading has set its base
+	baselined bool // a base has been set: at establishment, or a modification-created URR's first reading
 
 	// limits is what the SMF provisioned (urrLimits): method, triggers,
 	// period, thresholds, quotas and links, a handle into the compiler's store
@@ -1867,10 +1867,12 @@ type urr struct {
 
 	// lastUp and lastDown are the counters these PDRs had counted when the last
 	// report was made, so that report's successor covers the usage after it
-	// rather than the session's lifetime (report.go, "the window"), and
-	// baselined says whether that base has been taken from a reading yet: the
-	// first reading is the baseline, because the cells of a reused ActionId are
-	// another rule's totals.
+	// rather than the session's lifetime (report.go, "the window"). Establishment
+	// takes that base from a reading before the rules go in, and a modification
+	// that changes which PDRs a URR measures rebases it the same way
+	// (baselineUsage, rebaseUsage); a URR a modification provisions still takes
+	// its first reading as the base, because the cells of a reused ActionId are
+	// another rule's totals. baselined says whether that base exists yet.
 	lastUp, lastDown Usage
 
 	// deliveredUp, deliveredDown and deliveredAt are the reading the SMF was

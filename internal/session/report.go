@@ -19,7 +19,10 @@
 // usage. The alternative reading -- accumulate from provisioning and compare
 // the running total -- needs a second base per URR to keep the report's own
 // window apart from the limit's, and this one gives the SMF the same control
-// with the one base the model already has.
+// with the one base the model already has. A modification that changes which
+// PDRs a URR measures rebases it from a reading taken before its transaction
+// (rebaseUsage), so a newly counted cell's earlier totals stay outside the
+// window.
 //
 // **Time.** The counting module stamps each rule's first packet since a reading
 // and its last one, and a reading that asks for the next window clears the
@@ -1423,6 +1426,201 @@ func (c *Compiler) baselineUsage(ctx context.Context, s *Session) error {
 		u.baselined = true
 		u.reported, u.lastUp, u.lastDown = stampOf(now), up, down
 		u.deliveredUp, u.deliveredDown, u.deliveredAt = up, down, stampOf(now)
+	}
+	return nil
+}
+
+// usageCell is one counting module's rule cell: the module that counts a
+// PDR and the ActionId its counter is keyed by.
+type usageCell struct {
+	module   string
+	actionID uint32
+}
+
+// countedCell is a usageCell in the direction a PDR reads its bank from.
+type countedCell struct {
+	usageCell
+	down bool
+}
+
+// measuredCells returns, by URR id, the counted cells the PDRs naming it
+// measure, and the set of every cell measured by any URR. countedModule is the
+// same predicate a tick reads and countsOf sums, so the cells here are exactly
+// the ones a report's reading would name.
+func (c *Compiler) measuredCells(pdrs iter.Seq2[uint16, *pdr]) (map[uint32]map[countedCell]bool, map[usageCell]bool) {
+	byURR := map[uint32]map[countedCell]bool{}
+	all := map[usageCell]bool{}
+	for _, p := range pdrs {
+		module, ok := c.countedModule(p)
+		if !ok {
+			continue
+		}
+		cell := countedCell{usageCell{module: module, actionID: p.actionID}, p.downlink()}
+		all[cell.usageCell] = true
+		for _, uid := range c.st.ids(&p.urrIDs) {
+			set := byURR[uid]
+			if set == nil {
+				set = map[countedCell]bool{}
+				byURR[uid] = set
+			}
+			set[cell] = true
+		}
+	}
+	return byURR, all
+}
+
+func sameCells(a, b map[countedCell]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for cell := range a {
+		if !b[cell] {
+			return false
+		}
+	}
+	return true
+}
+
+// rebaseBase moves a window's base from oldReading to newReading when the
+// rules it sums change, keeping the window's usage the same. If the old
+// window's usage cannot fit in the new reading (a removed rule's counters
+// cannot be represented), the base becomes the whole new reading and the
+// window is under-reported, never invented.
+func rebaseBase(oldReading, newReading, base Usage) Usage {
+	window := oldReading.since(base)
+	if newReading.Packets < window.Packets || newReading.Octets < window.Octets {
+		return newReading
+	}
+	return Usage{
+		Packets: newReading.Packets - window.Packets,
+		Octets:  newReading.Octets - window.Octets,
+	}
+}
+
+// rebaseUsage adjusts the bases of already-baselined URRs after a modification
+// changed which counted cells they sum, using a reading taken before the
+// transaction that installs the changed rules. Without it a cell a modification
+// adds carries its inherited totals -- the previous holder of its ActionId, or
+// the counts it already had under another URR -- into a window whose base never
+// included them, and the SMF is billed usage the URR never measured. A URR a
+// modification provisions has no base yet and takes its first tick's reading as
+// its base (decide); a session-major slot the transaction assigns is reset by
+// the appliance, so its added cell reads zero.
+//
+// The cells that already existed under any old URR are read without opening a
+// new window (peek), so another URR's first-packet stamps survive; a cell no old
+// URR counted is read with the restart the establishment uses, clearing stale
+// stamps. A dataplane without a peek reading is read the ordinary way, like the
+// DDN path.
+//
+// scale: one session's PDRs before and after (bounded by -max-pdrs), and at most
+// two reads per counting module (peek for existing cells, restart for fresh
+// ones); no sessions walk and nothing is retained after the adjustment.
+func (c *Compiler) rebaseUsage(ctx context.Context, s *Session, before *modelSnapshot) error {
+	c.mu.Lock()
+	if s.released {
+		c.mu.Unlock()
+		return nil
+	}
+	reader := c.counters
+	peek := c.peek
+	oldCells, oldAll := c.measuredCells(before.pdrs().all())
+	newCells, _ := c.measuredCells(pdrsInOrder(s))
+	changed := map[uint32]bool{}
+	cells := map[countedCell]bool{}
+	for uid, u := range s.URRs().all() {
+		if !u.baselined || sameCells(oldCells[uid], newCells[uid]) {
+			continue
+		}
+		changed[uid] = true
+		for cell := range oldCells[uid] {
+			cells[cell] = true
+		}
+		for cell := range newCells[uid] {
+			cells[cell] = true
+		}
+	}
+	c.mu.Unlock()
+	if len(changed) == 0 || reader == nil {
+		return nil
+	}
+	// Cells an old URR already counted keep their stamps and are peeked; a cell
+	// no old URR counted is fresh to the reporting side and restarts its first
+	// packet stamp (or falls back to a restart read without a peek reader).
+	restart, preserve := map[string][]uint32{}, map[string][]uint32{}
+	seen := map[usageCell]bool{}
+	for cell := range cells {
+		if seen[cell.usageCell] {
+			continue
+		}
+		seen[cell.usageCell] = true
+		if oldAll[cell.usageCell] && peek != nil {
+			preserve[cell.module] = append(preserve[cell.module], cell.actionID)
+		} else {
+			restart[cell.module] = append(restart[cell.module], cell.actionID)
+		}
+	}
+	for _, ids := range restart {
+		slices.Sort(ids)
+	}
+	for _, ids := range preserve {
+		slices.Sort(ids)
+	}
+	cellReadings := map[usageCell]reading{}
+	readCells := func(byModule map[string][]uint32, appendRead bool) error {
+		for module, ids := range byModule {
+			for start := 0; start < len(ids); start += countChunk {
+				chunk := ids[start:min(start+countChunk, len(ids))]
+				var got []bess.RuleCount
+				var err error
+				if appendRead {
+					got, err = c.reads.read(ctx, reader, module, chunk)
+				} else {
+					got, err = peek.PeekRuleCounts(ctx, module, chunk...)
+				}
+				if err != nil {
+					return fmt.Errorf("reading %s: %w", module, err)
+				}
+				for _, rule := range got {
+					cellReadings[usageCell{module: module, actionID: rule.ActionID}] = readingOf(rule)
+				}
+			}
+		}
+		return nil
+	}
+	if err := readCells(restart, true); err != nil {
+		return err
+	}
+	if err := readCells(preserve, false); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if s.released {
+		return nil
+	}
+	sum := func(set map[countedCell]bool) (up, down Usage) {
+		for cell := range set {
+			r := cellReadings[cell.usageCell].Usage
+			if cell.down {
+				down = down.add(r)
+			} else {
+				up = up.add(r)
+			}
+		}
+		return up, down
+	}
+	for uid := range changed {
+		u := s.URRs().at(uid)
+		if u == nil || !u.baselined {
+			continue
+		}
+		oldUp, oldDown := sum(oldCells[uid])
+		newUp, newDown := sum(newCells[uid])
+		u.lastUp = rebaseBase(oldUp, newUp, u.lastUp)
+		u.lastDown = rebaseBase(oldDown, newDown, u.lastDown)
+		u.deliveredUp = rebaseBase(oldUp, newUp, u.deliveredUp)
+		u.deliveredDown = rebaseBase(oldDown, newDown, u.deliveredDown)
 	}
 	return nil
 }

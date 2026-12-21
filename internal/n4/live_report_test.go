@@ -237,7 +237,8 @@ func TestLiveUsageReportReachesTheSMF(t *testing.T) {
 // counters before the session ends. The graph's sources count packets as
 // soon as the rules are in, and the deletion response must carry them
 // (TS 29.244 5.2.2.3.1, TERMR) rather than the empty window of a URR whose
-// first reading came after the deletion.
+// first reading came after the deletion. The establishment takes that reading
+// before the rules go in.
 func TestLiveDeletionBeforeTheFirstTickReportsUsage(t *testing.T) {
 	target := os.Getenv("UPF_N4_TARGET")
 	if target == "" {

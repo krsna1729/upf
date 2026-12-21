@@ -128,7 +128,7 @@ func TestReportsCarryOwningAssociationWhenCPSEIDsMatch(t *testing.T) {
 	seids := []uint64{upFSEID(t, first), upFSEID(t, second)}
 	ctx := context.Background()
 	if reports := c.EvaluateAll(ctx, base); len(reports) != 0 {
-		t.Fatalf("baseline tick returned %d reports, want none", len(reports))
+		t.Fatalf("the tick before traffic returned %d reports, want none", len(reports))
 	}
 	rec.counts = map[string][]bess.RuleCount{testConfig().Up.Counters: measuredRules(t, c, seids)}
 	reports := c.EvaluateAll(ctx, traffic)

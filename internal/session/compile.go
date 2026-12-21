@@ -685,7 +685,7 @@ func (c *Compiler) establish(req *message.SessionEstablishmentRequest, admit boo
 		c.mu.Lock()
 		c.releaseSession(s)
 		c.mu.Unlock()
-		return c.establishResponse(req, cpSEID, local, compileCause(err), nil)
+		return c.establishResponse(req, cpSEID, local, causeOf(err), nil)
 	}
 	if err := c.apply(context.Background(), s, changes); err != nil {
 		if definiteRefusal(err) {
@@ -986,6 +986,17 @@ func (c *Compiler) modify(req *message.SessionModificationRequest) message.Messa
 		c.mu.Unlock()
 		c.log.Warn("session: cannot compile the modification request", "seid", seid, "error", err)
 		return modifyResponse(req, hdr, compileCause(err), nil)
+	}
+	// The cells a modification adds to a URR whose window is already open
+	// carry totals that window's base never included (the previous holder of a
+	// reused ActionId, or another URR's counts): rebase from a reading taken
+	// before the transaction installs the change (report.go, rebaseUsage).
+	if err := c.rebaseUsage(context.Background(), s, &before); err != nil {
+		c.mu.Lock()
+		c.rollback(s, before)
+		c.mu.Unlock()
+		c.log.Warn("session: cannot read the usage baseline of the modification", "seid", seid, "error", err)
+		return modifyResponse(req, hdr, causeOf(err), nil)
 	}
 	c.mu.Lock()
 	created := c.createdPDRsFor(s, asked)
