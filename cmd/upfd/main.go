@@ -36,6 +36,7 @@ import (
 	"github.com/krsna1729/upf/internal/bess"
 	"github.com/krsna1729/upf/internal/n4"
 	"github.com/krsna1729/upf/internal/session"
+	"github.com/krsna1729/upf/internal/steer"
 )
 
 // The release build sets these with -ldflags -X.
@@ -100,6 +101,11 @@ func run() error {
 			"unnecessary (the Router's routes are the egress table) and an instance line may name no "+
 			"egress; its domains must be below rt's max_domains. empty: the "+
 			"one-instance deployment, where no PDI's Network Instance is read")
+	steerSpec := flag.String("steer", "",
+		"the N6 port's RSS hash, to report how each -instances UE pool spreads over its "+
+			"redirection table: \"key=<hex>,index-bits=<log2 RETA size>,v4-offset=<bytes>,"+
+			"v6-offset=<bytes>,v6-prefix=<bits hashed: 32,40,48,56,64,96 or 128>\"; the offsets "+
+			"are where the NIC puts the destination address in its hash input. empty: no report")
 	pathResponder := flag.String("gtpu-path-monitor", "on",
 		"on: feed N3/N9 path failure and recovery reports (TS 23.007 20.3.1, TS 23.527 5.4) from the Echo Responses "+
 			"the graph's tracking responder records, with Echo Requests sent through its cp_marker* ports; with -bess "+
@@ -252,6 +258,17 @@ func run() error {
 	if *bessAddr == "" && (*bessTLSCA != "" || *bessTLSCert != "" || *bessTLSKey != "") {
 		return errors.New("-bess-tls-ca, -bess-tls-cert and -bess-tls-key need -bess")
 	}
+	var steerHash *steer.Hash
+	if *steerSpec != "" {
+		if *bessAddr == "" {
+			return errors.New("-steer needs -bess: it reports on the session layer's -instances pools")
+		}
+		h, err := parseSteer(*steerSpec)
+		if err != nil {
+			return fmt.Errorf("-steer: %w", err)
+		}
+		steerHash = &h
+	}
 	if *pathResponder != "on" && *pathResponder != "off" {
 		return fmt.Errorf("-gtpu-path-monitor %q is on or off", *pathResponder)
 	}
@@ -294,6 +311,9 @@ func run() error {
 		})
 		if err != nil {
 			return err
+		}
+		if steerHash != nil {
+			reportSteering(log, *steerHash, graph.Instances)
 		}
 		for _, r := range binding.Roles {
 			if r.Module != "" {

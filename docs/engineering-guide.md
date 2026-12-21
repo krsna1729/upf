@@ -313,6 +313,7 @@ The two `cmd/churnbench` rows were added on 2026-11-07, Go 1.27.2 at
 | `go internal/session` | 168 | 99.8-129.2 | 109.6 |
 | `meson gtpu_datapath` | 152 | 94.2 | 116.5 |
 | `go-race cmd/upfd` | 136 | 85.5 | 108.7 |
+| `go-race internal/steer` | 88 | 60.9 | 68.0 |
 | `go-race internal/bess` | 64 | 34.1 | 49.7 |
 | `go cmd/upfd` | 48 | 23.3 | 36.8 |
 | `go internal/bess` | 40 | 12.3 | 27.9 |
@@ -324,6 +325,7 @@ The two `cmd/churnbench` rows were added on 2026-11-07, Go 1.27.2 at
 | `go internal/n4` | 32 | 5.2 | 20.0 |
 | `go-race internal/n4sim` | 32 | 15.1 | 19.9 |
 | `go-race internal/routing` | 32 | 15.5 | 20.8 |
+| `go internal/steer` | 32 | 21.2 | 23.7 |
 | `go-race internal/routebridge` | 32 | 21.4 | not measured (2026-12-16; cgroup peak only) |
 | `go cmd/n4bench` | 24 | 2.7 | 18.4 |
 | `go internal/n4sim` | 24 | 2.4 | 18.6 |
