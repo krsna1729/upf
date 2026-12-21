@@ -492,6 +492,11 @@ message UpfAppliancePdrArg {
 message UpfApplianceMeterArg {
   uint32 capacity = 1; // zero: 65536
   uint32 levels = 2; // zero or 2; PDR QER then session QER
+  // Meters without a lock even with several worker planes: every session's
+  // packets, both directions, must then reach one worker (NIC flow rules or
+  // a handoff upstream); two workers checking one meter lose token updates.
+  // With one worker plane the meters are lock-free anyway (one active worker).
+  bool worker_exclusive = 3;
 }
 message UpfApplianceRouterArg {
   uint32 max_next_hops = 1;

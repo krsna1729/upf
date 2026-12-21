@@ -273,15 +273,19 @@ the *packet path* writes is per-worker: URR counters are worker-local and summed
 reporting task (no atomics in the path). Policing is the one state that has to be shared
 at the point of decision, because it cannot be summed after the fact: a counter's read
 is order-free and can be taken later, but a rate's decision -- the colour *this* packet
-gets -- is this packet's. MBR policing goes through the `Meter` module, which creates
-every controller-written meter as `kShared` (`core/modules/meter.cc:158`;
-`Reconfigure` keeps the mode, so it is `kShared` for the meter's life): one token
-bucket, each check under the meter's own spinlock. The rate is therefore enforced
-*once* regardless of how many workers a session's flow reaches; the cost is
-serialization on one cache line, not N times the rate. `kWorkerExclusive` would remove
-the lock but requires the flow to be pinned to one worker, and no control-plane path
-selects it today (`datapath/` and `internal/` name no sharing mode, and the graph's
-`Meter` takes none).
+gets -- is this packet's. MBR policing goes through the `Meter` module, which by default creates
+every controller-written meter as `kShared` (`Reconfigure` keeps the mode, so it is
+`kShared` for the meter's life): one token bucket, each check under the meter's own
+spinlock. The rate is therefore enforced *once* regardless of how many workers a
+session's flow reaches; the cost is serialization on one cache line, not N times the
+rate. Where every packet of a session reaches one worker (NIC flow rules or a handoff
+upstream), the lock is pure cost, and the operator can drop it: the graph's `Meter`
+takes `worker_exclusive: true` (BESS D-221) and the appliances take
+`meter.worker_exclusive` (both layouts; with one worker plane their meters are
+lock-free already). Both then declare per-worker state with required flow affinity,
+so `ValidatePipeline` shows that the graph depends on steering; upfd does not set
+either, because only the deployment knows that its steering holds. Two workers
+checking one exclusive meter lose token updates.
 
 The counterpoint is NAT, where a shared table is the multi-worker mode by *decision*
 rather than by default: a binding cannot be partitioned at all -- the rewrite changes

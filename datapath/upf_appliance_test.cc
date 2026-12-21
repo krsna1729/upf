@@ -44,6 +44,26 @@ TEST(ApplianceCounters, DefaultsGiveOnePlaneOf16BytesPerId) {
   EXPECT_EQ(upf::appliance::CounterPlanes(4), 4u);
 }
 
+// Meters lock per check only with several workers and no operator promise
+// that a session's packets reach one worker; that promise is declared as
+// per-worker state requiring flow affinity.
+TEST(ApplianceMeters, LockOnlyWhenSeveralWorkersMayShareAMeter) {
+  EXPECT_FALSE(upf::appliance::SharedMeters(0, false));  // one plane: one active worker
+  EXPECT_FALSE(upf::appliance::SharedMeters(1, false));
+  EXPECT_TRUE(upf::appliance::SharedMeters(2, false));
+  EXPECT_FALSE(upf::appliance::SharedMeters(2, true));
+  EXPECT_FALSE(upf::appliance::SharedMeters(64, true));
+
+  upf::pb::UpfApplianceArg arg;
+  ModuleCapabilities caps = UpfAppliance::Capabilities(arg);
+  EXPECT_EQ(caps.state, ModuleCapabilities::State::kShared);
+  EXPECT_EQ(caps.flow_affinity, ModuleCapabilities::FlowAffinity::kNone);
+  arg.mutable_meter()->set_worker_exclusive(true);
+  caps = UpfAppliance::Capabilities(arg);
+  EXPECT_EQ(caps.state, ModuleCapabilities::State::kPerWorker);
+  EXPECT_EQ(caps.flow_affinity, ModuleCapabilities::FlowAffinity::kRequired);
+}
+
 TEST(ApplianceCounters, WorkerPlanesCoverSingleHighWorkerId) {
   std::vector<bool> one(4, false);
   one[2] = true;

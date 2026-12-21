@@ -243,7 +243,10 @@ CommandResponse UpfAppliance::InitResources(const upf::pb::UpfApplianceArg &arg)
   const size_t meter_capacity = arg.meter().capacity() ? arg.meter().capacity() : 65536;
   auto meter_lease = memory.LeaseFor<bess::meter::MeterResource>("meters", meter_capacity);
   auto meter = std::make_unique<bess::meter::MeterResource>(
-      name() + "/meters", meter_capacity, meter_set_, meter_lease.growth());
+      name() + "/meters", meter_capacity, meter_set_, meter_lease.growth(),
+      SharedMeters(arg.counters().worker_planes(), arg.meter().worker_exclusive())
+          ? bess::meter::MeterSharing::kShared
+          : bess::meter::MeterSharing::kWorkerExclusive);
   meters_ = bess::framework::MemoryScope::Adopt(std::move(meter_lease), std::move(meter));
   bindings_.push_back(init_context().codecs().Bind(*meters_, bess::meter::MakeMeterResourceCodec(*meters_)));
   if (auto r = enroll(meters_.get()); !r)
@@ -573,7 +576,7 @@ CommandResponse UpfAppliance::InitSessions(
       .max_qers = arg.session().max_qers() ? arg.session().max_qers() : 4,
       .max_action_id = capacity_,
       .packet_rates = arg.packet_rate_capacity() != 0,
-      .shared_meters = CounterPlanes(arg.counters().worker_planes()) > 1};
+      .shared_meters = SharedMeters(arg.counters().worker_planes(), arg.meter().worker_exclusive())};
   if (limits.capacity > SessionResource::kMaxCapacity ||
       limits.max_actions > SessionResource::kMaxActions || limits.max_qers > SessionResource::kMaxQers)
     return CommandFailure(EINVAL, "session capacity (at most %zu), max_actions (1..%zu) or "

@@ -26,6 +26,12 @@ namespace upf::appliance {
 // worker id 0; `counters.worker_planes` sizes one plane per worker id and
 // must cover every active worker id (U-6).
 inline size_t CounterPlanes(uint32_t worker_planes) noexcept { return worker_planes ? worker_planes : 1; }
+// Whether UpfAppliance's meters take a lock per check: not with one worker
+// plane (one active worker, CounterPlanesCover), nor when the operator asserts
+// that every session's packets reach one worker (`meter.worker_exclusive`).
+inline bool SharedMeters(uint32_t worker_planes, bool worker_exclusive) noexcept {
+  return CounterPlanes(worker_planes) > 1 && !worker_exclusive;
+}
 // One plane is safe for a single active worker (the packet path selects
 // plane 0); with multiple planes or multiple active workers, every active
 // worker id must be below the plane count.

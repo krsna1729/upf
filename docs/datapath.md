@@ -225,8 +225,10 @@ reassembly has one DPDK table per active worker, created on `PreResume`. Held
 packets from any worker enter the buffer's multi-producer ingress ring and only
 the module's task writes the store, sidecars and release FIFO; a request never
 passes ingress packets that were already queued before it. `release`/`drop`/
-`clear` requests use a multi-producer request ring. Session-major meters use
-shared buckets when `worker_planes > 1`; its URR cells are shared atomic
+`clear` requests use a multi-producer request ring. Both layouts' meters use
+shared (locked) buckets when `worker_planes > 1`, unless `meter.worker_exclusive`
+asserts that each session's packets reach one worker (docs/design.md); the
+session-major layout's URR cells are shared atomic
 counters and its change bitmaps are per worker plane. The slow-path ARP/ND
 queues synchronize their producers. Output
 packets leave the appliance on the worker that processed them, so downstream
