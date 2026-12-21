@@ -285,7 +285,8 @@ CommandResponse UpfAppliance::InitResources(const upf::pb::UpfApplianceArg &arg)
           std::make_unique<bess::classifier::RecordArena>(record_size, init_context().rcu())));
     auto *records_raw = records_owner->get();
     pdr.records = std::shared_ptr<bess::classifier::RecordArena>(std::move(records_owner), records_raw);
-    const bool refuse_buffering = RefuseBuffering(arg.counters().worker_planes(), arg.meter().worker_exclusive());
+    const bool refuse_buffering =
+        ExclusiveMetersOnSeveralWorkers(arg.counters().worker_planes(), arg.meter().worker_exclusive());
     auto check = [record_size, rate_enabled, refuse_buffering](const Resource::Value &v) -> Resource::Result {
       if (!bess::IsValidGateValue(v.gate)) return std::unexpected("invalid gate");
       if (refuse_buffering && v.gate == kBufferGate) return std::unexpected(kNoBufferingMessage);
@@ -581,7 +582,8 @@ CommandResponse UpfAppliance::InitSessions(
       .max_action_id = capacity_,
       .packet_rates = arg.packet_rate_capacity() != 0,
       .shared_meters = SharedMeters(arg.counters().worker_planes(), arg.meter().worker_exclusive()),
-      .refuse_buffering = RefuseBuffering(arg.counters().worker_planes(), arg.meter().worker_exclusive())};
+      .refuse_buffering =
+          ExclusiveMetersOnSeveralWorkers(arg.counters().worker_planes(), arg.meter().worker_exclusive())};
   if (limits.capacity > SessionResource::kMaxCapacity ||
       limits.max_actions > SessionResource::kMaxActions || limits.max_qers > SessionResource::kMaxQers)
     return CommandFailure(EINVAL, "session capacity (at most %zu), max_actions (1..%zu) or "

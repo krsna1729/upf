@@ -167,6 +167,11 @@ CommandResponse UpfAppliance::Init(const upb::UpfApplianceArg &arg) {
   }
   if (next_hop_classes_.empty())
     return CommandFailure(EINVAL, "next_hop_classes must map inner Router gates");
+  if (ExclusiveMetersOnSeveralWorkers(arg.counters().worker_planes(), arg.meter().worker_exclusive()) &&
+      std::any_of(next_hop_classes_.begin(), next_hop_classes_.end(), [](const auto &c) {
+        return c.action() == upb::UpfApplianceNextHopClass::REINJECT_DL;
+      }))
+    return CommandFailure(EINVAL, "%s", kNoReinjectionMessage);
   auto response = InitResources(arg);
   if (response.error().code()) return response;
   response = InitSlow(arg);

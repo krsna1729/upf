@@ -174,5 +174,33 @@ grep -q "'attrs' must be specified" "$WORK/refused/apply.log" ||
 "$BESSCTL" -s "$SERVER" get -o yaml 2>/dev/null | diff "$WORK/refused/before.yaml" - ||
   refused "the active graph changed"
 echo "graph-bindings: ok: a refused apply left the daemon and its graph"
+# An appliance whose meters are exclusive on several workers cannot have a
+# REINJECT_DL class: a re-injected packet is metered with the target
+# session's downlink meter on the source session's worker. Init refuses it.
+{
+  echo "modules:"
+  rate_modules old
+  cat <<'EOF'
+  - name: upf_exclusive
+    mclass: UpfAppliance
+    arg:
+      counters: {worker_planes: 2}
+      meter: {worker_exclusive: true}
+      interfaces:
+        - {ingress_gate: 0, output_gate: 0, id: 1, n6: true, mac_addr: "02:00:00:00:06:01"}
+      next_hop_classes:
+        - {egress_gate: 0, action: REINJECT_DL}
+connections:
+  - {upstream: pdr_old, downstream: pr_old}
+EOF
+} >"$WORK/refused/reinject.yaml"
+if "$BESSCTL" -s "$SERVER" apply "$WORK/refused/reinject.yaml" >"$WORK/refused/reinject.log" 2>&1; then
+  refused "an appliance with exclusive meters on two workers and a REINJECT_DL class was applied"
+fi
+grep -q "a REINJECT_DL next-hop class needs locked meters" "$WORK/refused/reinject.log" ||
+  refused "not refused for its REINJECT_DL class: $(cat "$WORK/refused/reinject.log")"
+"$BESSCTL" -s "$SERVER" get -o yaml 2>/dev/null | diff "$WORK/refused/before.yaml" - ||
+  refused "the active graph changed"
+echo "graph-bindings: ok: exclusive meters on two workers refuse a REINJECT_DL class"
 check_clean_shutdown "$BESSD_PID"
 BESSD_PID=

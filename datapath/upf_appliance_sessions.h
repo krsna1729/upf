@@ -225,7 +225,8 @@ class SessionResource final : public bess::dataplane::Resource {
     size_t capacity = 0, max_actions = 0, max_qers = 0, max_action_id = 0;
     bool packet_rates = false;
     bool shared_meters = false;
-    // A PDR on kBufferGate is refused (RefuseBuffering, counter_ids.h).
+    // A PDR on kBufferGate is refused (ExclusiveMetersOnSeveralWorkers,
+    // counter_ids.h).
     bool refuse_buffering = false;
   };
   static size_t Stride(const Limits &l) noexcept {

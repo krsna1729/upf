@@ -501,9 +501,11 @@ message UpfApplianceMeterArg {
   // meter).
   // The buffer releases held packets from the module's one task, on that
   // task's worker, so with several worker planes a PDR that buffers is
-  // refused; meters shared across sessions (`<module>/meters` in the session
-  // layout) stay locked. With one worker plane the meters are lock-free anyway
-  // (one active worker).
+  // refused; a REINJECT_DL next-hop class meters the re-injected packet with
+  // the target session's downlink meter on the source session's worker, so
+  // with several worker planes Init refuses the class; meters shared across
+  // sessions (`<module>/meters` in the session layout) stay locked. With one
+  // worker plane the meters are lock-free anyway (one active worker).
   bool worker_exclusive = 3;
 }
 message UpfApplianceRouterArg {
