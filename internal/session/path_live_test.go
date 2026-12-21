@@ -561,17 +561,10 @@ func TestLiveQuotaEvaluationStopsTheTraffic(t *testing.T) {
 		}
 	}()
 
-	// The first reading is the window's base -- and reports nothing -- so the
-	// quota is spent by the traffic after it.
+	// The establishment's baseline is the counter reading before the rules
+	// went in, so the traffic the source sends now is the quota's usage. Wait
+	// for the counter to grow past the quota, then evaluate once.
 	var counted uint64
-	baseline := time.Now()
-	if reports := c.EvaluateAll(ctx, baseline); len(reports) != 0 {
-		t.Fatalf("the baseline reading returned %+v, want none", reports)
-	}
-	// Wait for the counter to grow past the quota: the reading the baseline
-	// took is this one, so a growth of the quota (plus a margin, since the
-	// baseline's own reading happens between the two samples) is what the next
-	// evaluation reports.
 	start := octetsOf(t, ctx, client, "cnt_ul")
 	waitUntil(t, func() bool {
 		counted = octetsOf(t, ctx, client, "cnt_ul")
