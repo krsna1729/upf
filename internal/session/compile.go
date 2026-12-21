@@ -993,6 +993,15 @@ func (c *Compiler) modify(req *message.SessionModificationRequest) message.Messa
 	// before the transaction installs the change (report.go, rebaseUsage).
 	if err := c.rebaseUsage(context.Background(), s, &before, queried); err != nil {
 		c.mu.Lock()
+		// The compile raised inflight; no apply will run to lower it. Leave
+		// the same bookkeeping as a failed apply before rolling the model back.
+		if s.inflight > 0 {
+			s.inflight--
+		}
+		s.rewrite = true
+		if s.inflight == 0 {
+			s.overlap = false
+		}
 		c.rollback(s, before)
 		c.mu.Unlock()
 		c.log.Warn("session: cannot read the usage baseline of the modification", "seid", seid, "error", err)

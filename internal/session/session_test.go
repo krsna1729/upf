@@ -4752,10 +4752,10 @@ func TestAModificationAddingAMeasuredPDRIgnoresInheritedCounters(t *testing.T) {
 	}
 }
 
-// TestAURRProvisionedByAModificationTakesItsFirstReadingAsItsBaseline: a URR
-// created by a modification has no establishment baseline; its first tick is
-// its baseline, so the cells' inherited totals are not usage.
-func TestAURRProvisionedByAModificationTakesItsFirstReadingAsItsBaseline(t *testing.T) {
+// TestAURRProvisionedByAModificationTakesItsBaselineFromProvisioning: a URR
+// created by a modification takes its base from the cells before the
+// transaction, so the cells' inherited totals are not usage.
+func TestAURRProvisionedByAModificationTakesItsBaselineFromProvisioning(t *testing.T) {
 	const inheritedPackets, inheritedOctets = 5, 500
 	module := testConfig().Up.Counters
 	rec := &recorder{inherited: map[string]bess.RuleCount{module: {Packets: inheritedPackets, Octets: inheritedOctets}}}
@@ -4770,27 +4770,27 @@ func TestAURRProvisionedByAModificationTakesItsFirstReadingAsItsBaseline(t *test
 	}
 	pdr := pdrActionID(t, c, seid, 1)
 
-	// The first reading (the inherited 5 packets and 500 octets, through the
-	// missing counts entry) is the base; nothing is owed yet.
+	// The modification's baseline is the inherited 5 packets and 500 octets,
+	// read through the missing counts entry; nothing is owed yet.
 	if reports := evaluate(t, c, seid); len(reports) != 0 {
-		t.Fatalf("the first reading reported %+v: the inherited totals are its base, not usage", reports)
+		t.Fatalf("the evaluation reported %+v: the inherited totals are its base, not usage", reports)
 	}
 	rec.counts = map[string][]bess.RuleCount{module: {
 		{ActionID: pdr, Packets: inheritedPackets + 1, Octets: inheritedOctets + 150},
 	}}
 	reports := evaluate(t, c, seid)
 	if len(reports) != 1 || reports[0].Trigger != TriggerVolumeQuota || !reports[0].Enforcing {
-		t.Fatalf("the evaluation returned %+v, want the volume quota from the traffic after the first reading", reports)
+		t.Fatalf("the evaluation returned %+v, want the volume quota from the traffic after provisioning", reports)
 	}
 	if got := reports[0].Up; got != (Usage{Packets: 1, Octets: 150}) {
-		t.Errorf("the quota report carries %+v, want only the traffic after the first reading", got)
+		t.Errorf("the quota report carries %+v, want only the traffic after provisioning", got)
 	}
 }
 
-// TestAURRProvisionedByAModificationReportsAnEmptyWindowBeforeItsFirstReading:
-// a URR created by a modification has no base until its first reading, so a
-// deletion before one reports no usage rather than the cells' inherited totals.
-func TestAURRProvisionedByAModificationReportsAnEmptyWindowBeforeItsFirstReading(t *testing.T) {
+// TestAURRProvisionedByAModificationReportsUsageSinceProvisioning: a URR
+// created by a modification is baselined from the cells before the transaction,
+// so a deletion before the first tick reports the traffic counted since.
+func TestAURRProvisionedByAModificationReportsUsageSinceProvisioning(t *testing.T) {
 	module := testConfig().Up.Counters
 	rec := &recorder{}
 	c := New(testConfig(), rec, quietLogger())
@@ -4817,12 +4817,45 @@ func TestAURRProvisionedByAModificationReportsAnEmptyWindowBeforeItsFirstReading
 		}
 		found = true
 		vol, _ := ch.VolumeMeasurement()
-		if vol.TotalVolume != 0 || vol.TotalNumberOfPackets != 0 {
-			t.Errorf("the termination report holds %+v, want an empty window before the first reading", vol)
+		if vol.TotalVolume != 5000 || vol.TotalNumberOfPackets != 55 {
+			t.Errorf("the termination report holds %+v, want the 55 packets and 5000 octets counted since provisioning", vol)
 		}
 	}
 	if !found {
 		t.Fatal("the termination report carries no volume measurement")
+	}
+}
+
+// TestARemovingAPDRKeepsTheRemainingCellsUsage: removing one of a URR's PDRs
+// drops that PDR's counters but keeps the usage of the remaining measured cell.
+func TestARemovingAPDRKeepsTheRemainingCellsUsage(t *testing.T) {
+	module := testConfig().Up.Counters
+	rec := &recorder{}
+	c := New(testConfig(), rec, quietLogger())
+	resp := c.Establish(urrEstablishment(0x3052, 7, quotaURR(7, 1000))).(*message.SessionEstablishmentResponse)
+	if got := cause(t, resp); got != ie.CauseRequestAccepted {
+		t.Fatalf("the establishment answered cause %d", got)
+	}
+	seid := upFSEID(t, resp)
+	pdr1 := pdrActionID(t, c, seid, 1)
+	if got := cause(t, c.Modify(addMeasuredPDRModification(seid, 2, 7))); got != ie.CauseRequestAccepted {
+		t.Fatalf("adding PDR 2 answered cause %d", got)
+	}
+	pdr2 := pdrActionID(t, c, seid, 2)
+	rec.counts = map[string][]bess.RuleCount{module: {
+		{ActionID: pdr1, Packets: 10, Octets: 1000},
+		{ActionID: pdr2, Packets: 5, Octets: 500},
+	}}
+	remove := message.NewSessionModificationRequest(0, 0, seid, 3, 0, ie.NewRemovePDR(ie.NewPDRID(2)))
+	if got := cause(t, c.Modify(remove)); got != ie.CauseRequestAccepted {
+		t.Fatalf("removing PDR 2 answered cause %d", got)
+	}
+	reports := evaluate(t, c, seid)
+	if len(reports) != 1 || reports[0].Trigger != TriggerVolumeQuota || !reports[0].Enforcing {
+		t.Fatalf("the evaluation returned %+v, want the remaining cell's volume quota", reports)
+	}
+	if got := reports[0].Up; got != (Usage{Packets: 10, Octets: 1000}) {
+		t.Errorf("the quota report carries %+v, want the remaining PDR's 10 packets and 1000 octets", got)
 	}
 }
 
@@ -5095,6 +5128,12 @@ func TestARefusedRebaseReadRollsBackTheModification(t *testing.T) {
 	}
 	if !locked(c, func() bool { return c.sessions[seid].usageShift(7).isZero() }) {
 		t.Error("the refused modification left a usage shift")
+	}
+	if locked(c, func() bool {
+		s := c.sessions[seid]
+		return s.inflight != 0 || s.overlap
+	}) {
+		t.Error("the refused rebase left inflight raised or overlap set")
 	}
 	rec.readFail = nil
 	reports := evaluate(t, c, seid)

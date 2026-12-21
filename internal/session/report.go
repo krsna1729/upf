@@ -11,18 +11,18 @@
 // that fired therefore does not fire again on the traffic it already reported,
 // and a quota that stopped the traffic re-opens it only when the SMF
 // provisions a new quota or threshold (an Update URR clears the flag, the same
-// lever 5.2.2.2.1 gives it). The first window opens at establishment: its base
-// is the counters' reading taken before the transaction that installs the
-// rules (baselineUsage), because the module's cells outlive an erased entry
-// and the pool reissues action ids -- the reading may hold the previous rule's
-// totals, and storing it as the base leaves the window with only this URR's
-// usage. The alternative reading -- accumulate from provisioning and compare
-// the running total -- needs a second base per URR to keep the report's own
-// window apart from the limit's, and this one gives the SMF the same control
-// with the one base the model already has. A modification that changes which
-// PDRs a URR measures rebases it from a reading taken before its transaction
-// (rebaseUsage), so a newly counted cell's earlier totals stay outside the
-// window.
+// lever 5.2.2.2.1 gives it). The first window opens at provisioning
+// (establishment or a modification): its base is the counters' reading taken
+// before the transaction that installs the rules (baselineUsage, rebaseUsage),
+// because the module's cells outlive an erased entry and the pool reissues
+// action ids -- the reading may hold the previous rule's totals, and storing
+// it as the base leaves the window with only this URR's usage. The alternative
+// reading -- accumulate from provisioning and compare the running total --
+// needs a second base per URR to keep the report's own window apart from the
+// limit's, and this one gives the SMF the same control with the one base the
+// model already has. A modification that changes which PDRs a URR measures
+// rebases it from a reading taken before its transaction (rebaseUsage), so a
+// newly counted cell's earlier totals stay outside the window.
 //
 // **Time.** The counting module stamps each rule's first packet since a reading
 // and its last one, and a reading that asks for the next window clears the
@@ -1076,9 +1076,9 @@ func (c *Compiler) decide(s *Session, counts readings, markers map[endMarkerKey]
 			st := memberState{uid: uid, rawUp: up, rawDown: down}
 			st.endMarker = c.endMarkerArrived(s, uid, markers)
 			if !u.baselined {
-				// An establishment takes its base before the rules go in
-				// (baselineUsage); this is the URR a modification provisioned
-				// since, whose first reading is its baseline, not its usage.
+				// Provisioning takes its base before the rules go in
+				// (baselineUsage, rebaseUsage). A URR still without one takes
+				// this first reading as its baseline, not its usage.
 				// It owes nothing itself, but the group it belongs to may
 				// still be reported, and then it is carried with a zero window.
 				u.baselined = true
@@ -1686,37 +1686,34 @@ func sameCells(a, b map[countedCell]bool) bool {
 	return true
 }
 
-// rebaseBase moves a window's base from oldReading to newReading when the
-// rules it sums change, keeping the window's usage the same. If the old
-// window's usage cannot fit in the new reading (a removed rule's counters
-// cannot be represented), the base becomes the whole new reading and the
-// window is under-reported, never invented.
 func clampUsage(v, limit Usage) Usage {
 	v.Packets = min(v.Packets, limit.Packets)
 	v.Octets = min(v.Octets, limit.Octets)
 	return v
 }
 
+// rebaseBase moves a window's base from oldReading to newReading when the
+// rules it sums change, keeping as much of the window as the new cells can
+// represent. A removed rule's counters cannot be represented, so each field
+// is clamped to the new reading; the remaining cells' usage is kept rather
+// than turning the whole window into zero.
 func rebaseBase(oldReading, newReading, base Usage) Usage {
 	window := oldReading.since(base)
-	if newReading.Packets < window.Packets || newReading.Octets < window.Octets {
-		return newReading
-	}
 	return Usage{
-		Packets: newReading.Packets - window.Packets,
-		Octets:  newReading.Octets - window.Octets,
+		Packets: newReading.Packets - min(window.Packets, newReading.Packets),
+		Octets:  newReading.Octets - min(window.Octets, newReading.Octets),
 	}
 }
 
 // rebaseUsage adjusts the bases of already-baselined URRs after a modification
-// changed which counted cells they sum, using a reading taken before the
-// transaction that installs the changed rules. Without it a cell a modification
-// adds carries its inherited totals -- the previous holder of its ActionId, or
-// the counts it already had under another URR -- into a window whose base never
-// included them, and the SMF is billed usage the URR never measured. A URR a
-// modification provisions has no base yet and takes its first tick's reading as
-// its base (decide); a session-major slot the transaction assigns is reset by
-// the appliance, so its added cell reads zero.
+// changed which counted cells they sum, and opens the first window of a URR
+// the modification provisions, using a reading taken before the transaction
+// that installs the changed rules. Without it a cell a modification adds
+// carries its inherited totals -- the previous holder of its ActionId, or the
+// counts it already had under another URR -- into a window whose base never
+// included them, and the SMF is billed usage the URR never measured, or usage
+// between provisioning and the first tick is lost. A session-major slot the
+// transaction assigns is reset by the appliance, so its added cell reads zero.
 //
 // The cells that already existed under any old URR are read without opening a
 // new window (peek), so another URR's first-packet stamps survive; a cell no old
@@ -1744,7 +1741,14 @@ func (c *Compiler) rebaseUsage(ctx context.Context, s *Session, before *modelSna
 	changed := map[uint32]bool{}
 	affected := map[uint32]bool{}
 	for uid, u := range s.URRs().all() {
-		if !u.baselined || sameCells(oldCells[uid], newCells[uid]) {
+		if !u.baselined {
+			// A modification provisioned it: take its first base from the
+			// cells before this transaction, so usage after provisioning is
+			// reported rather than treated as the base.
+			affected[uid] = true
+			continue
+		}
+		if sameCells(oldCells[uid], newCells[uid]) {
 			continue
 		}
 		changed[uid] = true
@@ -1847,6 +1851,17 @@ func (c *Compiler) rebaseUsage(ctx context.Context, s *Session, before *modelSna
 			delta: usageDeltaBetween(oldUp, oldDown, newUp, newDown),
 		}
 	}
+	now := time.Now()
+	for uid := range affected {
+		u := s.URRs().at(uid)
+		if u == nil || u.baselined {
+			continue
+		}
+		cs := sums[uid]
+		u.baselined = true
+		u.reported, u.lastUp, u.lastDown = stampOf(now), cs.newUp, cs.newDown
+		u.deliveredUp, u.deliveredDown, u.deliveredAt = cs.newUp, cs.newDown, stampOf(now)
+	}
 	for uid := range changed {
 		u := s.URRs().at(uid)
 		if u == nil || !u.baselined {
@@ -1875,8 +1890,8 @@ func (c *Compiler) rebaseUsage(ctx context.Context, s *Session, before *modelSna
 // report the CP function asked for -- or the session's end -- is made of: the
 // usage since the URR's last report, under the group's UR-SEQN (8.2.71).
 //
-// A URR with no base yet -- provisioned by a modification that has not had a
-// reading, so its cells may hold another rule's totals -- reports an empty
+// A URR with no base yet -- one whose provisioning could not read the
+// counters, so its cells may hold another rule's totals -- reports an empty
 // window: usage under-reported, never invented, as everywhere in this file.
 // Counters that cannot be read are an error and the caller sends no report:
 // one built from nothing would be a figure the SMF bills.

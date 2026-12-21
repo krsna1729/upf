@@ -188,7 +188,7 @@ else
     -log-level "${UPFD_LOG_LEVEL:-debug}")
   # The evaluation loop: without it no URR is evaluated, so a real SMF's URRs
   # (the stock config's period 10 s and volume threshold 1000 bytes) are never
-  # reported on; deletion reads usage since establishment directly (report.go).
+  # reported on; deletion reads usage since provisioning directly (report.go).
   # One second is well inside the SMF's own 10 s period.
   UPFD_ARGS+=(-urr-interval "${URR_INTERVAL:-1s}")
   # The tables, the PDR key, echo0's error, End Marker and Echo logs and the
