@@ -4,10 +4,12 @@
 # What the deployed graph carries on one worker core: the lab graph of
 # deploy/session-path.yaml with one session programmed over N4 (as
 # ci/n4-path.sh programs it), the two Sources offering packets, and the two
-# directions' delivery counted over a window.
+# directions' delivery counted over a window, with p50/p99/p99.9 latency per
+# direction from a Timestamp at ingress and a Measure at egress.
 #
 #   ci/bench-graph.sh                  # 3 rounds of 5 s
 #   ROUNDS=5 SECONDS_RUN=10 ci/bench-graph.sh
+#   LATENCY=0 ci/bench-graph.sh        # no Timestamp/Measure: instrumentation control
 #
 # This is a composition number, not a peak: the packets come from BESS's own
 # Source modules one per scheduler iteration, so it reports the graph's cost per
@@ -33,6 +35,11 @@ GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null 
 
 ROUNDS=${ROUNDS:-3}
 SECONDS_RUN=${SECONDS_RUN:-5}
+LATENCY=${LATENCY:-1}
+case "$LATENCY" in
+  0|1) ;;
+  *) echo "bench-graph: LATENCY must be 0 or 1" >&2; exit 2 ;;
+esac
 FTEID=${FTEID:-0x11223344}
 UE=${UE:-10.45.0.2}
 GNB=${GNB:-10.20.30.2}
@@ -84,7 +91,13 @@ for _ in $(seq 1 60); do "$BESSCTL" -s "127.0.0.1:$BESS_PORT" status >/dev/null 
 # so a fixed /tmp socket would be taken from any other daemon using it.
 MARKER_SOCK=$TMPDIR/m-$BESS_PORT.sock # n4-path's short form: sun_path is 108 bytes
 sed "s|/tmp/upf-end-marker.sock|$MARKER_SOCK|" "$GRAPH" >"$WORK/graph.yaml"
-"$BESSCTL" -s "127.0.0.1:$BESS_PORT" apply "$WORK/graph.yaml" >/dev/null
+if [ "$LATENCY" = 1 ]; then
+  python3 "$ROOT/ci/latency-graph.py" "$WORK/graph.yaml" "$WORK/latency.yaml"
+  ACTIVE_GRAPH=$WORK/latency.yaml
+else
+  ACTIVE_GRAPH=$WORK/graph.yaml
+fi
+"$BESSCTL" -s "127.0.0.1:$BESS_PORT" apply "$ACTIVE_GRAPH" >/dev/null
 "$BESSCTL" -s "127.0.0.1:$BESS_PORT" resume >/dev/null
 
 # -urr-interval 0: the benchmark measures session messages, not the report tick.
@@ -111,13 +124,53 @@ pack() { # pack <module> <gate>
       index($0, "gate=\"" g "\"") && index($0, "direction=\"out\"") { print $NF }'
 }
 
-printf '\n%8s %12s %12s %12s %12s\n' round decapped_to_N6 metered_ul dl_to_N3 input_Mpps
+# latency(): one direction's p50/p99/p99.9 from Measure's get_summary (ns).
+latency() { # latency <module>
+  "$BESSCTL" -s "127.0.0.1:$BESS_PORT" action "$1" get_summary \
+    '{"latency_percentiles": [50, 99, 99.9]}' 2>/dev/null |
+    python3 -c '
+import json, sys
+h = json.load(sys.stdin)["latency"]
+if int(h.get("count", 0)) == 0:
+    sys.exit("bench-graph: no latency samples were measured")
+v = h.get("percentile_values_ns", h.get("percentileValuesNs", []))
+if len(v) < 3:
+    sys.exit(f"bench-graph: expected three latency percentiles, got {v}")
+print(" ".join(str(int(x)) for x in v))
+'
+}
+clear_latency() {
+  for m in bench_measure_ul bench_measure_dl; do
+    "$BESSCTL" -s "127.0.0.1:$BESS_PORT" action "$m" clear '{}' >/dev/null
+  done
+}
+
+if [ "$LATENCY" = 1 ]; then
+  printf '\n%5s %14s %11s %11s %10s %9s %9s %9s %9s %9s %9s\n' \
+    round decapped_to_N6 metered_ul dl_to_N3 input_Mpps \
+    ul_p50_ns ul_p99_ns ul_p999_ns dl_p50_ns dl_p99_ns dl_p999_ns
+else
+  printf '\n%5s %14s %11s %11s %10s\n' \
+    round decapped_to_N6 metered_ul dl_to_N3 input_Mpps
+fi
 for r in $(seq 1 "$ROUNDS"); do
+  if [ "$LATENCY" = 1 ]; then
+    clear_latency
+  fi
   a0=$(pack dump_u 0); b0=$(pack rt 0); c0=$(pack dump_d 0)
   sleep "$SECONDS_RUN"
   a1=$(pack dump_u 0); b1=$(pack rt 0); c1=$(pack dump_d 0)
-  awk -v r="$r" -v a0="$a0" -v a1="$a1" -v b0="$b0" -v b1="$b1" -v c0="$c0" -v c1="$c1" \
-    -v s="$SECONDS_RUN" 'BEGIN { printf "%8s %12.3f %12.3f %12.3f %12.3f\n", r, (a1-a0)/s/1e6, (b1-b0)/s/1e6, (c1-c0)/s/1e6, ((a1-a0)+(c1-c0))/s/1e6 }'
+  if [ "$LATENCY" = 1 ]; then
+    read -r u50 u99 u999 < <(latency bench_measure_ul)
+    read -r d50 d99 d999 < <(latency bench_measure_dl)
+    awk -v r="$r" -v a0="$a0" -v a1="$a1" -v b0="$b0" -v b1="$b1" -v c0="$c0" -v c1="$c1" \
+      -v u50="$u50" -v u99="$u99" -v u999="$u999" \
+      -v d50="$d50" -v d99="$d99" -v d999="$d999" \
+      -v s="$SECONDS_RUN" 'BEGIN { printf "%5s %14.3f %11.3f %11.3f %10.3f %9d %9d %9d %9d %9d %9d\n", r, (a1-a0)/s/1e6, (b1-b0)/s/1e6, (c1-c0)/s/1e6, ((a1-a0)+(c1-c0))/s/1e6, u50, u99, u999, d50, d99, d999 }'
+  else
+    awk -v r="$r" -v a0="$a0" -v a1="$a1" -v b0="$b0" -v b1="$b1" -v c0="$c0" -v c1="$c1" \
+      -v s="$SECONDS_RUN" 'BEGIN { printf "%5s %14.3f %11.3f %11.3f %10.3f\n", r, (a1-a0)/s/1e6, (b1-b0)/s/1e6, (c1-c0)/s/1e6, ((a1-a0)+(c1-c0))/s/1e6 }'
+  fi
 done
 echo
 echo "columns: decapped_to_N6 = dump_u's output (the uplink after the decap, before the"
@@ -125,6 +178,13 @@ echo "         PDR); metered_ul = rt gate 0 (what reached N6 through the SMF's Q
 echo "         the session's MBR shapes it); dl_to_N3 = dump_d's output (the downlink"
 echo "         through the PDR, action, meter and encap, unmetered in this session);"
 echo "         input_Mpps = both chains' input per second, Mpps."
+if [ "$LATENCY" = 1 ]; then
+  echo "         ul/dl p50/p99/p99.9 = latency in ns (100 ns resolution) of the"
+  echo "         instrumented chain, from the Timestamp after each ingress tag to the"
+  echo "         Measure before each direction's exit Dump; Mpps is of the graph with"
+  echo "         those Timestamp/Measure modules. LATENCY=0 gives the control without"
+  echo "         them."
+fi
 # The run's own files, not a result: this bench prints numbers rather than
 # samples, so a green run leaves nothing behind. A failed one keeps everything
 # and the trap above says where.

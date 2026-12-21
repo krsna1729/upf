@@ -221,6 +221,7 @@ Run the lane that proves the path you touched:
 | `ci/gtpu-path-echo.sh` | a routed GTP-U path Echo round trip on all three targets |
 | `ci/atsss-steer.sh` | a MAR's two accesses, the health table, policy update and erase; every window byte-checked |
 | `ci/bench-n4.sh` | the N4 envelope: establish / modify / delete rates |
+| `ci/bench-graph.sh` | graph composition throughput and per-direction p50/p99/p99.9 packet latency; `LATENCY=0` is the uninstrumented control |
 
 Push and pull request checks and the nightly run execute `ci/session-path.sh`,
 `ci/n4-path.sh` and `ci/session-report.sh` for `UPF_TARGET=graph`, `appliance`

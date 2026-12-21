@@ -4220,3 +4220,50 @@ ci/bench-ab.sh "$PWD/build/run/graph-masked.log" \
 ```
 
 ![Mode benchmark](mode-benchmark.svg)
+
+## 2026-12-22: graph p50/p99/p99.9 latency next to throughput
+
+**Question.** Report packet-path tail latency next to the graph composition
+rate, and measure the instrumentation's own cost.
+
+**Instrumentation.** `ci/bench-graph.sh` adds two metadata attributes, each
+written by a `Timestamp` after `set_n3_endpoint` (after every uplink ingress
+branch merges) and after `rewrite_dn`, with one `Measure` per direction
+immediately before its exit `Dump`. The graph-wide metadata check requires a
+writer on every upstream path, and separate attributes keep the two reader
+scopes independent. The histogram has 100 ns resolution and 10 ms range. The
+measurement window is from the ingress merge tag to just before the exit Dump
+(includes decap, PDR, meter, packet-rate, counter, router, encap and transport
+modules; excludes the ingress `Rewrite`/`SetMetadata` and the exit `Dump`).
+`LATENCY=0 ci/bench-graph.sh` applies the matching graph without timestamps or
+Measures.
+
+**Three 5 s rounds, one worker core, shared host load 1.4--1.5.** The
+instrumented graph carries both Mpps directions at 1.66--1.71 Mpps each
+(3.32--3.41 Mpps input together). Latency below is the median of the three
+rounds, with the round range where it matters:
+
+| Direction | input Mpps (range) | p50, ns | p99, ns (range) | p99.9, ns (range) |
+|---|---:|---:|---:|---:|
+| uplink, delivered to N6 | 1.68 (1.66--1.71) | 6500 | 19400 (18500--19500) | 474700 (61800--8484000) |
+| downlink, delivered to N3 | 1.68 (1.66--1.71) | 10200 | 22300 (22200--22800) | 37100 (36000--39400) |
+
+The uplink exit is the QER MBR's 1000 kbit/s delivered flow (`0.003 Mpps`), so
+its histogram has roughly 3,000 packets/s and its p99.9 is a handful of
+packets; the 8.48 ms round is a scheduler stall on the shared host, not a
+per-packet chain cost. The downlink exit is unmetered and its p99.9 is stable.
+These are lab observations on a shared host, not a deployment latency claim.
+
+**Observer overhead (ABBA).** One 3 s round per arm, plain / instrumented /
+instrumented / plain, load average 0.7--1.0: input Mpps were `3.561, 3.439,
+3.547, 3.677`. The two instrumented arms were 3.4% and 3.5% below their
+preceding/following plain arm (about 3.5% overhead from the four `Timestamp`
+and two `Measure` modules at this load). Keep the plain control when comparing
+throughput with older uninstrumented runs.
+
+**Reproduce.**
+
+```sh
+ROUNDS=3 SECONDS_RUN=5 ci/bench-graph.sh
+LATENCY=0 ROUNDS=1 SECONDS_RUN=3 ci/bench-graph.sh
+```

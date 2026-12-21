@@ -413,13 +413,17 @@ change. They stay two modules.
 graph (whose module count, ports and NIC decide its own number): the whole
 graph (both chains, the plugin's decap and encap, one session programmed over
 N4) carries 7.25 Mpps per direction and 14.5 Mpps together on one worker core
--- three rounds of `ci/bench-graph.sh`, 7.254/7.273/7.254 Mpps. That is
+-- three rounds of `ci/bench-graph.sh` (before latency instrumentation), 7.254/7.273/7.254 Mpps. That is
 the ceiling of the graph's own generator, whose `Source` bursts at most 32 packets
 (about 227K scheduler iterations a second), so it is a floor for the chains rather
 than their limit; the per-packet numbers above are what bound them. The same run
 shows the meter working: the session's QER MBR (1000 kbit/s, from `cmd/n4bench`'s
 message) lets 0.003 Mpps of the uplink's 7.25 through to N6, which is the 0.0025 Mpps
 that MBR allows for 51-byte packets plus a token bucket's slack.
+`ci/bench-graph.sh` now also reports p50/p99/p99.9 per-direction latency from
+`Timestamp`/`Measure` modules next to the throughput; `LATENCY=0` gives the
+uninstrumented control. The 2026-12-22 readings and observer overhead are in
+[performance.md](performance.md#2026-12-22-graph-p50p99p999-latency-next-to-throughput).
 
 ## What is deliberately not copied from OMEC
 
