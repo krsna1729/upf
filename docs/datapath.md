@@ -1071,9 +1071,10 @@ port must hash the prefix only: a UE chooses its own interface identifier, so a
 port that hashes past the delegated prefix spreads one session over several
 indexes, and upfd warns about such a pool. The hash is linear over GF(2), so a
 pool reaches 2^rank of the indexes with an equal share each, less the IPv4
-network and broadcast addresses (`internal/steer`); a small or badly aligned
-pool that cannot reach every index is a warning, and the RETA must point only at
-the indexes it reaches.
+network and broadcast addresses (`internal/steer`). A small or badly aligned
+pool that leaves an index without an address is a warning: no session from
+that pool lands on the RETA entry at that index, so every worker's queue must
+sit at an entry the pool reaches.
 
 ### One port, three interfaces
 

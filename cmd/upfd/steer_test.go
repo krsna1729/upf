@@ -60,11 +60,32 @@ func TestReportSteeringWarnsAboutPoolsThatCannotSteer(t *testing.T) {
 	}
 	for i, want := range []string{
 		`level=INFO msg="steering pool" instance=internet pool=10.45.0.0/16 allocation=32 rank=8 reachable_indexes=256 indexes=256`,
-		`level=WARN msg="steering pool cannot reach every RETA index`,
+		`level=WARN msg="steering pool leaves RETA entries without an address`,
 		`level=WARN msg="steering pool" instance=internet pool=2001:db8:7::/48 error="pool 2001:db8:7::/48: a /64 is shorter than the /96`,
 	} {
 		if !strings.Contains(lines[i], want) {
 			t.Errorf("line %d: %s\nwant it to contain %s", i, lines[i], want)
 		}
+	}
+}
+
+// A full-rank pool with one address per index still leaves the entries that
+// only its network and broadcast addresses land on without a session.
+func TestReportSteeringCountsOnlyAllocatableAddresses(t *testing.T) {
+	h, err := parseSteer("key=" + msKeyHex + ",index-bits=7,v4-offset=4,v6-offset=16,v6-prefix=64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := routing.New([]routing.Interface{{Instance: "internet", Domain: 0,
+		Pool: []netip.Prefix{netip.MustParsePrefix("10.45.7.0/25")}}}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	reportSteering(slog.New(slog.NewTextHandler(&out, nil)), h, d)
+	want := `level=WARN msg="steering pool leaves RETA entries without an address; put every worker's queue at an entry the pool reaches" ` +
+		`instance=internet pool=10.45.7.0/25 allocation=32 rank=7 reachable_indexes=126 indexes=128 min_per_index=1 max_per_index=1`
+	if !strings.Contains(out.String(), want) {
+		t.Fatalf("report:\n%s\nwant it to contain %s", out.String(), want)
 	}
 }

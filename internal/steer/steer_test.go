@@ -17,8 +17,9 @@ var msKey = []byte{
 }
 
 // The expected hashes are rte_softrss's output (DPDK as vendored by
-// ci/vendor-bess.sh) over the same input; the first two are also the
-// Microsoft RSS verification vectors.
+// ci/vendor-bess.sh) over the same input; the four "ms" ones are also the
+// Microsoft RSS verification vectors, and the 36-byte one reads the key's
+// last byte.
 func TestToeplitzMatchesDPDK(t *testing.T) {
 	v4 := func(s string) []byte { a := netip.MustParseAddr(s).As4(); return a[:] }
 	v6 := func(s string) []byte { a := netip.MustParseAddr(s).As16(); return a[:] }
@@ -34,14 +35,16 @@ func TestToeplitzMatchesDPDK(t *testing.T) {
 		input []byte
 		want  uint32
 	}{
-		{"src dst", cat(v4("66.9.149.187"), v4("161.142.100.80")), 0x323e8fc2},
-		{"src dst ports", cat(v4("66.9.149.187"), v4("161.142.100.80"), []byte{0x0a, 0xea, 0x06, 0xe6}), 0x51ccc178},
+		{"ms v4 src dst", cat(v4("66.9.149.187"), v4("161.142.100.80")), 0x323e8fc2},
+		{"ms v4 src dst ports", cat(v4("66.9.149.187"), v4("161.142.100.80"), []byte{0x0a, 0xea, 0x06, 0xe6}), 0x51ccc178},
+		{"ms v6 src dst", cat(v6("3ffe:2501:200:1fff::7"), v6("3ffe:2501:200:3::1")), 0x2cc18cd5},
+		{"ms v6 src dst ports (36 bytes)", cat(v6("3ffe:2501:200:1fff::7"), v6("3ffe:2501:200:3::1"), []byte{0x0a, 0xea, 0x06, 0xe6}), 0x40207d3d},
 		{"dst only", v4("10.45.0.2"), 0xa7e6845d},
 		{"zero src then dst", cat(make([]byte, 4), v4("10.45.0.2")), 0xa944d077},
 		{"v6 /64 prefix", v6("2001:db8:1:2::"), 0x9307acc0},
 		{"zero src then v6 /64 prefix", cat(make([]byte, 16), v6("2001:db8:1:2::")), 0xf1fe60af},
 	} {
-		if got := Toeplitz(msKey, tc.input); got != tc.want {
+		if got := toeplitzAt(msKey, 0, tc.input); got != tc.want {
 			t.Errorf("%s: Toeplitz = %08x, want %08x", tc.name, got, tc.want)
 		}
 	}
@@ -97,8 +100,8 @@ func members(pool netip.Prefix, length int) []netip.Prefix {
 }
 
 // checkAgainstBruteForce hashes every member and holds Space to the result:
-// reachability, the count per index, and that Nth lists exactly the members
-// of an index.
+// the count per index, that the indexes the members span are 2^rank, and
+// that Nth lists exactly the members of an index.
 func checkAgainstBruteForce(t *testing.T, h Hash, pool netip.Prefix, length int) *Space {
 	t.Helper()
 	s, err := NewSpace(h, netip.MustParsePrefix(pool.String()), length)
@@ -113,14 +116,14 @@ func checkAgainstBruteForce(t *testing.T, h Hash, pool netip.Prefix, length int)
 		}
 		byIndex[i][m] = true
 	}
-	reachable := 0
+	spanned := 0
 	for i := uint32(0); i < 1<<h.IndexBits; i++ {
 		want := uint64(len(byIndex[i]))
 		if got := s.Count(i); got != want {
 			t.Fatalf("index %d: Count %d, brute force %d", i, got, want)
 		}
-		if s.Reachable(i) {
-			reachable++
+		if _, ok := s.solve(i); ok {
+			spanned++
 		}
 		seen := map[netip.Prefix]bool{}
 		for k := uint64(0); k < s.Candidates(); k++ {
@@ -140,8 +143,8 @@ func checkAgainstBruteForce(t *testing.T, h Hash, pool netip.Prefix, length int)
 			t.Fatalf("index %d: Nth lists %d members, brute force %d", i, len(seen), len(byIndex[i]))
 		}
 	}
-	if reachable != 1<<s.Rank() {
-		t.Fatalf("%d reachable indexes, want 2^rank = %d", reachable, 1<<s.Rank())
+	if spanned != 1<<s.Rank() {
+		t.Fatalf("the members span %d indexes, want 2^rank = %d", spanned, 1<<s.Rank())
 	}
 	return s
 }
@@ -155,6 +158,14 @@ func TestSpaceMatchesBruteForce(t *testing.T) {
 	})
 	t.Run("ipv4 /24, at most one address per index", func(t *testing.T) {
 		checkAgainstBruteForce(t, v4, netip.MustParsePrefix("10.45.7.0/24"), 32)
+	})
+	// A /31 or /32 has no network or broadcast address: the allocator hands
+	// out both addresses of a /31 and the one of a /32.
+	t.Run("ipv4 /31", func(t *testing.T) {
+		checkAgainstBruteForce(t, v4, netip.MustParsePrefix("10.45.7.4/31"), 32)
+	})
+	t.Run("ipv4 /32", func(t *testing.T) {
+		checkAgainstBruteForce(t, v4, netip.MustParsePrefix("10.45.7.9/32"), 32)
 	})
 	t.Run("ipv4 /28 cannot reach every index", func(t *testing.T) {
 		s := checkAgainstBruteForce(t, v4, netip.MustParsePrefix("10.45.7.16/28"), 32)
@@ -194,7 +205,7 @@ func TestLowRankPoolReportsItsShortfall(t *testing.T) {
 	}
 	unreachable := uint32(0)
 	for i := uint32(0); i < 256; i++ {
-		if !s.Reachable(i) {
+		if s.Count(i) == 0 {
 			unreachable = i
 			break
 		}

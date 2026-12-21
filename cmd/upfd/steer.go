@@ -57,9 +57,10 @@ func parseSteer(spec string) (steer.Hash, error) {
 }
 
 // reportSteering logs, per UE pool, how the pool's addresses spread over the
-// RETA: its rank and the addresses each reachable index gets. A pool that
-// cannot reach every index is a warning: the RETA must point only at the
-// indexes it reaches, or a worker gets no session from it.
+// RETA: its rank and the addresses each index gets. A pool that leaves an
+// index without an address is a warning: the RETA entry at that index gets no
+// session from the pool, so every worker's queue must sit at an entry the pool
+// reaches.
 func reportSteering(log *slog.Logger, h steer.Hash, instances *routing.Domains) {
 	if instances == nil {
 		log.Warn("-steer: no -instances pool to report on")
@@ -78,18 +79,18 @@ func reportSteering(log *slog.Logger, h steer.Hash, instances *routing.Domains) 
 				log.Warn("steering pool", "instance", ifc.Instance, "pool", pool.String(), "error", err)
 				continue
 			}
-			minCount, maxCount := ^uint64(0), uint64(0)
+			minCount, maxCount, reachable := ^uint64(0), uint64(0), uint32(0)
 			for i := uint32(0); i < indexes; i++ {
 				if c := s.Count(i); c != 0 {
 					minCount, maxCount = min(minCount, c), max(maxCount, c)
+					reachable++
 				}
 			}
-			reachable := uint32(1) << s.Rank()
 			attrs := []any{"instance", ifc.Instance, "pool", pool.String(), "allocation", length,
 				"rank", s.Rank(), "reachable_indexes", reachable, "indexes", indexes,
 				"min_per_index", minCount, "max_per_index", maxCount}
 			if reachable < indexes {
-				log.Warn("steering pool cannot reach every RETA index; point the RETA only at the reachable ones", attrs...)
+				log.Warn("steering pool leaves RETA entries without an address; put every worker's queue at an entry the pool reaches", attrs...)
 				continue
 			}
 			log.Info("steering pool", attrs...)

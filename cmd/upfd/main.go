@@ -36,6 +36,7 @@ import (
 	"github.com/krsna1729/upf/internal/bess"
 	"github.com/krsna1729/upf/internal/n4"
 	"github.com/krsna1729/upf/internal/session"
+	"github.com/krsna1729/upf/internal/steer"
 )
 
 // The release build sets these with -ldflags -X.
@@ -257,6 +258,17 @@ func run() error {
 	if *bessAddr == "" && (*bessTLSCA != "" || *bessTLSCert != "" || *bessTLSKey != "") {
 		return errors.New("-bess-tls-ca, -bess-tls-cert and -bess-tls-key need -bess")
 	}
+	var steerHash *steer.Hash
+	if *steerSpec != "" {
+		if *bessAddr == "" {
+			return errors.New("-steer needs -bess: it reports on the session layer's -instances pools")
+		}
+		h, err := parseSteer(*steerSpec)
+		if err != nil {
+			return fmt.Errorf("-steer: %w", err)
+		}
+		steerHash = &h
+	}
 	if *pathResponder != "on" && *pathResponder != "off" {
 		return fmt.Errorf("-gtpu-path-monitor %q is on or off", *pathResponder)
 	}
@@ -300,12 +312,8 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		if *steerSpec != "" {
-			h, err := parseSteer(*steerSpec)
-			if err != nil {
-				return fmt.Errorf("-steer: %w", err)
-			}
-			reportSteering(log, h, graph.Instances)
+		if steerHash != nil {
+			reportSteering(log, *steerHash, graph.Instances)
 		}
 		for _, r := range binding.Roles {
 			if r.Module != "" {

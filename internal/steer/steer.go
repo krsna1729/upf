@@ -64,12 +64,9 @@ func (h Hash) Validate() error {
 	return nil
 }
 
-// Toeplitz is the RSS hash of input under key, bit for bit what DPDK's
-// rte_softrss computes over the same bytes. The key must be at least
-// len(input)+4 bytes.
-func Toeplitz(key, input []byte) uint32 { return toeplitzAt(key, 0, input) }
-
-// toeplitzAt hashes an input that is zero except for f at byte offset off.
+// toeplitzAt is the RSS hash, under key, of an input that is zero except for
+// f at byte offset off: bit for bit what DPDK's rte_softrss computes over the
+// same bytes. The key must be at least off+len(f)+4 bytes.
 func toeplitzAt(key []byte, off int, f []byte) uint32 {
 	var hash uint32
 	for i, b := range f {
@@ -182,8 +179,9 @@ func NewSpace(h Hash, pool netip.Prefix, length int) (*Space, error) {
 	return s, nil
 }
 
-// Rank is the dimension of the indexes the pool reaches: 2^Rank of the
-// 2^IndexBits indexes are reachable.
+// Rank is the dimension of the indexes the pool's members span: they land on
+// 2^Rank of the 2^IndexBits indexes. Excluding the IPv4 network and broadcast
+// addresses can leave one of those with no allocatable member (Count).
 func (s *Space) Rank() int { return s.rank }
 
 // solve returns a varying-bit combination landing on index i.
@@ -201,17 +199,11 @@ func (s *Space) solve(i uint32) (uint64, bool) {
 	return combo, true
 }
 
-// Reachable reports whether any member of the pool lands on index i.
-func (s *Space) Reachable(i uint32) bool {
-	_, ok := s.solve(i)
-	return ok
-}
-
-// Count is the number of members of the pool that land on index i,
-// saturating at math.MaxUint64. Every reachable index has the same count,
-// less the IPv4 network and broadcast addresses that land on it.
+// Count is the number of allocatable members of the pool that land on index
+// i, saturating at math.MaxUint64. Every index the members span has the same
+// count, less the IPv4 network and broadcast addresses that land on it.
 func (s *Space) Count(i uint32) uint64 {
-	if !s.Reachable(i) {
+	if _, ok := s.solve(i); !ok {
 		return 0
 	}
 	free := len(s.kernel)
@@ -227,7 +219,7 @@ func (s *Space) Count(i uint32) uint64 {
 	return c
 }
 
-// Candidates is the number of distinct k Nth accepts for a reachable index,
+// Candidates is the number of distinct k Nth accepts for an index,
 // saturating at math.MaxUint64.
 func (s *Space) Candidates() uint64 {
 	if len(s.kernel) >= 64 {
@@ -237,8 +229,10 @@ func (s *Space) Candidates() uint64 {
 }
 
 // Nth is the k-th member of the pool that lands on index i, for k below
-// Candidates(); distinct k give distinct members. ok is false when i is
-// unreachable or the member is the IPv4 network or broadcast address.
+// Candidates(); distinct k give distinct members. ok is false when no member
+// lands on i or the member is the IPv4 network or broadcast address. The
+// allocator walks k from a session's starting point, as it walks the pool
+// today, to give the session an address on its owner's index.
 func (s *Space) Nth(i uint32, k uint64) (netip.Prefix, bool) {
 	v, ok := s.solve(i)
 	if !ok {
