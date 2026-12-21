@@ -186,11 +186,10 @@ else
   UPFD_ARGS=(-n4 "$N4_UPFD" -node-id "$UPF_IP" -bess "127.0.0.1:$BESS_PORT"
     -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=$UPF_N3"
     -log-level "${UPFD_LOG_LEVEL:-debug}")
-  # The evaluation loop: without it no URR is ever read, so a real SMF's URRs
+  # The evaluation loop: without it no URR is evaluated, so a real SMF's URRs
   # (the stock config's period 10 s and volume threshold 1000 bytes) are never
-  # reported on, and even the Session Deletion Response's termination reports
-  # carry zero -- the first reading of a URR is its baseline, not its usage
-  # (report.go). One second is well inside the SMF's own 10 s period.
+  # reported on; deletion reads usage since establishment directly (report.go).
+  # One second is well inside the SMF's own 10 s period.
   UPFD_ARGS+=(-urr-interval "${URR_INTERVAL:-1s}")
   # The tables, the PDR key, echo0's error, End Marker and Echo logs and the
   # routed marker sockets are read from the applied graph. The sockets also

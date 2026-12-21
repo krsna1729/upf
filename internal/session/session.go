@@ -1073,6 +1073,13 @@ type sessionExt struct {
 	// one still names it.
 	removedQERs []uint32
 
+	// usageShifts maps a URR id to the cumulative change a modification made
+	// to its measured cells' cumulative reading (report.go, usageDelta). Only
+	// a URR whose PDR set changed after establishment has an entry; the map
+	// translates reports decided before the change into the current reading's
+	// coordinate, and a URR created or removed starts without one.
+	usageShifts map[uint32]usageDelta
+
 	// peer is the numeric association id of the SMF that established the
 	// session, when it is not the first association (zero). It stays in the
 	// rare extension so an ordinary session's struct keeps its 144-byte size
@@ -1146,6 +1153,7 @@ type modelSnapshot struct {
 
 	pending     *sessionChanges
 	removedQERs []uint32
+	usageShifts map[uint32]usageDelta
 }
 
 func (m *modelSnapshot) pdrs() recs[uint16, pdr] {
@@ -1198,6 +1206,12 @@ func (s *Session) snapshot() (modelSnapshot, error) {
 	snap := modelSnapshot{
 		ueIP: s.UEIP, ueAllocsLen: len(s.rare().ueAllocs), writes: s.writes, rs: s.rs,
 		bars: cloneEntries(s.rare().BARs), mars: cloneEntries(s.rare().MARs),
+	}
+	if shifts := s.rare().usageShifts; len(shifts) != 0 {
+		snap.usageShifts = make(map[uint32]usageDelta, len(shifts))
+		for uid, shift := range shifts {
+			snap.usageShifts[uid] = shift
+		}
 	}
 	var err error
 	if snap.ix, err = s.ix.copyInto(s.rs); err != nil {
@@ -1252,9 +1266,9 @@ func (c *Compiler) rollback(s *Session, snap modelSnapshot) {
 	s.UEIP = snap.ueIP
 	s.ix = snap.ix
 	s.pending = snap.pending
-	if s.ext != nil || snap.bars != nil || snap.mars != nil || snap.removedQERs != nil {
+	if s.ext != nil || snap.bars != nil || snap.mars != nil || snap.removedQERs != nil || snap.usageShifts != nil {
 		r := s.rareMut()
-		r.BARs, r.MARs, r.removedQERs = snap.bars, snap.mars, snap.removedQERs
+		r.BARs, r.MARs, r.removedQERs, r.usageShifts = snap.bars, snap.mars, snap.removedQERs, snap.usageShifts
 	}
 
 	// MAR policy and tunnel ids allocated by the failed merge are not in the

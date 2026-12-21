@@ -218,6 +218,11 @@ type Report struct {
 	// bases are each member's base as this report found it, in the group's
 	// order (the UR-SEQN's holder first): what Compiler.Unreport puts back.
 	bases []urrBase
+
+	// rawShift is the cumulative cell-set change at the reading RawUp/RawDown
+	// was taken in, so ConfirmReport can translate it after a modification
+	// (like urrBase.shift for the pre-decision bases).
+	rawShift usageDelta
 }
 
 // urrBase is the part of a URR a report moves: the base its next window is
@@ -227,6 +232,7 @@ type urrBase struct {
 	reported                stamp
 	lastUp, lastDown        Usage
 	windowFirst, windowLast stamp
+	shift                   usageDelta
 }
 
 // Absorb adds another undelivered report of the same session to r, URR by
@@ -246,11 +252,11 @@ func (r *Report) Absorb(o Report) {
 		}
 	}
 	later := o.DecidedAt.After(r.DecidedAt)
-	merge := func(uid uint32, up, down Usage, d time.Duration, first, last time.Time, rawUp, rawDown Usage) {
+	merge := func(uid uint32, up, down Usage, d time.Duration, first, last time.Time, rawUp, rawDown Usage, rawShift usageDelta) {
 		if uid == r.URRID {
 			window(&r.Up, &r.Down, &r.Duration, &r.First, &r.Last, up, down, d, first, last)
 			if later {
-				r.RawUp, r.RawDown = rawUp, rawDown
+				r.RawUp, r.RawDown, r.rawShift = rawUp, rawDown, rawShift
 			}
 			return
 		}
@@ -259,14 +265,14 @@ func (r *Report) Absorb(o Report) {
 			if l.URRID == uid {
 				window(&l.Up, &l.Down, &l.Duration, &l.First, &l.Last, up, down, d, first, last)
 				if later {
-					l.RawUp, l.RawDown = rawUp, rawDown
+					l.RawUp, l.RawDown, l.rawShift = rawUp, rawDown, rawShift
 				}
 			}
 		}
 	}
-	merge(o.URRID, o.Up, o.Down, o.Duration, o.First, o.Last, o.RawUp, o.RawDown)
+	merge(o.URRID, o.Up, o.Down, o.Duration, o.First, o.Last, o.RawUp, o.RawDown, o.rawShift)
 	for _, l := range o.Linked {
-		merge(l.URRID, l.Up, l.Down, l.Duration, l.First, l.Last, l.RawUp, l.RawDown)
+		merge(l.URRID, l.Up, l.Down, l.Duration, l.First, l.Last, l.RawUp, l.RawDown, l.rawShift)
 	}
 	r.Enforcing = r.Enforcing || o.Enforcing
 	if later {
@@ -297,6 +303,7 @@ type LinkedUsage struct {
 	// group's report opens every member's next window, so the delivered base
 	// moves for each of them.
 	RawUp, RawDown Usage
+	rawShift       usageDelta
 
 	// EndMarker is Report.EndMarker for this member: its own REEMR saw one.
 	EndMarker bool
@@ -519,12 +526,14 @@ func (c *Compiler) evaluateReports(ctx context.Context, now time.Time, usage, dr
 	counts := func(id uint32, _ bool) reading { return c.usage.reading(id) }
 	var out []Report
 	var enforce []*enforcement
+	var gens []uint64
 	pendingChanges := 0
 	for start := 0; start < len(seids); {
 		for module, rules := range ids {
 			ids[module] = rules[:0]
 		}
 		c.clearUsageRead()
+		gens = gens[:0]
 		end, rules := start, 0
 		full := false
 		for end < len(seids) && !full {
@@ -538,13 +547,17 @@ func (c *Compiler) evaluateReports(ctx context.Context, now time.Time, usage, dr
 						break
 					}
 					c.appendMeasuredRules(s, ids)
+					gens = append(gens, s.writes)
 					rules += s.PDRs().len()
-				} else if seid := seids[end]; seid != 0 && c.slots.seids[slots[end]] == seid {
-					// Listed before it was a session (resolve tracks an
-					// establishment it compiles), and not one now.
-					c.measured.remove(slots[end])
-					c.usage.enforce.remove(slots[end])
-					c.usage.timers.set(seid, time.Time{})
+				} else {
+					gens = append(gens, 0)
+					if seid := seids[end]; seid != 0 && c.slots.seids[slots[end]] == seid {
+						// Listed before it was a session (resolve tracks an
+						// establishment it compiles), and not one now.
+						c.measured.remove(slots[end])
+						c.usage.enforce.remove(slots[end])
+						c.usage.timers.set(seid, time.Time{})
+					}
 				}
 				end++
 			}
@@ -572,7 +585,7 @@ func (c *Compiler) evaluateReports(ctx context.Context, now time.Time, usage, dr
 				c.indexUsageRead(before)
 			}
 		}
-		for _, seid := range seids[start:end] {
+		for i, seid := range seids[start:end] {
 			c.mu.Lock()
 			s := c.sessions[seid]
 			var unread error
@@ -594,7 +607,7 @@ func (c *Compiler) evaluateReports(ctx context.Context, now time.Time, usage, dr
 			if unread != nil {
 				c.log.Warn("session: usage evaluation", "seid", seid, "error", unread)
 			} else {
-				reports, pending, err := c.judge(seid, s, counts, markers, now)
+				reports, pending, err := c.judge(seid, s, counts, markers, now, gens[i])
 				if err != nil {
 					c.log.Warn("session: usage evaluation", "seid", seid, "error", err)
 				}
@@ -642,9 +655,10 @@ func (c *Compiler) Evaluate(ctx context.Context, seid uint64, now time.Time) ([]
 		return nil, fmt.Errorf("no session with local SEID %d: %w", seid, errNoSession)
 	}
 	// The rules to read, by the module that counts them: one per PDR a URR
-	// measures. A PDR a used-up quota already stopped has no counter of its
-	// own and nothing to report.
+	// measures. A PDR a used-up quota already stopped keeps its ActionId and
+	// frozen counter; a drop PDR never given one has nothing to report.
 	ids := c.measuredRules(s)
+	generation := s.writes
 	c.mu.Unlock()
 
 	if len(ids) == 0 {
@@ -662,7 +676,7 @@ func (c *Compiler) Evaluate(ctx context.Context, seid uint64, now time.Time) ([]
 	if err != nil {
 		return nil, err
 	}
-	reports, pending, err := c.judge(seid, s, counts, nil, now)
+	reports, pending, err := c.judge(seid, s, counts, nil, now, generation)
 	if err != nil {
 		return reports, err
 	}
@@ -681,7 +695,7 @@ func (c *Compiler) Evaluate(ctx context.Context, seid uint64, now time.Time) ([]
 // enforcement at once, and EvaluateAll applies a tick's compiled enforcements
 // in bounded transactions (UG-R9). The read is the caller's: Evaluate reads
 // one session's rules, EvaluateAll batches reads across selected sessions.
-func (c *Compiler) judge(seid uint64, s *Session, counts readings, markers map[endMarkerKey]bool, now time.Time) (out []Report, pending *enforcement, result error) {
+func (c *Compiler) judge(seid uint64, s *Session, counts readings, markers map[endMarkerKey]bool, now time.Time, generation uint64) (out []Report, pending *enforcement, result error) {
 	// Do not wait here: a tick can already own other sessions awaiting
 	// its batch. Leave this session queued for a fresh read next tick.
 	if !s.writeMu.TryLock() {
@@ -702,6 +716,13 @@ func (c *Compiler) judge(seid uint64, s *Session, counts readings, markers map[e
 		c.mu.Unlock()
 		// The session went away while its counters were being read: the usage
 		// belongs to a session the SMF no longer has.
+		return nil, nil, nil
+	}
+	if s.writes != generation {
+		// A modification compiled a new model after the counters were named:
+		// this read does not cover the rules the model now measures.
+		c.queueUsage(s)
+		c.mu.Unlock()
 		return nil, nil, nil
 	}
 	reports, stopped := c.decide(s, counts, markers, now)
@@ -963,11 +984,12 @@ func readRules(ctx context.Context, read func(ctx context.Context, module string
 
 // countedModule is where this PDR's counters are read (Target.Counts), when the
 // PDR has any: one entry per measured PDR is what compile.go writes, and a
-// PDR a used-up quota already stopped is compiled as a drop with nothing to
-// report. It is the one predicate measuredRules and measuredModules walk the
-// PDRs by, so a tick reads exactly the rules a per-session evaluation reads.
+// PDR a used-up quota already stopped compiles as a drop while keeping its
+// counter entry, so the usage it counted before the stop stays in its window.
+// It is the one predicate measuredRules and measuredModules walk the PDRs by,
+// so a tick reads exactly the rules a per-session evaluation reads.
 func (c *Compiler) countedModule(p *pdr) (string, bool) {
-	if p.urrIDs.len() == 0 || p.actionID == 0 || p.drop {
+	if p.urrIDs.len() == 0 || p.actionID == 0 {
 		return "", false
 	}
 	if c.direction(p).Counters == "" {
@@ -1144,6 +1166,7 @@ func (c *Compiler) decide(s *Session, counts readings, markers map[endMarkerKey]
 			Up: l.up, Down: l.down,
 			Duration: l.window, First: l.first, Last: l.last, Enforcing: s.URRs().at(l.uid).enforcing,
 			RawUp: l.rawUp, RawDown: l.rawDown, DecidedAt: now, EndMarker: l.endMarker,
+			rawShift: s.usageShift(l.uid),
 		}
 		for i, st := range states {
 			if i == lead {
@@ -1154,6 +1177,7 @@ func (c *Compiler) decide(s *Session, counts readings, markers map[endMarkerKey]
 				Duration: st.window, First: st.first, Last: st.last,
 				Enforcing: s.URRs().at(st.uid).enforcing,
 				RawUp:     st.rawUp, RawDown: st.rawDown, EndMarker: st.endMarker,
+				rawShift: s.usageShift(st.uid),
 			})
 			if s.URRs().at(st.uid).enforcing {
 				r.Enforcing = true
@@ -1168,7 +1192,8 @@ func (c *Compiler) decide(s *Session, counts readings, markers map[endMarkerKey]
 		for _, st := range states {
 			u := s.URRs().at(st.uid)
 			r.bases = append(r.bases, urrBase{uid: st.uid, reported: u.reported, lastUp: u.lastUp,
-				lastDown: u.lastDown, windowFirst: u.windowFirst, windowLast: u.windowLast})
+				lastDown: u.lastDown, windowFirst: u.windowFirst, windowLast: u.windowLast,
+				shift: s.usageShift(st.uid)})
 			u.reported, u.lastUp, u.lastDown = stampOf(now), st.rawUp, st.rawDown
 			u.windowFirst, u.windowLast = 0, 0
 		}
@@ -1276,7 +1301,7 @@ func windowTimes(first, last time.Time, up, down Usage) (time.Time, time.Time) {
 // caller holds the lock.
 func (c *Compiler) countsOf(s *Session, uid uint32, counts readings) (up, down Usage, first, last time.Time) {
 	for _, p := range pdrsInOrder(s) {
-		if p.actionID == 0 || p.drop || !slices.Contains(c.st.ids(&p.urrIDs), uid) {
+		if p.actionID == 0 || !slices.Contains(c.st.ids(&p.urrIDs), uid) {
 			continue
 		}
 		dir := c.direction(p)
@@ -1430,6 +1455,186 @@ func (c *Compiler) baselineUsage(ctx context.Context, s *Session) error {
 	return nil
 }
 
+// usageDelta is a signed change to cumulative readings when a modification
+// changes which cells a URR sums: newReading - oldReading. Magnitudes are
+// unsigned; a set bit in negative selects subtraction for that counter.
+type usageDelta struct {
+	up, down Usage
+	negative uint8
+}
+
+const (
+	deltaUpPackets uint8 = 1 << iota
+	deltaUpOctets
+	deltaDownPackets
+	deltaDownOctets
+)
+
+const maxUsageCounter = ^uint64(0)
+
+func usageDifference(now, before uint64) (mag uint64, subtract bool) {
+	if now >= before {
+		return now - before, false
+	}
+	return before - now, true
+}
+
+// usageDeltaBetween is the signed change from the old cells' sum to the new
+// cells' sum.
+func usageDeltaBetween(oldUp, oldDown, newUp, newDown Usage) usageDelta {
+	var d usageDelta
+	var subtract bool
+	d.up.Packets, subtract = usageDifference(newUp.Packets, oldUp.Packets)
+	if subtract {
+		d.negative |= deltaUpPackets
+	}
+	d.up.Octets, subtract = usageDifference(newUp.Octets, oldUp.Octets)
+	if subtract {
+		d.negative |= deltaUpOctets
+	}
+	d.down.Packets, subtract = usageDifference(newDown.Packets, oldDown.Packets)
+	if subtract {
+		d.negative |= deltaDownPackets
+	}
+	d.down.Octets, subtract = usageDifference(newDown.Octets, oldDown.Octets)
+	if subtract {
+		d.negative |= deltaDownOctets
+	}
+	return d
+}
+
+func addSignedUsage(a, b uint64, subA, subB bool) (mag uint64, subtract bool) {
+	if a == 0 {
+		return b, b != 0 && subB
+	}
+	if b == 0 {
+		return a, subA
+	}
+	if subA == subB {
+		if a > maxUsageCounter-b {
+			return maxUsageCounter, subA
+		}
+		return a + b, subA
+	}
+	if a > b {
+		return a - b, subA
+	}
+	if b > a {
+		return b - a, subB
+	}
+	return 0, false
+}
+
+// addUsageDeltas adds two signed shifts, saturating instead of wrapping.
+func addUsageDeltas(a, b usageDelta) usageDelta {
+	var d usageDelta
+	var subtract bool
+	d.up.Packets, subtract = addSignedUsage(a.up.Packets, b.up.Packets,
+		a.negative&deltaUpPackets != 0, b.negative&deltaUpPackets != 0)
+	if subtract {
+		d.negative |= deltaUpPackets
+	}
+	d.up.Octets, subtract = addSignedUsage(a.up.Octets, b.up.Octets,
+		a.negative&deltaUpOctets != 0, b.negative&deltaUpOctets != 0)
+	if subtract {
+		d.negative |= deltaUpOctets
+	}
+	d.down.Packets, subtract = addSignedUsage(a.down.Packets, b.down.Packets,
+		a.negative&deltaDownPackets != 0, b.negative&deltaDownPackets != 0)
+	if subtract {
+		d.negative |= deltaDownPackets
+	}
+	d.down.Octets, subtract = addSignedUsage(a.down.Octets, b.down.Octets,
+		a.negative&deltaDownOctets != 0, b.negative&deltaDownOctets != 0)
+	if subtract {
+		d.negative |= deltaDownOctets
+	}
+	return d
+}
+
+func negateUsageDelta(d usageDelta) usageDelta {
+	out := d
+	out.negative = 0
+	if d.up.Packets != 0 && d.negative&deltaUpPackets == 0 {
+		out.negative |= deltaUpPackets
+	}
+	if d.up.Octets != 0 && d.negative&deltaUpOctets == 0 {
+		out.negative |= deltaUpOctets
+	}
+	if d.down.Packets != 0 && d.negative&deltaDownPackets == 0 {
+		out.negative |= deltaDownPackets
+	}
+	if d.down.Octets != 0 && d.negative&deltaDownOctets == 0 {
+		out.negative |= deltaDownOctets
+	}
+	return out
+}
+
+// subUsageDeltas is now - then.
+func subUsageDeltas(now, then usageDelta) usageDelta {
+	return addUsageDeltas(now, negateUsageDelta(then))
+}
+
+func (d usageDelta) isZero() bool {
+	return d.up.Packets == 0 && d.up.Octets == 0 && d.down.Packets == 0 && d.down.Octets == 0
+}
+
+func applyUsageDelta(v, mag uint64, subtract bool) uint64 {
+	if subtract {
+		if v < mag {
+			return 0
+		}
+		return v - mag
+	}
+	if v > maxUsageCounter-mag {
+		return maxUsageCounter
+	}
+	return v + mag
+}
+
+// applyUp translates an uplink reading from before this shift to after it.
+func (d usageDelta) applyUp(u Usage) Usage {
+	return Usage{
+		Packets: applyUsageDelta(u.Packets, d.up.Packets, d.negative&deltaUpPackets != 0),
+		Octets:  applyUsageDelta(u.Octets, d.up.Octets, d.negative&deltaUpOctets != 0),
+	}
+}
+
+// applyDown translates a downlink reading from before this shift to after it.
+func (d usageDelta) applyDown(u Usage) Usage {
+	return Usage{
+		Packets: applyUsageDelta(u.Packets, d.down.Packets, d.negative&deltaDownPackets != 0),
+		Octets:  applyUsageDelta(u.Octets, d.down.Octets, d.negative&deltaDownOctets != 0),
+	}
+}
+
+// usageShift is the cumulative cell-set change of one URR. The caller holds
+// the compiler's lock.
+func (s *Session) usageShift(uid uint32) usageDelta {
+	if s.ext == nil || s.ext.usageShifts == nil {
+		return usageDelta{}
+	}
+	return s.ext.usageShifts[uid]
+}
+
+func (s *Session) addUsageShift(uid uint32, delta usageDelta) {
+	if delta.isZero() {
+		return
+	}
+	next := addUsageDeltas(s.usageShift(uid), delta)
+	if next.isZero() {
+		if s.ext != nil && s.ext.usageShifts != nil {
+			delete(s.ext.usageShifts, uid)
+		}
+		return
+	}
+	r := s.rareMut()
+	if r.usageShifts == nil {
+		r.usageShifts = map[uint32]usageDelta{}
+	}
+	r.usageShifts[uid] = next
+}
+
 // usageCell is one counting module's rule cell: the module that counts a
 // PDR and the ActionId its counter is keyed by.
 type usageCell struct {
@@ -1486,6 +1691,12 @@ func sameCells(a, b map[countedCell]bool) bool {
 // window's usage cannot fit in the new reading (a removed rule's counters
 // cannot be represented), the base becomes the whole new reading and the
 // window is under-reported, never invented.
+func clampUsage(v, limit Usage) Usage {
+	v.Packets = min(v.Packets, limit.Packets)
+	v.Octets = min(v.Octets, limit.Octets)
+	return v
+}
+
 func rebaseBase(oldReading, newReading, base Usage) Usage {
 	window := oldReading.since(base)
 	if newReading.Packets < window.Packets || newReading.Octets < window.Octets {
@@ -1513,10 +1724,14 @@ func rebaseBase(oldReading, newReading, base Usage) Usage {
 // stamps. A dataplane without a peek reading is read the ordinary way, like the
 // DDN path.
 //
+// A Query URR or QAURR in the same request read its window before this
+// transaction over the old cells; its raw readings are translated into the new
+// cells' coordinate too, so advanceAfter does not move the base back.
+//
 // scale: one session's PDRs before and after (bounded by -max-pdrs), and at most
 // two reads per counting module (peek for existing cells, restart for fresh
 // ones); no sessions walk and nothing is retained after the adjustment.
-func (c *Compiler) rebaseUsage(ctx context.Context, s *Session, before *modelSnapshot) error {
+func (c *Compiler) rebaseUsage(ctx context.Context, s *Session, before *modelSnapshot, queried []urrWindow) error {
 	c.mu.Lock()
 	if s.released {
 		c.mu.Unlock()
@@ -1527,12 +1742,21 @@ func (c *Compiler) rebaseUsage(ctx context.Context, s *Session, before *modelSna
 	oldCells, oldAll := c.measuredCells(before.pdrs().all())
 	newCells, _ := c.measuredCells(pdrsInOrder(s))
 	changed := map[uint32]bool{}
-	cells := map[countedCell]bool{}
+	affected := map[uint32]bool{}
 	for uid, u := range s.URRs().all() {
 		if !u.baselined || sameCells(oldCells[uid], newCells[uid]) {
 			continue
 		}
 		changed[uid] = true
+		affected[uid] = true
+	}
+	for _, w := range queried {
+		if !sameCells(oldCells[w.uid], newCells[w.uid]) {
+			affected[w.uid] = true
+		}
+	}
+	cells := map[countedCell]bool{}
+	for uid := range affected {
 		for cell := range oldCells[uid] {
 			cells[cell] = true
 		}
@@ -1541,7 +1765,7 @@ func (c *Compiler) rebaseUsage(ctx context.Context, s *Session, before *modelSna
 		}
 	}
 	c.mu.Unlock()
-	if len(changed) == 0 || reader == nil {
+	if len(affected) == 0 || reader == nil {
 		return nil
 	}
 	// Cells an old URR already counted keep their stamps and are peeked; a cell
@@ -1610,17 +1834,38 @@ func (c *Compiler) rebaseUsage(ctx context.Context, s *Session, before *modelSna
 		}
 		return up, down
 	}
+	type cellSum struct {
+		oldUp, oldDown, newUp, newDown Usage
+		delta                          usageDelta
+	}
+	sums := map[uint32]cellSum{}
+	for uid := range affected {
+		oldUp, oldDown := sum(oldCells[uid])
+		newUp, newDown := sum(newCells[uid])
+		sums[uid] = cellSum{
+			oldUp: oldUp, oldDown: oldDown, newUp: newUp, newDown: newDown,
+			delta: usageDeltaBetween(oldUp, oldDown, newUp, newDown),
+		}
+	}
 	for uid := range changed {
 		u := s.URRs().at(uid)
 		if u == nil || !u.baselined {
 			continue
 		}
-		oldUp, oldDown := sum(oldCells[uid])
-		newUp, newDown := sum(newCells[uid])
-		u.lastUp = rebaseBase(oldUp, newUp, u.lastUp)
-		u.lastDown = rebaseBase(oldDown, newDown, u.lastDown)
-		u.deliveredUp = rebaseBase(oldUp, newUp, u.deliveredUp)
-		u.deliveredDown = rebaseBase(oldDown, newDown, u.deliveredDown)
+		cs := sums[uid]
+		u.lastUp = rebaseBase(cs.oldUp, cs.newUp, u.lastUp)
+		u.lastDown = rebaseBase(cs.oldDown, cs.newDown, u.lastDown)
+		u.deliveredUp = rebaseBase(cs.oldUp, cs.newUp, u.deliveredUp)
+		u.deliveredDown = rebaseBase(cs.oldDown, cs.newDown, u.deliveredDown)
+		s.addUsageShift(uid, cs.delta)
+	}
+	for i := range queried {
+		cs, ok := sums[queried[i].uid]
+		if !ok {
+			continue
+		}
+		queried[i].rawUp = clampUsage(cs.delta.applyUp(queried[i].rawUp), cs.newUp)
+		queried[i].rawDown = clampUsage(cs.delta.applyDown(queried[i].rawDown), cs.newDown)
 	}
 	return nil
 }
@@ -1766,7 +2011,9 @@ func (c *Compiler) Unreport(r Report) bool {
 	}
 	for _, b := range r.bases {
 		u := s.URRs().at(b.uid)
-		u.reported, u.lastUp, u.lastDown = b.reported, b.lastUp, b.lastDown
+		delta := subUsageDeltas(s.usageShift(b.uid), b.shift)
+		u.reported = b.reported
+		u.lastUp, u.lastDown = delta.applyUp(b.lastUp), delta.applyDown(b.lastDown)
 		u.windowFirst, u.windowLast = b.windowFirst, b.windowLast
 	}
 	if holder := s.URRs().at(r.bases[0].uid); holder.seqn == r.Seqn+1 {
@@ -1796,16 +2043,18 @@ func (c *Compiler) ConfirmReport(ctx context.Context, r Report) {
 	if s == nil {
 		return
 	}
-	delivered := func(uid uint32, up, down Usage) {
+	delivered := func(uid uint32, up, down Usage, atReport usageDelta) {
 		u := s.URRs().at(uid)
 		if u == nil {
 			return
 		}
+		delta := subUsageDeltas(s.usageShift(uid), atReport)
+		up, down = delta.applyUp(up), delta.applyDown(down)
 		u.deliveredUp, u.deliveredDown, u.deliveredAt = up, down, stampOf(r.DecidedAt)
 	}
-	delivered(r.URRID, r.RawUp, r.RawDown)
+	delivered(r.URRID, r.RawUp, r.RawDown, r.rawShift)
 	for _, l := range r.Linked {
-		delivered(l.URRID, l.RawUp, l.RawDown)
+		delivered(l.URRID, l.RawUp, l.RawDown, l.rawShift)
 	}
 }
 

@@ -263,8 +263,9 @@ func TestAnEnforcementSettlesBeforeDeletion(t *testing.T) {
 	}
 	c.mu.Lock()
 	s := c.sessions[seid]
+	generation := s.writes
 	c.mu.Unlock()
-	_, pending, err := c.judge(seid, s, func(id uint32, _ bool) reading { return cells[id] }, nil, traffic)
+	_, pending, err := c.judge(seid, s, func(id uint32, _ bool) reading { return cells[id] }, nil, traffic, generation)
 	if err != nil || pending == nil {
 		t.Fatalf("the spent quota compiled no enforcement (%v)", err)
 	}

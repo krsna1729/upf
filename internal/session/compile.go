@@ -991,7 +991,7 @@ func (c *Compiler) modify(req *message.SessionModificationRequest) message.Messa
 	// carry totals that window's base never included (the previous holder of a
 	// reused ActionId, or another URR's counts): rebase from a reading taken
 	// before the transaction installs the change (report.go, rebaseUsage).
-	if err := c.rebaseUsage(context.Background(), s, &before); err != nil {
+	if err := c.rebaseUsage(context.Background(), s, &before, queried); err != nil {
 		c.mu.Lock()
 		c.rollback(s, before)
 		c.mu.Unlock()
@@ -1556,6 +1556,9 @@ func (c *Compiler) merge(s *Session, pdrs []pdrReq, fars []farReq, bars []barReq
 				// make a URR out of half a request.
 				return fmt.Errorf("%w: the URR %d is not in the session", errNotExpressible, u.id)
 			}
+			if shifts := s.rare().usageShifts; shifts != nil {
+				delete(shifts, u.id)
+			}
 			var err error
 			if entry, err = s.URRs().add(u.id, urr{id: u.id, reported: stampOf(time.Now())}); err != nil {
 				return err
@@ -1879,6 +1882,9 @@ func (c *Compiler) merge(s *Session, pdrs []pdrReq, fars []farReq, bars []barReq
 		}
 		if err := c.unlinkFromPDRs(s, id, func(p *pdr) *idList { return &p.urrIDs }); err != nil {
 			return err
+		}
+		if shifts := s.rare().usageShifts; shifts != nil {
+			delete(shifts, id)
 		}
 		s.URRs().drop(id)
 	}
