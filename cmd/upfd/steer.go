@@ -13,10 +13,11 @@ import (
 	"github.com/krsna1729/upf/internal/steer"
 )
 
-// parseSteer reads -steer, the N6 port's RSS configuration:
-// "key=<hex>,index-bits=<n>,v4-offset=<bytes>,v6-offset=<bytes>,v6-prefix=<bits>".
-// Every key is required: each is the NIC's choice, and a guessed one predicts
-// the wrong index without any error.
+// parseSteer reads -steer, the N6/N3 port's RSS configuration:
+// "key=<hex>,index-bits=<n>,v4-offset=<bytes>,v6-offset=<bytes>,v6-prefix=<bits>"
+// and the optional teid-offset (default 0), where the N3 port's hash input
+// carries the 4-byte TEID. Every required key is the NIC's choice, and a
+// guessed one predicts the wrong index without any error.
 func parseSteer(spec string) (steer.Hash, error) {
 	var h steer.Hash
 	seen := map[string]bool{}
@@ -41,6 +42,8 @@ func parseSteer(spec string) (steer.Hash, error) {
 			h.V6Offset, err = strconv.Atoi(v)
 		case "v6-prefix":
 			h.V6PrefixBits, err = strconv.Atoi(v)
+		case "teid-offset":
+			h.TEIDOffset, err = strconv.Atoi(v)
 		default:
 			return h, fmt.Errorf("unknown key %q", k)
 		}
@@ -53,7 +56,10 @@ func parseSteer(spec string) (steer.Hash, error) {
 			return h, fmt.Errorf("%s is required", k)
 		}
 	}
-	return h, h.Validate()
+	if _, err := steer.NewTEIDCodec(h); err != nil {
+		return h, err
+	}
+	return h, nil
 }
 
 // reportSteering logs, per UE pool, how the pool's addresses spread over the

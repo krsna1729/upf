@@ -460,6 +460,7 @@ func (c *Compiler) allocateUE4(s *Session, instance string) (netip.Addr, error) 
 		if c.ueAllocFree(s, key) {
 			c.takeUEAlloc(s, key)
 		}
+		c.adoptRestoredSteeringOwner(s, a)
 		return a, nil
 	}
 	if key, a, ok := c.restoredUE4For(ifc.Instance); ok {
@@ -469,7 +470,13 @@ func (c *Compiler) allocateUE4(s *Session, instance string) (netip.Addr, error) 
 		if err := c.takeRestoredUEAlloc(s, key); err != nil {
 			return netip.Addr{}, err
 		}
+		c.adoptRestoredSteeringOwner(s, a)
 		return a, nil
+	}
+	if c.steerEnabled() {
+		if a, ok := c.allocateSteerUE4(s, ifc); ok {
+			return a, nil
+		}
 	}
 	for _, pool := range ifc.Pool {
 		if !pool.IsValid() || !pool.Addr().Is4() || pool.Addr().Is4In6() {
@@ -510,6 +517,9 @@ func (c *Compiler) allocateUE4(s *Session, instance string) (netip.Addr, error) 
 				key := ue4Key(ifc.Instance, addr)
 				if c.ueAllocFree(s, key) {
 					c.takeUEAlloc(s, key)
+					if c.steerEnabled() && !c.steerOwnerSet(s) {
+						c.ensureSteeringOwner(s)
+					}
 					return addr, nil
 				}
 			}
@@ -542,6 +552,7 @@ func (c *Compiler) allocateUE6(s *Session, instance string, bits int) (netip.Pre
 		if c.ueAllocFree(s, key) {
 			c.takeUEAlloc(s, key)
 		}
+		c.adoptRestoredPrefixOwner(s, prefix)
 		return prefix, nil
 	}
 	if key, prefix, ok := c.restoredUE6For(ifc.Instance, bits); ok {
@@ -558,7 +569,13 @@ func (c *Compiler) allocateUE6(s *Session, instance string, bits int) (netip.Pre
 		if err := c.takeRestoredUEAlloc(s, key); err != nil {
 			return netip.Prefix{}, err
 		}
+		c.adoptRestoredPrefixOwner(s, prefix)
 		return prefix, nil
+	}
+	if c.steerEnabled() {
+		if prefix, ok := c.allocateSteerUE6(s, ifc, bits); ok {
+			return prefix, nil
+		}
 	}
 	for _, pool := range ifc.Pool {
 		if !pool.IsValid() || !pool.Addr().Is6() || pool.Addr().Is4In6() || pool.Bits() > bits {
@@ -596,6 +613,9 @@ func (c *Compiler) allocateUE6(s *Session, instance string, bits int) (netip.Pre
 			prefix := netip.PrefixFrom(netip.AddrFrom16(a), bits).Masked()
 			if pool.Contains(prefix.Addr()) && c.ueAllocFree(s, ue6Key(ifc.Instance, prefix)) {
 				c.takeUEAlloc(s, ue6Key(ifc.Instance, prefix))
+				if c.steerEnabled() && !c.steerOwnerSet(s) {
+					c.ensureSteeringOwner(s)
+				}
 				return prefix, nil
 			}
 			block := uint64(1)

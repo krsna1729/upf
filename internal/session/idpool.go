@@ -161,6 +161,13 @@ func (p *idPool) alloc() (uint32, error) {
 
 // reuse takes a released id off the free list, if one has aged.
 func (p *idPool) reuse() (uint32, bool) {
+	return p.reuseIf(func(id uint32) bool { return !p.taken[id] })
+}
+
+// reuseIf takes an aged released id the caller accepts. Ids the caller
+// rejects are discarded, as a taken id is in reuse: the walk will not offer
+// them again and only a later release queues them anew.
+func (p *idPool) reuseIf(ok func(uint32) bool) (uint32, bool) {
 	for len(p.freed) != 0 {
 		if p.grace != 0 && p.now().Sub(p.epochs[0].at) < p.grace {
 			break
@@ -175,7 +182,7 @@ func (p *idPool) reuse() (uint32, bool) {
 			}
 			p.releasedBits[id/64] &^= 1 << (id % 64)
 		}
-		if !p.taken[id] {
+		if ok == nil || ok(id) {
 			return id, true
 		}
 	}
@@ -221,7 +228,13 @@ func (p *idPool) release(id uint32) {
 		return
 	}
 	delete(p.taken, id)
-	if id >= p.limit || !p.passed(id) || p.queued(id) {
+	p.enqueue(id)
+}
+
+// enqueue puts an id the pool issued (or reserved) on the free list once the
+// walk has passed it. The caller has already removed its taken mark.
+func (p *idPool) enqueue(id uint32) {
+	if id == 0 || id >= p.limit || !p.passed(id) || p.queued(id) {
 		return
 	}
 	p.freed = append(p.freed, id)

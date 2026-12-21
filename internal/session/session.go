@@ -40,6 +40,7 @@ import (
 
 	"github.com/krsna1729/upf/internal/bess"
 	"github.com/krsna1729/upf/internal/routing"
+	"github.com/krsna1729/upf/internal/steer"
 )
 
 // Applier writes a session's changes to the dataplane, all or nothing.
@@ -500,6 +501,14 @@ type Config struct {
 	// entry (sessionmajor.go). Nil is the masked appliance layout or the graph.
 	Sessions *SessionLayout
 
+	// Steer enables the RETA-index allocator: identifiers this UPF allocates
+	// (CH F-TEID, CHV4/CHV6 UE addresses) are chosen so their N3/N6 RSS hash
+	// reaches the owner index, and sessions are counted per steering tier and
+	// per index. Nil leaves allocation and identifiers as they were. The hash
+	// and offsets are the deployment's per-port NIC configuration
+	// (internal/steer).
+	Steer *Steer
+
 	// Admit, when set, is asked before a new session is established: false
 	// refuses it with cause 75 before model state or resource ids are reserved.
 	// A repeated establishment and a checkpoint replay are not new
@@ -665,7 +674,7 @@ type Compiler struct {
 	policies        *idPool
 	meters          *idPool
 	rates           *idPool
-	teids           *idPool
+	teids           *teidPool
 	contexts        *idPool
 	// rateEpochs numbers each packet-rate configuration under mu, so a QER
 	// whose Packet Rate or seed changes restarts its quota's windows.
@@ -689,6 +698,25 @@ type Compiler struct {
 	// recs holds the session records themselves (slab.go), read and written
 	// under mu.
 	recs records
+
+	// steerSpaces caches the GF(2) pool maps (internal/steer) per instance,
+	// pool and allocation length, and steerPoolSets the mapped pools for one
+	// instance and allocation; both are built once under mu.
+	steerSpaces   map[steerSpaceKey]*steer.Space
+	steerPoolSets map[steerPoolsKey]*steerPoolSet
+	// steerCounts counts established and in-flight sessions by owner RETA
+	// index, steerTiers committed sessions by steering tier (1..3). The
+	// min-heap over (count, index) keeps least-loaded placement O(log 2^N)
+	// when every index is reachable.
+	steerCounts []uint32
+	steerTiers  [3]uint32
+	steerHeap   []uint32
+	steerPos    []int
+	// steerSlots packs each session's steering state by its slot:
+	// bits 0..16 owner+1 (0 = no owner), bits 17..18 tier, bits 19..20
+	// counted tier, bit 21 owner counted in steerCounts. A session with no
+	// steer configuration keeps no state and needs no slot for it.
+	steerSlots []uint32
 }
 
 // fteidOwner is who holds a claimed F-TEID key: the session, by its local
@@ -800,6 +828,24 @@ func New(cfg Config, ap Applier, log *slog.Logger) *Compiler {
 	if cfg.Appliance != "" {
 		rateLimit = cfg.NativePacketRateCapacity + 1
 	}
+	steerBits := 0
+	var steerHash *steer.Hash
+	if cfg.Steer != nil {
+		if err := cfg.Steer.Hash.Validate(); err != nil {
+			if log != nil {
+				log.Warn("session: steering disabled: invalid hash configuration", "error", err)
+			}
+			cfg.Steer = nil
+		} else if _, err := steer.NewTEIDCodec(cfg.Steer.Hash); err != nil {
+			if log != nil {
+				log.Warn("session: steering disabled: TEID hash configuration", "error", err)
+			}
+			cfg.Steer = nil
+		} else {
+			steerBits = cfg.Steer.Hash.IndexBits
+			steerHash = &cfg.Steer.Hash
+		}
+	}
 	c := &Compiler{
 		cfg:       cfg,
 		target:    newTarget(cfg),
@@ -814,11 +860,21 @@ func New(cfg Config, ap Applier, log *slog.Logger) *Compiler {
 		policies:  newIDPool(cfg.MaxPolicies, cfg.IDReuseDelay),
 		meters:    newIDPool(cfg.MaxMeters, cfg.IDReuseDelay),
 		rates:     newIDPool(rateLimit, cfg.IDReuseDelay),
-		teids:     newIDPool(cfg.MaxTEIDs, teidReuseDelay),
+		teids:     newTEIDPool(cfg.MaxTEIDs, teidReuseDelay, steerHash),
 		// A context never reaches the wire (GtpuDecap writes it, the PDR key
 		// matches it), so it may be reused at once -- and over a 2^31 space a
 		// grace would hold every release until a walk that never ends.
 		contexts: newIDPool(1<<31, 0),
+	}
+	if steerBits > 0 {
+		n := 1 << uint(steerBits)
+		c.steerCounts = make([]uint32, n)
+		c.steerHeap = make([]uint32, n)
+		c.steerPos = make([]int, n)
+		for i := range c.steerHeap {
+			c.steerHeap[i] = uint32(i)
+			c.steerPos[i] = i
+		}
 	}
 	if cfg.Sessions != nil {
 		c.sessionIDs = newIDPool(cfg.Sessions.MaxSessions+1, cfg.IDReuseDelay)
@@ -1145,6 +1201,7 @@ func (rs *records) freeModel(ix *recIndex, pending *sessionChanges, removedQERs 
 type modelSnapshot struct {
 	ueIP        netip.Addr
 	ueAllocsLen int
+	steerState  uint32
 	writes      uint64
 	ix          recIndex
 	rs          *records
@@ -1203,9 +1260,10 @@ func cloneEntries[K comparable, V any](m map[K]*V) map[K]*V {
 // holds the lock. A slab with no slot left refuses it (errRecordsExhausted),
 // having freed what it copied.
 func (s *Session) snapshot() (modelSnapshot, error) {
+	r := s.rare()
 	snap := modelSnapshot{
-		ueIP: s.UEIP, ueAllocsLen: len(s.rare().ueAllocs), writes: s.writes, rs: s.rs,
-		bars: cloneEntries(s.rare().BARs), mars: cloneEntries(s.rare().MARs),
+		ueIP: s.UEIP, ueAllocsLen: len(r.ueAllocs), writes: s.writes, rs: s.rs,
+		bars: cloneEntries(r.BARs), mars: cloneEntries(r.MARs),
 	}
 	if shifts := s.rare().usageShifts; len(shifts) != 0 {
 		snap.usageShifts = make(map[uint32]usageDelta, len(shifts))
@@ -1270,6 +1328,7 @@ func (c *Compiler) rollback(s *Session, snap modelSnapshot) {
 		r := s.rareMut()
 		r.BARs, r.MARs, r.removedQERs, r.usageShifts = snap.bars, snap.mars, snap.removedQERs, snap.usageShifts
 	}
+	c.restoreSteerState(s, snap.steerState)
 
 	// MAR policy and tunnel ids allocated by the failed merge are not in the
 	// restored model (or its removal list); return them. An id the snapshot
@@ -2918,6 +2977,7 @@ func (c *Compiler) settle(s *Session, snap *modelSnapshot) {
 // only its reservation ends.
 func (c *Compiler) releaseSession(s *Session) {
 	c.clearTransportPaths(s)
+	c.uncountSteering(s)
 	c.releaseUEAllocs(s)
 	// The rule keys this session holds go with it: the deletion that called
 	// this erased them, and a claim kept past that would refuse another session
@@ -2933,6 +2993,9 @@ func (c *Compiler) releaseSession(s *Session) {
 		c.buffering.remove(s.slot)
 		c.usage.pending.remove(s.slot)
 		c.usage.enforce.remove(s.slot)
+		if int(s.slot) < len(c.steerSlots) {
+			c.steerSlots[s.slot] = 0
+		}
 		c.slots.release(s.slot)
 		s.slot = 0
 	}

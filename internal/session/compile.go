@@ -791,6 +791,7 @@ func (c *Compiler) publishEstablishment(s *Session, req *message.SessionEstablis
 	c.updateTransportPaths(s)
 	c.byCPForLocked(s.peerID())[s.CPSEID] = s.LocalSEID
 	c.st.trim(s)
+	c.commitSteeringLocked(s)
 	ue, pdrCount := s.UEIP, s.PDRs().len()
 	c.mu.Unlock()
 	c.stats.established.Add(1)
@@ -965,6 +966,7 @@ func (c *Compiler) modify(req *message.SessionModificationRequest) message.Messa
 	before, err := s.snapshot()
 	if err == nil {
 		s.copies++
+		before.steerState = c.steerStateOf(s)
 	}
 	c.mu.Unlock()
 	if err != nil {
@@ -1020,11 +1022,15 @@ func (c *Compiler) modify(req *message.SessionModificationRequest) message.Messa
 			before.release()
 			s.copies--
 			c.st.trim(s)
+			c.commitSteeringLocked(s)
 		}
 		c.mu.Unlock()
 		c.log.Warn("session: the dataplane refused the modification", "seid", seid, "error", err)
 		return modifyResponse(req, hdr, causeOf(err), nil)
 	}
+	c.mu.Lock()
+	c.commitSteeringLocked(s)
+	c.mu.Unlock()
 	// The flows this request took out of buffering, read before settle clears
 	// the replaced and removed forms: the packets they hold are released once
 	// the transaction has landed, so that they leave under the instruction this
@@ -1248,6 +1254,7 @@ func (c *Compiler) merge(s *Session, pdrs []pdrReq, fars []farReq, bars []barReq
 	}
 	c.st.beginRefs(s)
 	defer c.st.finishRefs()
+	c.prepareSteering(s, pdrs)
 	for _, q := range qers {
 		entry := s.QERs().at(q.id)
 		// A GBR above the MBR is not a policy this side can hold: the committed
@@ -1684,7 +1691,9 @@ func (c *Compiler) merge(s *Session, pdrs []pdrReq, fars []farReq, bars []barReq
 			ue: ipOf(p.ueIP), hasUEIP: p.hasUEIP, ueIPDst: p.ueIPDst,
 			farID:  p.farID,
 			hasMAR: p.hasMAR, marID: p.marID,
-			hasFTEID: p.hasFTEID, hasChoose: p.hasChoose, hasCHID: p.hasCHID, chid: p.chid,
+			// After merge, hasChoose marks a TEID this UPF allocated (its N3
+			// RSS hash reaches the owner index); an SMF-pinned value keeps false.
+			hasFTEID: p.hasFTEID, hasChoose: p.hasFTEID && p.hasChoose && p.teid == 0, hasCHID: p.hasCHID, chid: p.chid,
 			wantIPv4: p.wantIPv4, wantIPv6: p.wantIPv6,
 		}
 		if old != nil && p.qerIDs == nil {
@@ -1788,12 +1797,14 @@ func (c *Compiler) merge(s *Session, pdrs []pdrReq, fars []farReq, bars []barReq
 			pdr.endpointFamily = families[0]
 			if p.teid != 0 {
 				pdr.teid = p.teid
+				pdr.hasChoose = false
 				c.teids.reserve(p.teid)
 			} else if p.hasChoose {
+				pdr.hasChoose = true
 				if p.hasCHID {
 					chosen, ok := s.rare().chids[p.chid]
 					if !ok {
-						teid, err := c.teids.alloc()
+						teid, err := c.allocSteeringTEID(s)
 						if err != nil {
 							return fmt.Errorf("%w: %v", errNoResources, err)
 						}
@@ -1810,7 +1821,7 @@ func (c *Compiler) merge(s *Session, pdrs []pdrReq, fars []farReq, bars []barReq
 					}
 					pdr.teid = chosen.TEID
 				} else {
-					teid, err := c.teids.alloc()
+					teid, err := c.allocSteeringTEID(s)
 					if err != nil {
 						return fmt.Errorf("%w: %v", errNoResources, err)
 					}
@@ -1924,6 +1935,7 @@ func (c *Compiler) merge(s *Session, pdrs []pdrReq, fars []farReq, bars []barReq
 		}
 		tunnelDirections[p.teid] = p.down
 	}
+	c.finishSteering(s)
 	// Resolution and cross-rule validation run once in compileModel, under
 	// its lock, so intervening usage enforcement is included in the write.
 	return nil

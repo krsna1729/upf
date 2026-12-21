@@ -236,3 +236,16 @@ func TestRefusals(t *testing.T) {
 		}
 	}
 }
+
+func TestTEIDIndexFollowsOffsetAndNetworkOrder(t *testing.T) {
+	h := Hash{Key: msKey, V4Offset: 4, V6Offset: 16, TEIDOffset: 8, V6PrefixBits: 64, IndexBits: 16}
+	const teid = uint32(0x01020304)
+	want := toeplitzAt(msKey, 8, []byte{0x01, 0x02, 0x03, 0x04}) & 0xffff
+	if got := h.TEIDIndex(teid); got != want {
+		t.Fatalf("TEIDIndex = %#x, want %#x", got, want)
+	}
+	h.TEIDOffset = 0
+	if got := h.TEIDIndex(teid); got == want {
+		t.Fatalf("moving the TEID field did not change the index: %#x", got)
+	}
+}

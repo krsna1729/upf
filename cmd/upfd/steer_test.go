@@ -5,22 +5,26 @@ package main
 import (
 	"bytes"
 	"log/slog"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"testing"
 
+	"github.com/wmnsk/go-pfcp/message"
+
 	"github.com/krsna1729/upf/internal/routing"
+	"github.com/krsna1729/upf/internal/session"
 )
 
 const msKeyHex = "6d5a56da255b0ec24167253d43a38fb0d0ca2bcbae7b30b477cb2da38030f20c6a42b73bbeac01fa"
 
 func TestParseSteer(t *testing.T) {
 	h, err := parseSteer("key=6d:5a:56:da:25:5b:0e:c2:41:67:25:3d:43:a3:8f:b0:d0:ca:2b:cb:ae:7b:30:b4:77:cb:2d:a3:80:30:f2:0c:6a:42:b7:3b:be:ac:01:fa," +
-		"index-bits=9,v4-offset=4,v6-offset=16,v6-prefix=64")
+		"index-bits=9,v4-offset=4,v6-offset=16,v6-prefix=64,teid-offset=8")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(h.Key) != 40 || h.IndexBits != 9 || h.V4Offset != 4 || h.V6Offset != 16 || h.V6PrefixBits != 64 {
+	if len(h.Key) != 40 || h.IndexBits != 9 || h.V4Offset != 4 || h.V6Offset != 16 || h.V6PrefixBits != 64 || h.TEIDOffset != 8 {
 		t.Fatalf("parsed %+v", h)
 	}
 	for _, tc := range []struct{ spec, want string }{
@@ -29,6 +33,7 @@ func TestParseSteer(t *testing.T) {
 		{"key=" + msKeyHex + ",index-bits=9,index-bits=8,v4-offset=4,v6-offset=16,v6-prefix=64", "given twice"},
 		{"key=zz,index-bits=9,v4-offset=4,v6-offset=16,v6-prefix=64", "key:"},
 		{"key=" + msKeyHex + ",index-bits=9,v4-offset=4,v6-offset=24,v6-prefix=64", "too short"},
+		{"key=" + msKeyHex + ",index-bits=9,v4-offset=4,v6-offset=16,v6-prefix=64,teid-offset=-1", "negative"},
 	} {
 		if _, err := parseSteer(tc.spec); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err %v, want %q", tc.spec, err, tc.want)
@@ -87,5 +92,37 @@ func TestReportSteeringCountsOnlyAllocatableAddresses(t *testing.T) {
 		`instance=internet pool=10.45.7.0/25 allocation=32 rank=7 reachable_indexes=126 indexes=128 min_per_index=1 max_per_index=1`
 	if !strings.Contains(out.String(), want) {
 		t.Fatalf("report:\n%s\nwant it to contain %s", out.String(), want)
+	}
+}
+
+func TestSteerMetricsEndpointExportsTiersAndSkew(t *testing.T) {
+	h, err := parseSteer("key=" + msKeyHex + ",index-bits=8,v4-offset=4,v6-offset=16,v6-prefix=64,teid-offset=0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := reportConfig()
+	cfg.Steer = &session.Steer{Hash: h}
+	compiler := session.New(cfg, &fakeDataplane{}, discardLogger())
+	resp, ok := compiler.Establish(reportLoopEstablishment(1, 0x9101)).(*message.SessionEstablishmentResponse)
+	if !ok || resp.Cause == nil {
+		t.Fatalf("establishment was not answered: %v", resp)
+	}
+	stats := compiler.Stats()
+	if stats.Steer == nil || stats.Steer.Tiers[1] != 1 {
+		t.Fatalf("steer stats = %+v, want one Tier 2 session", stats.Steer)
+	}
+	rec := httptest.NewRecorder()
+	metricsHandler(compiler, fakePeer{}, &reportStats{}, newHeapGauge(), nil).ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	body := rec.Body.String()
+	for _, want := range []string{
+		`upf_steer_sessions{tier="1"} 0`,
+		`upf_steer_sessions{tier="2"} 1`,
+		`upf_steer_session_share{tier="2"} 1`,
+		"upf_steer_indexes_used 1\n",
+		"upf_steer_index_skew 0\n",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics do not report %q:\n%s", want, body)
+		}
 	}
 }
