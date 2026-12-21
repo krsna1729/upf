@@ -171,7 +171,7 @@ CommandResponse UpfAppliance::Init(const upb::UpfApplianceArg &arg) {
       std::any_of(next_hop_classes_.begin(), next_hop_classes_.end(), [](const auto &c) {
         return c.action() == upb::UpfApplianceNextHopClass::REINJECT_DL;
       }))
-    return CommandFailure(EINVAL, kNoReinjectionMessage);
+    return CommandFailure(EINVAL, "%s", kNoReinjectionMessage);
   auto response = InitResources(arg);
   if (response.error().code()) return response;
   response = InitSlow(arg);
