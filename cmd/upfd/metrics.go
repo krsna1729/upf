@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"runtime/metrics"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -163,6 +164,49 @@ func metricsHandler(sessions *session.Compiler, pfcp peerState, reports *reportS
 		fmt.Fprintf(&b, "# TYPE upf_pfcp_peer_info gauge\n")
 		if associated {
 			fmt.Fprintf(&b, "upf_pfcp_peer_info{node_id=%q,address=%q} 1\n", node, addr.String())
+		}
+		if stats.Steer != nil {
+			steer := stats.Steer
+			fmt.Fprintf(&b, "# HELP upf_steer_sessions Live sessions by steering tier: 1 identifier-steered, 2 needs an exact per-session rule, 3 no steerable identifier.\n")
+			fmt.Fprintf(&b, "# TYPE upf_steer_sessions gauge\n")
+			for i, tier := range []string{"1", "2", "3"} {
+				count := steer.Tiers[i]
+				fmt.Fprintf(&b, "upf_steer_sessions{tier=%q} %d\n", tier, count)
+			}
+			fmt.Fprintf(&b, "# HELP upf_steer_session_share Share of live sessions in each steering tier.\n")
+			fmt.Fprintf(&b, "# TYPE upf_steer_session_share gauge\n")
+			for i, tier := range []string{"1", "2", "3"} {
+				share := 0.0
+				if stats.Sessions != 0 {
+					share = float64(steer.Tiers[i]) / float64(stats.Sessions)
+				}
+				fmt.Fprintf(&b, "upf_steer_session_share{tier=%q} %g\n", tier, share)
+			}
+			fmt.Fprintf(&b, "# HELP upf_steer_index_sessions Live sessions by owner RETA index.\n")
+			fmt.Fprintf(&b, "# TYPE upf_steer_index_sessions gauge\n")
+			used, minCount, maxCount := 0, ^uint32(0), uint32(0)
+			for idx, count := range steer.IndexSessions {
+				if count == 0 {
+					continue
+				}
+				fmt.Fprintf(&b, "upf_steer_index_sessions{index=%q} %d\n", strconv.Itoa(idx), count)
+				used++
+				if count < minCount {
+					minCount = count
+				}
+				if count > maxCount {
+					maxCount = count
+				}
+			}
+			if used == 0 {
+				minCount = 0
+			}
+			fmt.Fprintf(&b, "# HELP upf_steer_indexes_used Owner RETA indexes holding at least one session.\n")
+			fmt.Fprintf(&b, "# TYPE upf_steer_indexes_used gauge\n")
+			fmt.Fprintf(&b, "upf_steer_indexes_used %d\n", used)
+			fmt.Fprintf(&b, "# HELP upf_steer_index_skew Difference between the busiest and least-busy used owner RETA indexes.\n")
+			fmt.Fprintf(&b, "# TYPE upf_steer_index_skew gauge\n")
+			fmt.Fprintf(&b, "upf_steer_index_skew %d\n", maxCount-minCount)
 		}
 
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")

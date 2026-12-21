@@ -45,10 +45,11 @@ type usageWork struct {
 // a bit per session where a map[uint64]struct{} entry cost 27 B at 20,000
 // entries and 38 B at a million. seids[slot] is the slot's session, 0 while
 // the slot is free; a freed slot is the next one taken. A session takes its
-// slot when it first joins a set (slotOf) and gives it back in
-// releaseSession, so both arrays are bounded by the most sessions live at
-// once. An establishment whose transaction went unanswered is never released
-// (its ids stay allocated, the safe failure) and keeps its slot too.
+// slot when it first joins a set (slotOf), or when a steering owner is
+// recorded for it, and gives it back in releaseSession, so both arrays are
+// bounded by the most sessions live at once. An establishment whose
+// transaction went unanswered is never released (its ids stay allocated, the
+// safe failure) and keeps its slot too.
 type sessionSlots struct {
 	seids []uint64
 	free  []uint32

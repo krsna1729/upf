@@ -43,6 +43,14 @@ type counters struct {
 	bufferFailures  atomic.Uint64
 }
 
+// SteerStats is the steering allocator's live population: sessions by tier
+// (1 direct, 2 exact rule, 3 missing) and by owner RETA index.
+type SteerStats struct {
+	IndexBits     int
+	IndexSessions []uint32
+	Tiers         [3]uint32
+}
+
 // StatsSnapshot is the counters at one instant, copied out so a reader is
 // served without holding the compiler's lock.
 type StatsSnapshot struct {
@@ -63,6 +71,9 @@ type StatsSnapshot struct {
 	BuffersReleased uint64
 	BuffersDropped  uint64
 	BufferFailures  uint64
+
+	// Steer is set when Config.Steer configured the RETA-index allocator.
+	Steer *SteerStats
 }
 
 // Holds says whether the session layer still has this session. A report the
@@ -88,6 +99,12 @@ func (c *Compiler) Stats() StatsSnapshot {
 	c.mu.Lock()
 	sessions := len(c.sessions)
 	reserved := c.reservedSessions
+	var steer *SteerStats
+	if c.cfg.Steer != nil && len(c.steerCounts) != 0 {
+		counts := make([]uint32, len(c.steerCounts))
+		copy(counts, c.steerCounts)
+		steer = &SteerStats{IndexBits: c.cfg.Steer.Hash.IndexBits, IndexSessions: counts, Tiers: c.steerTiers}
+	}
 	c.mu.Unlock()
 	return StatsSnapshot{
 		Sessions:         sessions,
@@ -103,6 +120,7 @@ func (c *Compiler) Stats() StatsSnapshot {
 		BuffersDropped:   c.stats.buffersDropped.Load(),
 		BufferFailures:   c.stats.bufferFailures.Load(),
 		MarkerFailures:   c.stats.markerFailures.Load(),
+		Steer:            steer,
 	}
 }
 

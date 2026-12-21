@@ -33,6 +33,9 @@ type Hash struct {
 	// V4Offset and V6Offset are the destination field's byte offset in
 	// the hash input for IPv4 and IPv6.
 	V4Offset, V6Offset int
+	// TEIDOffset is where the 4-byte GTP-U TEID sits in the N3 hash input.
+	// The TEID bytes are hashed in network order.
+	TEIDOffset int
 	// V6PrefixBits is how much of an IPv6 destination the port hashes
 	// (DPDK RTE_ETH_RSS_L3_PRE32..PRE96, or 128 for the whole address). A
 	// UE picks its own interface identifier inside its prefix, so a port
@@ -54,11 +57,11 @@ func (h Hash) Validate() error {
 	default:
 		return fmt.Errorf("IPv6 prefix bits %d: want 32, 40, 48, 56, 64, 96 or 128", h.V6PrefixBits)
 	}
-	if h.V4Offset < 0 || h.V6Offset < 0 {
+	if h.V4Offset < 0 || h.V6Offset < 0 || h.TEIDOffset < 0 {
 		return fmt.Errorf("negative field offset")
 	}
 	// The hash of input bit i reads key bits i..i+31.
-	if need := max(h.V4Offset+4, h.V6Offset+16) + 4; len(h.Key) < need {
+	if need := max(h.V4Offset+4, h.V6Offset+16, h.TEIDOffset+4) + 4; len(h.Key) < need {
 		return fmt.Errorf("a %d-byte key is too short for the configured offsets: need %d bytes", len(h.Key), need)
 	}
 	return nil
@@ -106,6 +109,13 @@ func (h Hash) field(a netip.Addr) (int, []byte) {
 func (h Hash) Index(a netip.Addr) uint32 {
 	off, f := h.field(a.Unmap())
 	return toeplitzAt(h.Key, off, f) & h.mask()
+}
+
+// TEIDIndex is the RETA index an N3 port gives the 4-byte GTP-U TEID.
+func (h Hash) TEIDIndex(teid uint32) uint32 {
+	var b [4]byte
+	binary.BigEndian.PutUint32(b[:], teid)
+	return toeplitzAt(h.Key, h.TEIDOffset, b[:]) & h.mask()
 }
 
 // Space is the set of addresses (IPv4) or prefixes (IPv6) of one length in

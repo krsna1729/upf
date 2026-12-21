@@ -102,10 +102,12 @@ func run() error {
 			"egress; its domains must be below rt's max_domains. empty: the "+
 			"one-instance deployment, where no PDI's Network Instance is read")
 	steerSpec := flag.String("steer", "",
-		"the N6 port's RSS hash, to report how each -instances UE pool spreads over its "+
-			"redirection table: \"key=<hex>,index-bits=<log2 RETA size>,v4-offset=<bytes>,"+
-			"v6-offset=<bytes>,v6-prefix=<bits hashed: 32,40,48,56,64,96 or 128>\"; the offsets "+
-			"are where the NIC puts the destination address in its hash input. empty: no report")
+		"the N6/N3 RSS hash (and RETA-index allocator): \"key=<hex>,index-bits=<log2 RETA size>,"+
+			"v4-offset=<bytes>,v6-offset=<bytes>,v6-prefix=<bits hashed: 32,40,48,56,64,96 or 128>"+
+			"[,teid-offset=<bytes>, default 0]\"; the offsets are where the NIC puts the destination "+
+			"address or TEID in its hash input. upfd reports the -instances pool spread and allocates "+
+			"UPF-chosen identifiers at the owner index, exporting steering metrics. empty: no report "+
+			"or steering allocation")
 	pathResponder := flag.String("gtpu-path-monitor", "on",
 		"on: feed N3/N9 path failure and recovery reports (TS 23.007 20.3.1, TS 23.527 5.4) from the Echo Responses "+
 			"the graph's tracking responder records, with Echo Requests sent through its cp_marker* ports; with -bess "+
@@ -313,6 +315,16 @@ func run() error {
 			return err
 		}
 		if steerHash != nil {
+			maxTEIDs := graph.MaxTEIDs
+			if maxTEIDs == 0 {
+				maxTEIDs = 1 << 16
+			}
+			if uint64(maxTEIDs) > uint64(1)<<uint(32-steerHash.IndexBits) {
+				return fmt.Errorf("-steer: index-bits=%d leaves %d TEID values, fewer than the graph's %d F-TEIDs",
+					steerHash.IndexBits, uint64(1)<<uint(32-steerHash.IndexBits), maxTEIDs)
+			}
+			graph.Steer = &session.Steer{Hash: *steerHash}
+			binding = binding.WithSteer(graph.Steer)
 			reportSteering(log, *steerHash, graph.Instances)
 		}
 		for _, r := range binding.Roles {

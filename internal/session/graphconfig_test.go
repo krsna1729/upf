@@ -16,6 +16,7 @@ import (
 
 	"github.com/krsna1729/upf/internal/bess"
 	"github.com/krsna1729/upf/internal/routing"
+	"github.com/krsna1729/upf/internal/steer"
 )
 
 // testArgType is one message carrying every argument field the binder reads,
@@ -437,5 +438,26 @@ func TestTheDigestFollowsWhatCompiles(t *testing.T) {
 	}
 	if b.Digest() == "" || b.Digest() != same.Digest() || b.Digest() == other.Digest() {
 		t.Errorf("digests %q, %q, %q", b.Digest(), same.Digest(), other.Digest())
+	}
+}
+
+// The steering hash is set after ConfigFromGraph; WithSteer extends the graph
+// digest so a checkpoint is not replayed under another hash.
+func TestTheDigestFollowsTheSteeringHash(t *testing.T) {
+	_, b, err := ConfigFromGraph(shippedGraph(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := steer.Hash{Key: []byte{1, 2, 3, 4, 5, 6, 7, 8}, V4Offset: 4, V6Offset: 16, TEIDOffset: 0, V6PrefixBits: 64, IndexBits: 8}
+	withA := b.WithSteer(&Steer{Hash: h})
+	if b.Digest() == withA.Digest() {
+		t.Fatal("the steering hash did not enter the binding digest")
+	}
+	h.IndexBits = 7
+	if withA.Digest() == b.WithSteer(&Steer{Hash: h}).Digest() {
+		t.Fatal("a different steering hash kept the binding digest")
+	}
+	if b.WithSteer(nil).Digest() != b.Digest() {
+		t.Fatal("a nil steering configuration changed the digest")
 	}
 }

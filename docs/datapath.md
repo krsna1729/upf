@@ -1063,20 +1063,50 @@ RSS and one worker per queue are the scale path (`docs/design.md`, the
 placement policy; BESS `docs/decisions.md` D-097 and its performance contract),
 and the measurement that needs a NIC is the one below.
 
-`upfd -steer` reports, per `-instances` UE pool, how the N6 port's RSS spreads
-the pool over its redirection table (RETA). The flag names the port's Toeplitz
-key, the RETA width (`index-bits`, log2 of its size), where the NIC places the
-destination address in its hash input (`v4-offset`, `v6-offset`; a NIC choice,
-so it is configured and checked on the NIC, never assumed), and how much of an
-IPv6 destination it hashes (`v6-prefix`, DPDK's `RTE_ETH_RSS_L3_PRE*`). An IPv6
-port must hash the prefix only: a UE chooses its own interface identifier, so a
-port that hashes past the delegated prefix spreads one session over several
-indexes, and upfd warns about such a pool. The hash is linear over GF(2), so a
-pool reaches 2^rank of the indexes with an equal share each, less the IPv4
-network and broadcast addresses (`internal/steer`). A small or badly aligned
-pool that leaves an index without an address is a warning: no session from
-that pool lands on the RETA entry at that index, so every worker's queue must
-sit at an entry the pool reaches.
+`upfd -steer` configures the N6/N3 RSS hash and the RETA-index allocator, and
+reports per `-instances` UE pool how the N6 port's RSS spreads the pool over
+its redirection table (RETA). The flag names the port's Toeplitz key, the RETA
+width (`index-bits`, log2 of its size), where the NIC places the destination
+address in its hash input (`v4-offset`, `v6-offset`; a NIC choice, so it is
+configured and checked on the NIC, never assumed), how much of an IPv6
+destination it hashes (`v6-prefix`, DPDK's `RTE_ETH_RSS_L3_PRE*`), and
+optionally where the 4-byte TEID sits in the N3 hash input (`teid-offset`,
+default 0). An IPv6 port must hash the prefix only: a UE chooses its own
+interface identifier, so a port that hashes past the delegated prefix spreads
+one session over several indexes, and upfd warns about such a pool. The hash
+is linear over GF(2), so a pool reaches 2^rank of the indexes with an equal
+share each, less the IPv4 network and broadcast addresses (`internal/steer`).
+A small or badly aligned pool that leaves an index without an address is a
+warning: no session from that pool lands on the RETA entry at that index, so
+every worker's queue must sit at an entry the pool reaches.
+
+With `-steer`, a session's owner is one RETA index, recorded at establishment
+and used by both directions. A session whose TEID or UE address is allocated
+by upfd is chosen so its hash reaches that owner:
+
+- An SMF-pinned TEID determines the owner through the N3 TEID hash; an
+  UPF-allocated UE address (CHV4/CHV6) is chosen from the pool entry whose N6
+  hash is that same index.
+- An SMF-supplied UE address determines the owner through the N6 destination
+  hash; an UPF-allocated F-TEID (CH) is chosen so the N3 TEID hash is that
+  same index. The codec solves the key's `index-bits` TEID basis for the
+  owner and carries the pool slot in the other `32-index-bits` bits; a key
+  whose TEID hash cannot reach every owner index is refused at startup.
+- An UPF-chosen owner without a CP identifier is the least-loaded index
+  reachable by every UE pool the request asks the UPF to allocate from (ties
+  in index order); a replay keeps the owner of a restored UE allocation. A
+  session with neither identifier ours takes the least-loaded owner and Tier 2;
+  a CP-supplied IPv6 prefix shorter than `v6-prefix`, or a dual-stack pair of
+  CP addresses landing on different indexes, also takes Tier 2. A session with
+  no steerable identifier is Tier 3.
+
+The owner is reported per tier and per index
+(`upf_steer_sessions{tier}`, `upf_steer_session_share{tier}`,
+`upf_steer_index_sessions{index}`, `upf_steer_indexes_used`,
+`upf_steer_index_skew`). This changes only the identifiers upfd allocates; the
+packet path does not read the owner until the datapath steering work lands.
+`index-bits` leaves `32-index-bits` TEID bits for pool slots, so upfd refuses
+a graph whose F-TEID capacity exceeds that slot space.
 
 ### One port, three interfaces
 

@@ -75,6 +75,22 @@ type Binding struct {
 // written under another digest is not replayed.
 func (b Binding) Digest() string { return b.digest }
 
+// WithSteer returns b with its digest extended by the steering hash. The hash
+// is supplied by a flag, not the graph, so it extends the graph digest rather
+// than recomputing it from the flag-adjusted Config; a checkpoint is replayed
+// only under the same graph binding and steering hash.
+func (b Binding) WithSteer(s *Steer) Binding {
+	if s == nil {
+		return b
+	}
+	sh := s.Hash
+	h := sha256.New()
+	fmt.Fprintf(h, "%s|steer:%x|%d|%d|%d|%d|%d\n",
+		b.digest, sh.Key, sh.V4Offset, sh.V6Offset, sh.TEIDOffset, sh.V6PrefixBits, sh.IndexBits)
+	b.digest = hex.EncodeToString(h.Sum(nil))[:16]
+	return b
+}
+
 // The defaults the binder copies, for the tables that report no capacity: a
 // graph Meter's (BESS core/modules/meter.cc) and an appliance's meters
 // (datapath/upf_datapath.proto UpfApplianceMeterArg).
