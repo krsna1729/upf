@@ -76,6 +76,76 @@ func TestIndexFollowsTheConfiguredLayout(t *testing.T) {
 	}
 }
 
+// The RSS input is destination-only: the destination at V6Offset and every
+// other byte zero. For an IPv6 port configured with RTE_ETH_RSS_L3_DST_ONLY
+// and L3_PREn, the NIC hash input is the address with bits past n zeroed, so
+// Index must equal DPDK rte_softrss over that masked input. The expected
+// values below are rte_softrss's output over the 32-byte input for
+// 2001:db8:1234:5678:9abc:def0:1234:5678 at offset 16.
+func TestIPv6PrefixHashMatchesMaskedSoftRSS(t *testing.T) {
+	addr := netip.MustParseAddr("2001:db8:1234:5678:9abc:def0:1234:5678")
+	for _, tc := range []struct {
+		bits int
+		want uint32
+	}{
+		{32, 0x74569022},
+		{40, 0x9943389c},
+		{48, 0xca12c404},
+		{56, 0x154a9e65},
+		{64, 0x48b8cf3f},
+		{96, 0x0d1ad969},
+		{128, 0x60dffab0},
+	} {
+		h := Hash{Key: msKey, V6Offset: 16, V6PrefixBits: tc.bits, IndexBits: 16}
+		if err := h.Validate(); err != nil {
+			t.Errorf("/%d: %v", tc.bits, err)
+			continue
+		}
+		if got := h.Index(addr); got != tc.want&h.mask() {
+			t.Errorf("/%d: Index = %08x, want DPDK softrss %08x", tc.bits, got, tc.want&h.mask())
+		}
+		// Bits after the prefix are not part of the masked input.
+		if tc.bits < 128 {
+			b := netip.PrefixFrom(addr, tc.bits).Masked().Addr().As16()
+			b[15] ^= 0x01
+			if h.Index(netip.AddrFrom16(b)) != h.Index(addr) {
+				t.Errorf("/%d: suffix bits changed the index", tc.bits)
+			}
+		}
+	}
+}
+
+// An allocation wholly inside the hashed prefix varies only bits past n:
+// the port cannot distinguish its members, so the pool reaches one index.
+func TestPoolAfterPrefixHashesToOneIndex(t *testing.T) {
+	h := Hash{Key: msKey, V6Offset: 16, V6PrefixBits: 64, IndexBits: 8}
+	pool := netip.MustParsePrefix("2001:db8:1234:5678::/64")
+	s, err := NewSpace(h, pool, 96)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Rank() != 0 {
+		t.Fatalf("rank %d, want 0", s.Rank())
+	}
+	base := h.Index(pool.Addr())
+	if got, want := s.Count(base), uint64(1)<<32; got != want {
+		t.Fatalf("count %d, want %d", got, want)
+	}
+	for i := uint32(0); i < 256; i++ {
+		if i != base && s.Count(i) != 0 {
+			t.Fatalf("unreachable index %d reports %d members", i, s.Count(i))
+		}
+	}
+	first, ok := s.Nth(base, 0)
+	second, ok2 := s.Nth(base, 7)
+	if !ok || !ok2 || first == second || !pool.Contains(first.Addr()) || !pool.Contains(second.Addr()) {
+		t.Fatalf("Nth(%d): %v %v, %v %v", base, first, ok, second, ok2)
+	}
+	if h.Index(first.Addr()) != base || h.Index(second.Addr()) != base {
+		t.Fatalf("members %v %v do not hash to %d", first, second, base)
+	}
+}
+
 // members lists every /length member of pool the allocator may hand out, by
 // plain arithmetic, for the brute-force oracle.
 func members(pool netip.Prefix, length int) []netip.Prefix {

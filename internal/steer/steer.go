@@ -37,9 +37,11 @@ type Hash struct {
 	// The TEID bytes are hashed in network order.
 	TEIDOffset int
 	// V6PrefixBits is how much of an IPv6 destination the port hashes
-	// (DPDK RTE_ETH_RSS_L3_PRE32..PRE96, or 128 for the whole address). A
-	// UE picks its own interface identifier inside its prefix, so a port
-	// that hashes past the prefix spreads one session over several indexes.
+	// (DPDK RTE_ETH_RSS_L3_PRE32..PRE96, or 128 for the whole address).
+	// Index masks the address to this prefix before hashing, matching a
+	// destination-only L3_PREn hash input. A UE picks its own interface
+	// identifier inside its prefix, so a port that hashes past the delegated
+	// prefix spreads one session over several indexes.
 	V6PrefixBits int
 	// IndexBits is log2 of the RETA size: the index is the hash's low
 	// IndexBits bits.

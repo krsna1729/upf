@@ -1071,11 +1071,17 @@ address in its hash input (`v4-offset`, `v6-offset`; a NIC choice, so it is
 configured and checked on the NIC, never assumed), how much of an IPv6
 destination it hashes (`v6-prefix`, DPDK's `RTE_ETH_RSS_L3_PRE*`), and
 optionally where the 4-byte TEID sits in the N3 hash input (`teid-offset`,
-default 0). An IPv6 port must hash the prefix only: a UE chooses its own
-interface identifier, so a port that hashes past the delegated prefix spreads
-one session over several indexes, and upfd warns about such a pool. The hash
-is linear over GF(2), so a pool reaches 2^rank of the indexes with an equal
-share each, less the IPv4 network and broadcast addresses (`internal/steer`).
+default 0). An IPv6 port must hash the prefix only: with DPDK's
+`RTE_ETH_RSS_L3_DST_ONLY` and `L3_PREn`, `v6-prefix` is that `n` and the
+predictor masks the address to those bits before hashing (`internal/steer`;
+DPDK `rte_softrss` over the masked input is the NIC qualification reference).
+A UE chooses its own interface identifier, so a port that hashes past the
+delegated prefix spreads one session over several indexes; an allocation
+shorter than `v6-prefix` cannot be steered and falls back to Tier 2. A pool
+whose prefix lies inside `v6-prefix` (for example a `/80` pool with `/64`
+hashed) reaches only the one index its base hashes to. The hash is linear over
+GF(2), so a pool reaches 2^rank of the indexes with an equal share each, less
+the IPv4 network and broadcast addresses (`internal/steer`).
 A small or badly aligned pool that leaves an index without an address is a
 warning: no session from that pool lands on the RETA entry at that index, so
 every worker's queue must sit at an entry the pool reaches.
