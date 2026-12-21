@@ -229,7 +229,9 @@ passes ingress packets that were already queued before it. `release`/`drop`/
 shared (locked) buckets when `worker_planes > 1`, unless `meter.worker_exclusive`
 asserts that every packet naming a meter reaches one worker (docs/design.md); then a PDR
 that buffers is refused ("buffering needs locked meters"), because the task meters
-released packets on its own worker; the
+released packets on its own worker, and so is a `REINJECT_DL` next-hop class, because a
+re-injected packet is metered with the target session's downlink meter on the source
+session's worker; the
 session-major layout's URR cells are shared atomic
 counters and its change bitmaps are per worker plane. The slow-path ARP/ND
 queues synchronize their producers. Output

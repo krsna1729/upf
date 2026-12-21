@@ -293,10 +293,14 @@ writes one: each rate-bearing direction of a QER gets its own meter id
 session's two directions may run on different workers. Buffering is another path:
 released packets are metered on the worker of the task that releases them (the
 appliance's task; the graph's `buf` PacketStore feeding `mt_dl`), not the session's.
-The appliances therefore refuse a PDR that buffers while their meters are exclusive
-on several workers, and the session layout keeps its cross-session `<module>/meters`
-locked; a graph with exclusive `mt_dl` must not buffer, which BESS cannot check for
-it.
+Re-injection is a third: a 5G VN internal or N19 packet passes the downlink PDR and
+meter again, now the target session's, on the worker that took the source session's
+uplink packet (the appliances' `REINJECT_DL` next-hop class; the graph's `rt` gate 4
+into `tag_vn` and `pdr_dl`). While their meters are exclusive on several workers,
+the appliances therefore refuse a PDR that buffers and refuse a `REINJECT_DL`
+next-hop class at Init, and the session layout keeps its cross-session
+`<module>/meters` locked; a graph with exclusive `mt_dl` must neither buffer nor
+re-inject, which BESS cannot check for it.
 
 The counterpoint is NAT, where a shared table is the multi-worker mode by *decision*
 rather than by default: a binding cannot be partitioned at all -- the rewrite changes

@@ -35,16 +35,23 @@ inline bool SharedMeters(uint32_t worker_planes, bool worker_exclusive) noexcept
 }
 // A PDR's gate that sends its packets to the buffer (UpfAppliance's PDR result).
 inline constexpr uint16_t kBufferGate = 1;
+// Whether a meter may have one unlocked writer only: the paths that meter a
+// packet on a worker steering did not choose for that meter are refused then.
 // The buffer releases held packets from the module's one task, which meters
-// them on the task's worker, not on the session's: with exclusive meters on
-// several workers that would be two unlocked writers of one meter, so a PDR
-// that buffers is refused instead.
-inline bool RefuseBuffering(uint32_t worker_planes, bool worker_exclusive) noexcept {
+// them on the task's worker, not on the session's: a PDR that buffers is
+// refused. A REINJECT_DL next-hop class meters the packet again, with the
+// target session's downlink meter, on the worker that took the source
+// session's packet: the class is refused.
+inline bool ExclusiveMetersOnSeveralWorkers(uint32_t worker_planes, bool worker_exclusive) noexcept {
   return CounterPlanes(worker_planes) > 1 && worker_exclusive;
 }
 inline constexpr const char *kNoBufferingMessage =
     "buffering needs locked meters: with meter.worker_exclusive on several worker planes, "
     "released packets would be metered on the buffer task's worker";
+inline constexpr const char *kNoReinjectionMessage =
+    "a REINJECT_DL next-hop class needs locked meters: with meter.worker_exclusive on several "
+    "worker planes, a re-injected packet would be metered with the target session's downlink "
+    "meter on the source session's worker";
 // One plane is safe for a single active worker (the packet path selects
 // plane 0); with multiple planes or multiple active workers, every active
 // worker id must be below the plane count.
