@@ -428,3 +428,28 @@ func TestSessionMajorEarlierNoopDoesNotOverwriteLaterForwarding(t *testing.T) {
 	}
 	entryAction(t, entry.Value, false)
 }
+
+// TestSessionMajorModificationURRReportsUsageSinceProvisioning: a URR a
+// modification provisions on a session-major session reads its counter
+// before the transaction (zero for the new action slot), so deletion before
+// the first tick still reports what the session counted.
+func TestSessionMajorModificationURRReportsUsageSinceProvisioning(t *testing.T) {
+	rec := &recorder{}
+	c := New(sessionMajorConfig(SessionLayout{MaxSessions: 8, Actions: 4, QERs: 4}), rec, quietLogger())
+	resp := c.Establish(establishment(0x9312, "10.45.0.2")).(*message.SessionEstablishmentResponse)
+	if got := cause(t, resp); got != ie.CauseRequestAccepted {
+		t.Fatalf("establishment cause %d", got)
+	}
+	seid := upFSEID(t, resp)
+	if got := cause(t, c.Modify(addURRByModification(seid, 2))); got != ie.CauseRequestAccepted {
+		t.Fatalf("modification cause %d", got)
+	}
+	pdr := pdrActionID(t, c, seid, 1)
+	rec.counts = map[string][]bess.RuleCount{
+		"upf/counters_ul": {{ActionID: pdr, Packets: 55, Octets: 5000}},
+	}
+	got := terminationWindows(t, deleteAndParse(t, c, seid))
+	if want := (Usage{Packets: 55, Octets: 5000}); got[7] != want {
+		t.Errorf("the termination window is %+v, want %+v", got[7], want)
+	}
+}

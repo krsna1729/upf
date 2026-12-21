@@ -38,7 +38,10 @@ func deleteAndParse(t *testing.T, c *Compiler, seid uint64) *message.SessionDele
 }
 
 func TestTheDeletionResponseCarriesTheLastWindowOfEachURR(t *testing.T) {
-	rec := &recorder{}
+	module := testConfig().Up.Counters
+	// The cells held the previous holder's totals when the establishment read
+	// its baseline: they are the base, not this URR's usage.
+	rec := &recorder{inherited: map[string]bess.RuleCount{module: {Packets: 100, Octets: 10000}}}
 	c := New(testConfig(), rec, quietLogger())
 	resp := c.Establish(urrEstablishment(0x3051, 7, quotaURR(7, 1<<30))).(*message.SessionEstablishmentResponse)
 	if got := cause(t, resp); got != ie.CauseRequestAccepted {
@@ -46,13 +49,8 @@ func TestTheDeletionResponseCarriesTheLastWindowOfEachURR(t *testing.T) {
 	}
 	seid := upFSEID(t, resp)
 	rule := ruleCarrying(t, rec.last(), fieldSrcIP, []byte{10, 45, 0, 2})
-	module := testConfig().Up.Counters
-	// The first reading is the base (TestEvaluateTakesTheFirstReadingAsItsBaseline)...
-	rec.counts = map[string][]bess.RuleCount{module: {{ActionID: rule.actionID(), Packets: 100, Octets: 10000}}}
-	if reports := evaluate(t, c, seid); len(reports) != 0 {
-		t.Fatalf("the baseline reading reported %+v", reports)
-	}
-	// ...and the last window is what came after it.
+	// No tick ran before the deletion: the last window is what came after the
+	// establishment's base.
 	rec.counts = map[string][]bess.RuleCount{module: {{ActionID: rule.actionID(), Packets: 110, Octets: 11500}}}
 	out := deleteAndParse(t, c, seid)
 	if got, _ := out.Cause.Cause(); got != ie.CauseRequestAccepted {
@@ -91,13 +89,17 @@ func TestTheDeletionResponseCarriesTheLastWindowOfEachURR(t *testing.T) {
 	}
 }
 
-func TestAURRThatNeverHadAReadingReportsAnEmptyWindow(t *testing.T) {
-	// No base, so no usage: the cells may be another rule's totals.
-	rec := &recorder{}
+func TestAURRWithOnlyInheritedCountersReportsAnEmptyWindow(t *testing.T) {
+	// The cells outlive an erased entry, so a reused id holds the previous
+	// rule's totals. The establishment's baseline is that reading before the
+	// rule goes in: a deletion before any packet is counted reports no usage.
+	module := testConfig().Up.Counters
+	rec := &recorder{inherited: map[string]bess.RuleCount{module: {Packets: 55, Octets: 5000}}}
 	c := New(testConfig(), rec, quietLogger())
 	resp := c.Establish(urrEstablishment(0x3052, 7, quotaURR(7, 1<<30))).(*message.SessionEstablishmentResponse)
-	rule := ruleCarrying(t, rec.last(), fieldSrcIP, []byte{10, 45, 0, 2})
-	rec.counts = map[string][]bess.RuleCount{testConfig().Up.Counters: {{ActionID: rule.actionID(), Packets: 55, Octets: 5000}}}
+	if got := cause(t, resp); got != ie.CauseRequestAccepted {
+		t.Fatalf("the establishment answered cause %d", got)
+	}
 	out := deleteAndParse(t, c, upFSEID(t, resp))
 	if len(out.UsageReport) != 1 {
 		t.Fatalf("%d usage reports, want one", len(out.UsageReport))
@@ -105,7 +107,7 @@ func TestAURRThatNeverHadAReadingReportsAnEmptyWindow(t *testing.T) {
 	children, _ := out.UsageReport[0].UsageReport()
 	for _, ch := range children {
 		if ch.Type == ie.VolumeMeasurement {
-			if vol, _ := ch.VolumeMeasurement(); vol.TotalVolume != 0 {
+			if vol, _ := ch.VolumeMeasurement(); vol.TotalVolume != 0 || vol.TotalNumberOfPackets != 0 {
 				t.Errorf("the report holds %+v, want none of the inherited totals", vol)
 			}
 		}
@@ -137,11 +139,13 @@ func TestASessionWithoutAURRHasNoUsageToReportAtItsEnd(t *testing.T) {
 
 // -- Query URR, QAURR and Remove URR (TS 29.244 5.2.2.3, 7.5.5.2) ------------
 
-// measured establishes URR 7's session, takes the baseline reading, and moves
-// the counters on by `octets` and `packets`: what the next report must carry.
+// measured establishes URR 7's session over a rule whose id held the previous
+// holder's totals (the establishment's baseline), and moves the counters on by
+// `octets` and `packets`: what the next report must carry.
 func measured(t *testing.T, cp uint64, octets, packets uint64) (*Compiler, *recorder, uint64, func(octets, packets uint64)) {
 	t.Helper()
-	rec := &recorder{}
+	module := testConfig().Up.Counters
+	rec := &recorder{inherited: map[string]bess.RuleCount{module: {Packets: 100, Octets: 10000}}}
 	c := New(testConfig(), rec, quietLogger())
 	resp := c.Establish(urrEstablishment(cp, 7, quotaURR(7, 1<<30))).(*message.SessionEstablishmentResponse)
 	if got := cause(t, resp); got != ie.CauseRequestAccepted {
@@ -149,13 +153,8 @@ func measured(t *testing.T, cp uint64, octets, packets uint64) (*Compiler, *reco
 	}
 	seid := upFSEID(t, resp)
 	rule := ruleCarrying(t, rec.last(), fieldSrcIP, []byte{10, 45, 0, 2})
-	module := testConfig().Up.Counters
 	set := func(o, p uint64) {
 		rec.counts = map[string][]bess.RuleCount{module: {{ActionID: rule.actionID(), Packets: p, Octets: o}}}
-	}
-	set(10000, 100)
-	if reports := evaluate(t, c, seid); len(reports) != 0 {
-		t.Fatalf("the baseline reading reported %+v", reports)
 	}
 	set(10000+octets, 100+packets)
 	return c, rec, seid, set

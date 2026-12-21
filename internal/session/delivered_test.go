@@ -101,7 +101,8 @@ func eraseCounts(counts map[string][]bess.RuleCount) []byte {
 // A termination report built from the erase's own reading says exactly what a
 // get_counts call before the erase says, and makes no call.
 func TestTheTerminationReportFromAnEraseMatchesOneFromAReading(t *testing.T) {
-	rec := &recorder{}
+	module := testConfig().Up.Counters
+	rec := &recorder{inherited: map[string]bess.RuleCount{module: {Packets: 100, Octets: 10000}}}
 	c := New(testConfig(), rec, quietLogger())
 	resp := c.Establish(twoURREstablishment(0x4011, 1000)).(*message.SessionEstablishmentResponse)
 	if got := cause(t, resp); got != ie.CauseRequestAccepted {
@@ -109,13 +110,8 @@ func TestTheTerminationReportFromAnEraseMatchesOneFromAReading(t *testing.T) {
 	}
 	seid := upFSEID(t, resp)
 	rule := ruleCarrying(t, rec.last(), fieldSrcIP, []byte{10, 45, 0, 2})
-	module := testConfig().Up.Counters
 	set := func(o, p uint64) {
 		rec.counts = map[string][]bess.RuleCount{module: {{ActionID: rule.actionID(), Packets: p, Octets: o}}}
-	}
-	set(10000, 100)
-	if reports := evaluate(t, c, seid); len(reports) != 0 {
-		t.Fatalf("the baseline reading reported %+v", reports)
 	}
 	set(10000+2052, 109)
 	reports := evaluate(t, c, seid)
@@ -167,7 +163,10 @@ func TestTheTerminationReportFromAnEraseMatchesOneFromAReading(t *testing.T) {
 }
 
 func TestTheTerminationReportCarriesWhatADecidedReportStillHolds(t *testing.T) {
-	rec := &recorder{}
+	module := testConfig().Up.Counters
+	// The establishment reads the cells' inherited totals as the baseline: the
+	// inherited 10000 octets and 100 packets are not usage.
+	rec := &recorder{inherited: map[string]bess.RuleCount{module: {Packets: 100, Octets: 10000}}}
 	c := New(testConfig(), rec, quietLogger())
 	resp := c.Establish(twoURREstablishment(0x4011, 1000)).(*message.SessionEstablishmentResponse)
 	if got := cause(t, resp); got != ie.CauseRequestAccepted {
@@ -175,13 +174,8 @@ func TestTheTerminationReportCarriesWhatADecidedReportStillHolds(t *testing.T) {
 	}
 	seid := upFSEID(t, resp)
 	rule := ruleCarrying(t, rec.last(), fieldSrcIP, []byte{10, 45, 0, 2})
-	module := testConfig().Up.Counters
 	set := func(o, p uint64) {
 		rec.counts = map[string][]bess.RuleCount{module: {{ActionID: rule.actionID(), Packets: p, Octets: o}}}
-	}
-	set(10000, 100) // the baseline: the first reading of a URR is not usage
-	if reports := evaluate(t, c, seid); len(reports) != 0 {
-		t.Fatalf("the baseline reading reported %+v", reports)
 	}
 
 	// 9 packets each way, over both URRs' 1000-octet threshold: both are due in

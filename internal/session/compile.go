@@ -675,6 +675,18 @@ func (c *Compiler) establish(req *message.SessionEstablishmentRequest, admit boo
 		return c.establishResponse(req, cpSEID, local, compileCause(err), nil)
 	}
 	changes.recoverable = true
+	// The window's base is the counter reading before the rules can count a
+	// packet (report.go, baselineUsage): a read after the transaction could
+	// miss what was counted between it and the read, and no read at all
+	// would lose everything until the first tick.
+	if err := c.baselineUsage(context.Background(), s); err != nil {
+		c.log.Warn("session: cannot read the usage baseline",
+			"cp_seid", cpSEID, "seid", local, "error", err)
+		c.mu.Lock()
+		c.releaseSession(s)
+		c.mu.Unlock()
+		return c.establishResponse(req, cpSEID, local, causeOf(err), nil)
+	}
 	if err := c.apply(context.Background(), s, changes); err != nil {
 		if definiteRefusal(err) {
 			c.log.Warn("session: the dataplane refused the session",
@@ -974,6 +986,26 @@ func (c *Compiler) modify(req *message.SessionModificationRequest) message.Messa
 		c.mu.Unlock()
 		c.log.Warn("session: cannot compile the modification request", "seid", seid, "error", err)
 		return modifyResponse(req, hdr, compileCause(err), nil)
+	}
+	// The cells a modification adds to a URR whose window is already open
+	// carry totals that window's base never included (the previous holder of a
+	// reused ActionId, or another URR's counts): rebase from a reading taken
+	// before the transaction installs the change (report.go, rebaseUsage).
+	if err := c.rebaseUsage(context.Background(), s, &before, queried); err != nil {
+		c.mu.Lock()
+		// The compile raised inflight; no apply will run to lower it. Leave
+		// the same bookkeeping as a failed apply before rolling the model back.
+		if s.inflight > 0 {
+			s.inflight--
+		}
+		s.rewrite = true
+		if s.inflight == 0 {
+			s.overlap = false
+		}
+		c.rollback(s, before)
+		c.mu.Unlock()
+		c.log.Warn("session: cannot read the usage baseline of the modification", "seid", seid, "error", err)
+		return modifyResponse(req, hdr, causeOf(err), nil)
 	}
 	c.mu.Lock()
 	created := c.createdPDRsFor(s, asked)
@@ -1533,6 +1565,9 @@ func (c *Compiler) merge(s *Session, pdrs []pdrReq, fars []farReq, bars []barReq
 				// make a URR out of half a request.
 				return fmt.Errorf("%w: the URR %d is not in the session", errNotExpressible, u.id)
 			}
+			if shifts := s.rare().usageShifts; shifts != nil {
+				delete(shifts, u.id)
+			}
 			var err error
 			if entry, err = s.URRs().add(u.id, urr{id: u.id, reported: stampOf(time.Now())}); err != nil {
 				return err
@@ -1856,6 +1891,9 @@ func (c *Compiler) merge(s *Session, pdrs []pdrReq, fars []farReq, bars []barReq
 		}
 		if err := c.unlinkFromPDRs(s, id, func(p *pdr) *idList { return &p.urrIDs }); err != nil {
 			return err
+		}
+		if shifts := s.rare().usageShifts; shifts != nil {
+			delete(shifts, id)
 		}
 		s.URRs().drop(id)
 	}

@@ -60,11 +60,30 @@ func TestBatchAndSingleSessionEnforceTheSameQuotas(t *testing.T) {
 	// element.
 	slices.Sort(seids)
 
-	// The baseline tick: every URR's first reading is its baseline, so nothing
-	// is owed -- read once per counter module, for every session the tick then
+	// Both establishments opened their windows at the host's clock; the two
+	// compilers established at different instants, which the SMF never sees.
+	// Pin their window starts to the test's baseline so the reports the two
+	// paths decide carry the same base.
+	for _, c := range []*Compiler{bulk, each} {
+		c.mu.Lock()
+		for _, seid := range seids {
+			s := c.sessions[seid]
+			u := s.URRs().at(urrID)
+			if u == nil || !u.baselined {
+				c.mu.Unlock()
+				t.Fatalf("session %d has no baselined URR %d", seid, urrID)
+			}
+			u.reported = stampOf(baseline)
+			c.scheduleUsage(s)
+		}
+		c.mu.Unlock()
+	}
+
+	// The tick at the shared window start reads the zero counters: nothing is
+	// owed -- read once per counter module, for every session the tick then
 	// judges in memory.
 	if reports := bulk.EvaluateAll(ctx, baseline); len(reports) != 0 {
-		t.Fatalf("the baseline tick returned %d reports, want none", len(reports))
+		t.Fatalf("the tick before traffic returned %d reports, want none", len(reports))
 	}
 	for _, seid := range seids {
 		if reports, err := each.Evaluate(ctx, seid, baseline); err != nil || len(reports) != 0 {
@@ -199,7 +218,7 @@ func TestARefusedEnforcementBatchSettlesTheOthers(t *testing.T) {
 		seids = append(seids, upFSEID(t, resp))
 	}
 	if reports := c.EvaluateAll(ctx, baseline); len(reports) != 0 {
-		t.Fatalf("the baseline tick returned %d reports, want none", len(reports))
+		t.Fatalf("the tick before traffic returned %d reports, want none", len(reports))
 	}
 	rec.counts = map[string][]bess.RuleCount{testConfig().Up.Counters: measuredRules(t, c, seids)}
 	rec.ops.Reset()
@@ -244,8 +263,9 @@ func TestAnEnforcementSettlesBeforeDeletion(t *testing.T) {
 	}
 	c.mu.Lock()
 	s := c.sessions[seid]
+	generation := s.writes
 	c.mu.Unlock()
-	_, pending, err := c.judge(seid, s, func(id uint32, _ bool) reading { return cells[id] }, nil, traffic)
+	_, pending, err := c.judge(seid, s, func(id uint32, _ bool) reading { return cells[id] }, nil, traffic, generation)
 	if err != nil || pending == nil {
 		t.Fatalf("the spent quota compiled no enforcement (%v)", err)
 	}
@@ -305,21 +325,23 @@ func (r *boundedReader) AppendRuleCounts(_ context.Context, dst []bess.RuleCount
 // would cost minutes and gigabytes the tick's read is not about.
 func boundedTick(t *testing.T, sessions, perSession int) (*Compiler, *boundedReader) {
 	t.Helper()
-	reader := &boundedReader{recorder: &recorder{}}
+	rules := sessions * perSession
+	// The establishment takes its baseline reading from the module too; the
+	// test counts the tick's readings, so make room for it and clear it below.
+	reader := &boundedReader{recorder: &recorder{}, named: make([]uint8, rules+1)}
 	c := New(testConfig(), reader, quietLogger())
 	resp := c.Establish(urrSession(0x5010, 0x2000, "10.45.0.1", 7, quotaURR(7, 100))).(*message.SessionEstablishmentResponse)
 	if got := cause(t, resp); got != ie.CauseRequestAccepted {
 		t.Fatalf("the measured session answered cause %d", got)
 	}
+	reader.calls, reader.most, reader.named = nil, 0, make([]uint8, rules+1)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	seid := upFSEID(t, resp)
 	model := c.sessions[seid]
 	delete(c.sessions, seid)
 	measured := pdrList(model)[0]
-	rules := sessions * perSession
 	reader.held = make([]uint32, 0, rules)
-	reader.named = make([]uint8, rules+1)
 	for i := range sessions {
 		s := Session{rs: model.rs, LocalSEID: seid + 1 + uint64(i), CPSEID: model.CPSEID}
 		for j := range perSession {
@@ -332,7 +354,12 @@ func boundedTick(t *testing.T, sessions, perSession int) (*Compiler, *boundedRea
 			}
 		}
 		for id, u := range model.URRs().all() {
-			if _, err := s.URRs().add(id, *u); err != nil {
+			// The clones are established fresh for the tick under test: their
+			// URRs have no base yet, so each must take its first reading from
+			// this tick's counters.
+			clone := *u
+			clone.baselined = false
+			if _, err := s.URRs().add(id, clone); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -399,7 +426,7 @@ func TestAReportTakenBackIsDecidedAgain(t *testing.T) {
 	seid := upFSEID(t, resp)
 	ctx, at := context.Background(), time.Unix(1_700_000_000, 0)
 	if reports := c.EvaluateAll(ctx, at); len(reports) != 0 {
-		t.Fatalf("the baseline tick returned %d reports, want none", len(reports))
+		t.Fatalf("the tick before traffic returned %d reports, want none", len(reports))
 	}
 	// 2 MiB crosses the URR's 1 MiB volume threshold.
 	var counts []bess.RuleCount

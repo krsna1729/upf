@@ -35,6 +35,12 @@ const (
 // volume quota and nothing else -- VOLQU alone, so the only report it can owe is
 // the quota's.
 func usageReportEstablishment(seq uint32, cpSEID uint64) *message.SessionEstablishmentRequest {
+	return usageReportEstablishmentQuota(seq, cpSEID, reportQuota)
+}
+
+// usageReportEstablishmentQuota is usageReportEstablishment with the URR's
+// volume quota given by the caller.
+func usageReportEstablishmentQuota(seq uint32, cpSEID, quota uint64) *message.SessionEstablishmentRequest {
 	const forw = 0x02 // Apply Action: FORW (TS 29.244 8.2.26)
 	return message.NewSessionEstablishmentRequest(0, 0, cpSEID, seq, 0,
 		ie.NewNodeID("", "", smfID),
@@ -57,7 +63,7 @@ func usageReportEstablishment(seq uint32, cpSEID uint64) *message.SessionEstabli
 		ie.NewCreateURR(ie.NewURRID(reportURRID),
 			ie.NewMeasurementMethod(0, 1, 0),    // VOLUM
 			ie.NewReportingTriggers(0x00, 0x01), // VOLQU: the quota is the report
-			ie.NewVolumeQuota(0x01, reportQuota, 0, 0)),
+			ie.NewVolumeQuota(0x01, quota, 0, 0)),
 	)
 }
 
@@ -223,4 +229,108 @@ func TestLiveUsageReportReachesTheSMF(t *testing.T) {
 	if termSeqn != 1 {
 		t.Errorf("the termination report carries UR-SEQN %d, want 1 (the quota's report was 0)", termSeqn)
 	}
+}
+
+// TestLiveDeletionBeforeTheFirstTickReportsUsage is the establishment
+// baseline gate: ci/session-report.sh runs this against a upfd whose
+// -urr-interval is far longer than the test, so no reporting tick reads the
+// counters before the session ends. The graph's sources count packets as
+// soon as the rules are in, and the deletion response must carry them
+// (TS 29.244 5.2.2.3.1, TERMR) rather than the empty window of a URR whose
+// first reading came after the deletion. The establishment takes that reading
+// before the rules go in.
+func TestLiveDeletionBeforeTheFirstTickReportsUsage(t *testing.T) {
+	target := os.Getenv("UPF_N4_TARGET")
+	if target == "" {
+		t.Skip("set UPF_N4_TARGET (ci/session-report.sh does) to run against a live upfd")
+	}
+	raddr, err := net.ResolveUDPAddr("udp", target)
+	if err != nil {
+		t.Fatalf("resolving %s: %v", target, err)
+	}
+	laddr, err := net.ResolveUDPAddr("udp", "127.0.0.1:8805")
+	if err != nil {
+		t.Fatalf("resolving local PFCP address: %v", err)
+	}
+	conn, err := net.DialUDP("udp", laddr, raddr)
+	if err != nil {
+		t.Fatalf("dialing %s: %v", target, err)
+	}
+	defer conn.Close()
+
+	associate(t, conn, 1)
+	// A quota this test never reaches: the only report the session can owe
+	// is the one the deletion carries.
+	sendMsg(t, conn, usageReportEstablishmentQuota(2, 0x9101, 1<<50))
+	resp, ok := recvMsg(t, conn, 5*time.Second).(*message.SessionEstablishmentResponse)
+	if !ok {
+		t.Fatal("the establishment was not answered")
+	}
+	if cause, err := resp.Cause.Cause(); err != nil || cause != ie.CauseRequestAccepted {
+		t.Fatalf("the session was not accepted: cause=%d err=%v", cause, err)
+	}
+	up, err := resp.UPFSEID.FSEID()
+	if err != nil {
+		t.Fatalf("the response's UP F-SEID: %v", err)
+	}
+	// Let the graph's sources put packets through the rules. The lane's
+	// -urr-interval is 1h, so this is far inside the first window.
+	time.Sleep(300 * time.Millisecond)
+	sendMsg(t, conn, message.NewSessionDeletionRequest(0, 0, up.SEID, 3, 0))
+
+	var del *message.SessionDeletionResponse
+	for del == nil {
+		switch m := recvMsg(t, conn, 5*time.Second).(type) {
+		case *message.SessionDeletionResponse:
+			del = m
+		case *message.SessionReportRequest:
+			if m.ReportType == nil || !m.ReportType.HasERIR() {
+				t.Fatalf("unexpected report while waiting for the deletion: %+v", m.ReportType)
+			}
+			sendMsg(t, conn, message.NewSessionReportResponse(0, 0, m.SEID(), m.Sequence(), 0,
+				ie.NewCause(ie.CauseRequestAccepted)))
+		default:
+			t.Fatalf("the UP function sent a %s, want the Session Deletion Response", m.MessageTypeName())
+		}
+	}
+	if cause, err := del.Cause.Cause(); err != nil || cause != ie.CauseRequestAccepted {
+		t.Fatalf("the deletion was not accepted: cause=%d err=%v", cause, err)
+	}
+	if len(del.UsageReport) != 1 || !del.UsageReport[0].HasTERMR() {
+		t.Fatalf("the deletion carries %d usage reports, want one TERMR for URR %d", len(del.UsageReport), reportURRID)
+	}
+	last, err := del.UsageReport[0].UsageReport()
+	if err != nil {
+		t.Fatalf("the termination report's IEs: %v", err)
+	}
+	var id uint32
+	var vol *ie.VolumeMeasurementFields
+	for _, child := range last {
+		switch child.Type {
+		case ie.URRID:
+			id, _ = child.URRID()
+		case ie.VolumeMeasurement:
+			v, err := child.VolumeMeasurement()
+			if err != nil {
+				t.Fatalf("the termination report's volume: %v", err)
+			}
+			vol = v
+		}
+	}
+	if id != reportURRID {
+		t.Errorf("the termination report names URR %d, want %d", id, reportURRID)
+	}
+	if vol == nil {
+		t.Fatal("the termination report carries no volume measurement")
+	}
+	if vol.TotalNumberOfPackets == 0 || vol.TotalVolume == 0 {
+		t.Fatalf("the termination report is empty (%d packets, %d octets): usage before the first tick was lost",
+			vol.TotalNumberOfPackets, vol.TotalVolume)
+	}
+	if vol.TotalVolume%vol.TotalNumberOfPackets != 0 {
+		t.Errorf("the report's %d octets over %d packets is not a whole number of octets per packet",
+			vol.TotalVolume, vol.TotalNumberOfPackets)
+	}
+	t.Logf("the termination report: URR %d, TERMR, %d packets, %d octets (UL %d, DL %d)",
+		reportURRID, vol.TotalNumberOfPackets, vol.TotalVolume, vol.UplinkVolume, vol.DownlinkVolume)
 }
