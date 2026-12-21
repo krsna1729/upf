@@ -26,6 +26,19 @@ func usageScenario(t *testing.T, request *message.SessionEstablishmentRequest) (
 	return c, r, upFSEID(t, response), id
 }
 
+// baselineAt is the instant the session's establishment opened URR uid's
+// window: the windows below are measured from it, whatever the host clock is.
+func baselineAt(t *testing.T, c *Compiler, seid uint64, uid uint32) time.Time {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.sessions[seid]
+	if s == nil || s.URRs().at(uid) == nil || !s.URRs().at(uid).baselined {
+		t.Fatalf("session %d has no baselined URR %d", seid, uid)
+	}
+	return s.URRs().at(uid).reported.time()
+}
+
 func TestIdleVolumeClockDoesNotReadInactiveRules(t *testing.T) {
 	c, r, _, id := usageScenario(t, urrEstablishment(0x7201, 7, quotaURR(7, 100)))
 	ctx, at := context.Background(), time.Unix(1700000000, 0)
@@ -47,8 +60,8 @@ func TestIdleVolumeClockDoesNotReadInactiveRules(t *testing.T) {
 func TestPeriodicClockReportsWithoutDirtyTraffic(t *testing.T) {
 	urr := ie.NewCreateURR(ie.NewURRID(7), ie.NewMeasurementMethod(0, 1, 0),
 		ie.NewReportingTriggers(0x01, 0), ie.NewMeasurementPeriod(3*time.Second))
-	c, _, _, _ := usageScenario(t, urrEstablishment(0x7202, 7, urr))
-	ctx, at := context.Background(), time.Unix(1700000000, 0)
+	c, _, seid, _ := usageScenario(t, urrEstablishment(0x7202, 7, urr))
+	ctx, at := context.Background(), baselineAt(t, c, seid, 7)
 	c.EvaluateAll(ctx, at)
 	for _, second := range []int{1, 2, 3, 4, 6} {
 		reports := c.EvaluateAll(ctx, at.Add(time.Duration(second)*time.Second))
@@ -84,8 +97,8 @@ func TestStampedTimeQuotaDoesNotAdvanceDuringIdleClock(t *testing.T) {
 }
 
 func TestUnstampedTimeQuotaKeepsClockFallback(t *testing.T) {
-	c, _, _, _ := usageScenario(t, urrEstablishment(0x7204, 7, timeQuotaURR(7, 3*time.Second)))
-	ctx, at := context.Background(), time.Unix(1700000000, 0)
+	c, _, seid, _ := usageScenario(t, urrEstablishment(0x7204, 7, timeQuotaURR(7, 3*time.Second)))
+	ctx, at := context.Background(), baselineAt(t, c, seid, 7)
 	c.EvaluateAll(ctx, at)
 	if reports := c.EvaluateAll(ctx, at.Add(2*time.Second)); len(reports) != 0 {
 		t.Fatalf("early time quota: %+v", reports)
@@ -133,8 +146,8 @@ func TestPeriodicSelectionDoesNotSwallowSimultaneousQuota(t *testing.T) {
 	urr := ie.NewCreateURR(ie.NewURRID(7), ie.NewMeasurementMethod(0, 1, 0),
 		ie.NewReportingTriggers(0x01, 0x01), ie.NewMeasurementPeriod(time.Second),
 		ie.NewVolumeQuota(0x01, 100, 0, 0))
-	c, r, _, id := usageScenario(t, urrEstablishment(0x7207, 7, urr))
-	ctx, at := context.Background(), time.Unix(1700000000, 0)
+	c, r, seid, id := usageScenario(t, urrEstablishment(0x7207, 7, urr))
+	ctx, at := context.Background(), baselineAt(t, c, seid, 7)
 	c.EvaluateAll(ctx, at)
 	r.counts = map[string][]bess.RuleCount{testConfig().Up.Counters: {{ActionID: id, Packets: 2, Octets: 120}}}
 	reports := c.EvaluateAll(ctx, at.Add(time.Second))
@@ -161,6 +174,7 @@ func TestDirtyLinkedQuotaReportsWholeGroup(t *testing.T) {
 func TestDeletingOneDeadlineDoesNotLoseOtherSessionsPeriods(t *testing.T) {
 	c := New(testConfig(), &recorder{}, quietLogger())
 	periods := make(map[uint64]int)
+	seids := make([]uint64, 0, 8)
 	var remove uint64
 	for i, period := range []int{8, 2, 7, 3, 6, 4, 5, 1} {
 		urr := ie.NewCreateURR(ie.NewURRID(7), ie.NewMeasurementMethod(0, 1, 0),
@@ -171,12 +185,24 @@ func TestDeletingOneDeadlineDoesNotLoseOtherSessionsPeriods(t *testing.T) {
 			t.Fatalf("session %d cause %d", i, got)
 		}
 		seid := upFSEID(t, response)
+		seids = append(seids, seid)
 		periods[seid] = period
 		if period == 3 {
 			remove = seid
 		}
 	}
+	// The windows open at each establishment; the test ticks every session on
+	// one clock, so pin that start to the test's instant and re-arm the
+	// deadlines. What is under test is the heap of deadlines, not the host's
+	// clock between eight establishments.
 	ctx, at := context.Background(), time.Unix(1700000000, 0)
+	c.mu.Lock()
+	for _, seid := range seids {
+		s := c.sessions[seid]
+		s.URRs().at(7).reported = stampOf(at)
+		c.scheduleUsage(s)
+	}
+	c.mu.Unlock()
 	c.EvaluateAll(ctx, at)
 	for second := 1; second <= 24; second++ {
 		if second == 9 {

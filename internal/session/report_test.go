@@ -103,9 +103,17 @@ func TestBatchAndSingleSessionEnforceTheSameQuotas(t *testing.T) {
 				r.SEID, r.Trigger, r.Enforcing)
 		}
 	}
+	// bases holds each URR's bookkeeping before the report (for Unreport),
+	// including the instant its establishment opened the window: the two
+	// compilers established at their own instants, which the SMF never sees.
+	for i := range bulkReports {
+		bulkReports[i].bases = nil
+	}
+	for i := range eachReports {
+		eachReports[i].bases = nil
+	}
 	if !reflect.DeepEqual(bulkReports, eachReports) {
-		t.Errorf("the tick's reports are not the per-session path's:\n tick: %+v\n each: %+v",
-			bulkReports, eachReports)
+		t.Errorf("the tick's reports are not the per-session path's:\n tick: %+v\n each: %+v", bulkReports, eachReports)
 	}
 	scaletest.RPCsAtMost(t, &bulkRec.ops, "Apply", 1)
 }
@@ -305,21 +313,23 @@ func (r *boundedReader) AppendRuleCounts(_ context.Context, dst []bess.RuleCount
 // would cost minutes and gigabytes the tick's read is not about.
 func boundedTick(t *testing.T, sessions, perSession int) (*Compiler, *boundedReader) {
 	t.Helper()
-	reader := &boundedReader{recorder: &recorder{}}
+	rules := sessions * perSession
+	// The establishment takes its baseline reading from the module too; the
+	// test counts the tick's readings, so make room for it and clear it below.
+	reader := &boundedReader{recorder: &recorder{}, named: make([]uint8, rules+1)}
 	c := New(testConfig(), reader, quietLogger())
 	resp := c.Establish(urrSession(0x5010, 0x2000, "10.45.0.1", 7, quotaURR(7, 100))).(*message.SessionEstablishmentResponse)
 	if got := cause(t, resp); got != ie.CauseRequestAccepted {
 		t.Fatalf("the measured session answered cause %d", got)
 	}
+	reader.calls, reader.most, reader.named = nil, 0, make([]uint8, rules+1)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	seid := upFSEID(t, resp)
 	model := c.sessions[seid]
 	delete(c.sessions, seid)
 	measured := pdrList(model)[0]
-	rules := sessions * perSession
 	reader.held = make([]uint32, 0, rules)
-	reader.named = make([]uint8, rules+1)
 	for i := range sessions {
 		s := Session{rs: model.rs, LocalSEID: seid + 1 + uint64(i), CPSEID: model.CPSEID}
 		for j := range perSession {

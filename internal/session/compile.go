@@ -675,6 +675,18 @@ func (c *Compiler) establish(req *message.SessionEstablishmentRequest, admit boo
 		return c.establishResponse(req, cpSEID, local, compileCause(err), nil)
 	}
 	changes.recoverable = true
+	// The window's base is the counter reading before the rules can count a
+	// packet (report.go, baselineUsage): a read after the transaction could
+	// miss what was counted between it and the read, and no read at all
+	// would lose everything until the first tick.
+	if err := c.baselineUsage(context.Background(), s); err != nil {
+		c.log.Warn("session: cannot read the usage baseline",
+			"cp_seid", cpSEID, "seid", local, "error", err)
+		c.mu.Lock()
+		c.releaseSession(s)
+		c.mu.Unlock()
+		return c.establishResponse(req, cpSEID, local, compileCause(err), nil)
+	}
 	if err := c.apply(context.Background(), s, changes); err != nil {
 		if definiteRefusal(err) {
 			c.log.Warn("session: the dataplane refused the session",

@@ -11,15 +11,15 @@
 // that fired therefore does not fire again on the traffic it already reported,
 // and a quota that stopped the traffic re-opens it only when the SMF
 // provisions a new quota or threshold (an Update URR clears the flag, the same
-// lever 5.2.2.2.1 gives it). The window's base is taken from the counters as
-// they are read: the first reading of a URR *is* its baseline, because the
-// module's cells outlive an erased entry and the pool reissues action ids --
-// the totals a fresh rule's ActionId holds may be the previous rule's, and a
-// quota must not be spent by traffic that is not this URR's. The alternative
-// reading -- accumulate from provisioning and compare the running total --
-// needs a second base per URR to keep the report's own window apart from the
-// limit's, and this one gives the SMF the same control with the one base the
-// model already has.
+// lever 5.2.2.2.1 gives it). The first window opens at establishment: its base
+// is the counters' reading taken before the transaction that installs the
+// rules (baselineUsage), because the module's cells outlive an erased entry
+// and the pool reissues action ids -- the reading may hold the previous rule's
+// totals, and storing it as the base leaves the window with only this URR's
+// usage. The alternative reading -- accumulate from provisioning and compare
+// the running total -- needs a second base per URR to keep the report's own
+// window apart from the limit's, and this one gives the SMF the same control
+// with the one base the model already has.
 //
 // **Time.** The counting module stamps each rule's first packet since a reading
 // and its last one, and a reading that asks for the next window clears the
@@ -982,12 +982,21 @@ func (c *Compiler) measuredRules(s *Session) map[string][]uint32 {
 }
 
 // appendMeasuredRules appends the rules s's URRs measure to ids, by the module
-// that counts them. The caller holds the lock.
+// that counts them, and registers their owners in the usage work. The caller
+// holds the lock.
 func (c *Compiler) appendMeasuredRules(s *Session, ids map[string][]uint32) {
 	// New and modified sessions are already queued. Register before reading,
 	// so later dirty notifications can select them without an eager id-space
 	// allocation during establishment.
 	c.ownUsage(s)
+	c.appendRuleIDs(s, ids)
+}
+
+// appendRuleIDs appends the rules s's URRs measure to ids, by the module that
+// counts them, without registering their owners: an establishment's baseline
+// reading comes before the session's first tick, and must not allocate the
+// owner pages that tick's reading does. The caller holds the lock.
+func (c *Compiler) appendRuleIDs(s *Session, ids map[string][]uint32) {
 	for _, p := range pdrsInOrder(s) {
 		if module, ok := c.countedModule(p); ok {
 			ids[module] = append(ids[module], p.actionID)
@@ -1042,10 +1051,11 @@ func (c *Compiler) decide(s *Session, counts readings, markers map[endMarkerKey]
 			st := memberState{uid: uid, rawUp: up, rawDown: down}
 			st.endMarker = c.endMarkerArrived(s, uid, markers)
 			if !u.baselined {
-				// The first reading of a URR is its baseline, not its usage
-				// (report.go, "the window"). It owes nothing itself, but the
-				// group it belongs to may still be reported, and then it is
-				// carried with a zero window.
+				// An establishment takes its base before the rules go in
+				// (baselineUsage); this is the URR a modification provisioned
+				// since, whose first reading is its baseline, not its usage.
+				// It owes nothing itself, but the group it belongs to may
+				// still be reported, and then it is carried with a zero window.
 				u.baselined = true
 				u.reported, u.lastUp, u.lastDown = stampOf(now), up, down
 				u.deliveredUp, u.deliveredDown, u.deliveredAt = up, down, stampOf(now)
@@ -1357,16 +1367,76 @@ type urrWindow struct {
 	reportedAt  stamp // the URR's base time when read: a tick that reported since has moved it
 }
 
+// baselineUsage sets the base of every URR an establishment provisions from
+// the counters of the rules that measure it, before the transaction that
+// installs them. Read then, the cells hold exactly what the previous holder of
+// each ActionId counted (the cells outlive an erased entry, and the pool
+// reissues ids only after the grace period, so nothing is still adding to
+// them); that reading is the base the first window is measured from, and the
+// usage between provisioning and the first tick is reported instead of lost.
+// The reading opens the window's stamps too, so its first packet is the first
+// one counted after the rule went in. Session-major counts in cells the
+// session's own slot owns, reset when the slot is assigned and unreachable by
+// action id before the transaction: its base is zero without a reading.
+//
+// The caller calls it after the compile has allocated the rules' ActionIds and
+// before the transaction that installs them commits, so no packet of this
+// session can have been counted yet.
+//
+// scale: one session's PDRs (capped by -max-pdrs) and URRs (-max-records),
+// with one batched reading per counting module through the shared read batch;
+// nothing walks the sessions.
+func (c *Compiler) baselineUsage(ctx context.Context, s *Session) error {
+	c.mu.Lock()
+	_, native := c.target.(sessionTarget)
+	reader := c.counters
+	var ids map[string][]uint32
+	if !native && reader != nil {
+		ids = map[string][]uint32{}
+		c.appendRuleIDs(s, ids)
+	}
+	c.mu.Unlock()
+	if !native && reader == nil {
+		// A stand-in applier has no counter reader (Evaluate says so when a
+		// session is evaluated): there is nothing to read, and the first
+		// reading stays the fallback base it always was.
+		return nil
+	}
+	counts := readings(func(uint32, bool) reading { return reading{} })
+	if len(ids) > 0 {
+		var err error
+		counts, err = readRules(ctx, func(ctx context.Context, module string, rules []uint32) ([]bess.RuleCount, error) {
+			return c.reads.read(ctx, reader, module, rules)
+		}, ids)
+		if err != nil {
+			return err
+		}
+	}
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, u := range s.URRs().all() {
+		if u.baselined {
+			continue
+		}
+		up, down, _, _ := c.countsOf(s, u.id, counts)
+		u.baselined = true
+		u.reported, u.lastUp, u.lastDown = stampOf(now), up, down
+		u.deliveredUp, u.deliveredDown, u.deliveredAt = up, down, stampOf(now)
+	}
+	return nil
+}
+
 // windowsOf reads the counters of the URRs a session holds and returns the
 // requested ones' windows, in id order (nil asks for every URR). It is what a
 // report the CP function asked for -- or the session's end -- is made of: the
 // usage since the URR's last report, under the group's UR-SEQN (8.2.71).
 //
-// A URR that never had a reading has no base, and its first reading is not
-// usage (the cells of a reused ActionId are another rule's totals), so its
-// window is empty: usage under-reported, never invented, as everywhere in
-// this file. Counters that cannot be read are an error and the caller sends no
-// report: one built from nothing would be a figure the SMF bills.
+// A URR with no base yet -- provisioned by a modification that has not had a
+// reading, so its cells may hold another rule's totals -- reports an empty
+// window: usage under-reported, never invented, as everywhere in this file.
+// Counters that cannot be read are an error and the caller sends no report:
+// one built from nothing would be a figure the SMF bills.
 //
 // It changes nothing in the model: a window the SMF is told about opens the
 // next one only when the message that carried it has been answered

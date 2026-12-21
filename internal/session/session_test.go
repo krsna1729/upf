@@ -40,7 +40,13 @@ type recorder struct {
 	// RuleCounts answers, and the failure it answers with when readFail is set.
 	counts   map[string][]bess.RuleCount
 	readFail error
-	activity map[string]map[uint32]bess.RuleCount
+	// inherited is what a counting module's cells read for any ActionId its
+	// rule holds no entry in counts for: the totals an earlier rule left in
+	// the cells when the pool reissued the id. The baseline an establishment
+	// reads before installing the rule sees it; a seeded count for the id
+	// stands in front of it.
+	inherited map[string]bess.RuleCount
+	activity  map[string]map[uint32]bess.RuleCount
 	// errors is the fake GTP-U responders' Error Indication logs, by module
 	// name: what DrainErrors answers once and then forgets, as the module does
 	// (finding 15).
@@ -247,7 +253,10 @@ func (r *recorder) AppendRuleCounts(_ context.Context, dst []bess.RuleCount, mod
 		held[count.ActionID] = count
 	}
 	for _, id := range actionIDs {
-		count := held[id]
+		count, ok := held[id]
+		if !ok {
+			count = r.inherited[module]
+		}
 		count.ActionID = id
 		dst = append(dst, count)
 	}
@@ -4055,18 +4064,19 @@ func TestEvaluateReportsAUsedUpQuotaAndStopsTheTraffic(t *testing.T) {
 }
 
 func TestEvaluateReportsTheWindowItMeasured(t *testing.T) {
-	rec := &recorder{}
+	module := testConfig().Up.Counters
+	// The establishment reads the cells' inherited totals (4 packets, 400
+	// octets) as the window's baseline, so those are not usage.
+	rec := &recorder{inherited: map[string]bess.RuleCount{module: {Packets: 4, Octets: 400}}}
 	c := New(testConfig(), rec, quietLogger())
 	resp := c.Establish(urrEstablishment(0x3031, 7, fullURR(7))).(*message.SessionEstablishmentResponse)
 	if got := cause(t, resp); got != ie.CauseRequestAccepted {
 		t.Fatalf("the establishment answered cause %d", got)
 	}
 	rule := ruleCarrying(t, rec.last(), fieldSrcIP, []byte{10, 45, 0, 2})
-	module := testConfig().Up.Counters
 
 	// The volume threshold in fullURR is 1MiB: below it, and before the 30s
-	// period, the URR owes nothing. This first reading is also the window's
-	// baseline, so the 400 octets in it are not usage.
+	// period, the URR owes nothing at the baseline.
 	rec.counts = map[string][]bess.RuleCount{module: {{ActionID: rule.actionID(), Packets: 4, Octets: 400}}}
 	if reports := evaluate(t, c, upFSEID(t, resp)); len(reports) != 0 {
 		t.Fatalf("the baseline reading returned %v, want none", reports)
@@ -4522,22 +4532,22 @@ func TestAMeasuredPDRThatDropsKeepsItsCounterEntry(t *testing.T) {
 	}
 }
 
-func TestEvaluateTakesTheFirstReadingAsItsBaseline(t *testing.T) {
+func TestTheEstablishmentBaselineLeavesInheritedTotalsOut(t *testing.T) {
 	// The counting module keeps a rule's cells after its entry is erased (the
 	// id pool reissues ActionIds, and a session's deletion erases the entry),
-	// so a fresh rule's first reading can hold the totals of the rule that had
-	// that id before. A quota spent by another rule's traffic would stop this
-	// session's traffic for good, so the first reading is the window's base.
-	rec := &recorder{}
+	// so a fresh rule's cells can hold the totals of the rule that had that id
+	// before. The establishment reads them before the rule goes in: a quota
+	// spent by another rule's traffic would stop this session's traffic for
+	// good, so that reading is the window's base.
+	const inherited = 1 << 20 // the previous holder counted this many octets
+	module := testConfig().Up.Counters
+	rec := &recorder{inherited: map[string]bess.RuleCount{module: {Packets: 27100, Octets: inherited}}}
 	c := New(testConfig(), rec, quietLogger())
 	resp := c.Establish(urrEstablishment(0x3041, 7, quotaURR(7, 1000))).(*message.SessionEstablishmentResponse)
 	if got := cause(t, resp); got != ie.CauseRequestAccepted {
 		t.Fatalf("the establishment answered cause %d", got)
 	}
 	rule := ruleCarrying(t, rec.last(), fieldSrcIP, []byte{10, 45, 0, 2})
-	module := testConfig().Up.Counters
-	// A million octets the previous holder of this ActionId counted.
-	const inherited = 1 << 20
 	rec.counts = map[string][]bess.RuleCount{module: {{ActionID: rule.actionID(), Packets: 27100, Octets: inherited}}}
 
 	if reports := evaluate(t, c, upFSEID(t, resp)); len(reports) != 0 {
@@ -4547,7 +4557,7 @@ func TestEvaluateTakesTheFirstReadingAsItsBaseline(t *testing.T) {
 	enforcing := c.findByCP(0x3041).URRs().at(7).enforcing
 	c.mu.Unlock()
 	if enforcing {
-		t.Error("the inherited totals exhausted the quota: the window must start at the first reading")
+		t.Error("the inherited totals exhausted the quota: the window starts at the establishment's reading")
 	}
 	if gate := ruleCarrying(t, rec.last(), fieldSrcIP, []byte{10, 45, 0, 2}).gate(); gate == dropGate {
 		t.Error("the inherited totals dropped the traffic")
@@ -4568,6 +4578,109 @@ func TestEvaluateTakesTheFirstReadingAsItsBaseline(t *testing.T) {
 	}
 	if gate := ruleCarrying(t, rec.last(), fieldSrcIP, []byte{10, 45, 0, 2}).gate(); gate != dropGate {
 		t.Errorf("after the quota was spent the rule gates %d, want the drop gate %d", gate, dropGate)
+	}
+}
+
+// TestADeletionBeforeAnyTickReportsTheUsageSinceEstablishment: the first
+// window opens when the session is established, not when the reporting loop
+// first reads it. A session deleted before any tick reports what the datapath
+// counted since its rules went in (TS 29.244 5.2.2.3.1, TERMR).
+func TestADeletionBeforeAnyTickReportsTheUsageSinceEstablishment(t *testing.T) {
+	rec := &recorder{}
+	c := New(testConfig(), rec, quietLogger())
+	resp := c.Establish(urrEstablishment(0x3044, 7, quotaURR(7, 1<<30))).(*message.SessionEstablishmentResponse)
+	if got := cause(t, resp); got != ie.CauseRequestAccepted {
+		t.Fatalf("the establishment answered cause %d", got)
+	}
+	seid := upFSEID(t, resp)
+	rule := ruleCarrying(t, rec.last(), fieldSrcIP, []byte{10, 45, 0, 2})
+	rec.counts = map[string][]bess.RuleCount{
+		testConfig().Up.Counters: {{ActionID: rule.actionID(), Packets: 7, Octets: 777}},
+	}
+	out := deleteAndParse(t, c, seid)
+	if got, _ := out.Cause.Cause(); got != ie.CauseRequestAccepted {
+		t.Fatalf("the deletion answered cause %d", got)
+	}
+	if len(out.UsageReport) != 1 {
+		t.Fatalf("the deletion response carries %d usage reports, want one for URR 7", len(out.UsageReport))
+	}
+	children, err := out.UsageReport[0].UsageReport()
+	if err != nil {
+		t.Fatalf("the usage report: %v", err)
+	}
+	found := false
+	for _, ch := range children {
+		if ch.Type != ie.VolumeMeasurement {
+			continue
+		}
+		found = true
+		vol, err := ch.VolumeMeasurement()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if vol.UplinkVolume != 777 || vol.UplinkNumberOfPackets != 7 || vol.TotalVolume != 777 || vol.TotalNumberOfPackets != 7 {
+			t.Errorf("the termination report holds %+v, want the 777 octets and 7 packets counted since establishment", vol)
+		}
+	}
+	if !found {
+		t.Fatal("the termination report carries no volume measurement")
+	}
+}
+
+// orderedApplier records the dataplane calls an establishment makes, in order.
+type orderedApplier struct {
+	*recorder
+	events []string
+}
+
+func (o *orderedApplier) Apply(ctx context.Context, changes ...bess.Change) error {
+	o.events = append(o.events, "apply")
+	return o.recorder.Apply(ctx, changes...)
+}
+
+func (o *orderedApplier) AppendRuleCounts(ctx context.Context, dst []bess.RuleCount, module string,
+	ids ...uint32) ([]bess.RuleCount, error) {
+	o.events = append(o.events, "counts")
+	return o.recorder.AppendRuleCounts(ctx, dst, module, ids...)
+}
+
+// TestTheBaselineReadingPrecedesTheTransactionThatInstallsTheRule: a reading
+// taken after the rule is in could miss the packets counted between the
+// commit and the reading -- the loss the establishment baseline prevents.
+func TestTheBaselineReadingPrecedesTheTransactionThatInstallsTheRule(t *testing.T) {
+	ap := &orderedApplier{recorder: &recorder{}}
+	c := New(testConfig(), ap, quietLogger())
+	resp := c.Establish(urrEstablishment(0x3045, 7, quotaURR(7, 1<<30))).(*message.SessionEstablishmentResponse)
+	if got := cause(t, resp); got != ie.CauseRequestAccepted {
+		t.Fatalf("the establishment answered cause %d", got)
+	}
+	if !slices.Equal(ap.events, []string{"counts", "apply"}) {
+		t.Errorf("the establishment's dataplane calls were %v, want the baseline reading before the transaction", ap.events)
+	}
+}
+
+// TestAnEstablishmentWhoseBaselineCannotBeReadIsRefused: without the reading
+// the first window has no base, and a report built from nothing would be a
+// figure the SMF bills. Nothing was written, so the ids and the session's
+// reservation go back and the SMF can retry.
+func TestAnEstablishmentWhoseBaselineCannotBeReadIsRefused(t *testing.T) {
+	rec := &recorder{readFail: errors.New("the counter reading failed")}
+	c := New(testConfig(), rec, quietLogger())
+	req := urrEstablishment(0x3046, 7, quotaURR(7, 1<<30))
+	resp := c.Establish(req).(*message.SessionEstablishmentResponse)
+	if got := cause(t, resp); got != ie.CauseRuleCreationModificationFailure {
+		t.Fatalf("an establishment with an unreadable baseline answered cause %d, want 73", got)
+	}
+	if len(rec.txns) != 0 {
+		t.Errorf("the refused establishment wrote %d transactions", len(rec.txns))
+	}
+	if st := c.Stats(); st.Sessions != 0 || st.ReservedSessions != 0 {
+		t.Errorf("the refused establishment left %+v", st)
+	}
+	rec.readFail = nil
+	resp = c.Establish(req).(*message.SessionEstablishmentResponse)
+	if got := cause(t, resp); got != ie.CauseRequestAccepted {
+		t.Fatalf("the retry once the counters are readable answered cause %d, want accepted", got)
 	}
 }
 

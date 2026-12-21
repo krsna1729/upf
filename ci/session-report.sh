@@ -86,6 +86,32 @@ MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} UPF_N4_TARGET=127.0.0.1:$N4_PORT \
   exit 1
 }
 
+# The baseline probe: this controller's tick is an hour away, so no tick reads
+# the counters before the session ends. The deletion must still report the
+# usage counted since establishment (TS 29.244 5.2.2.3.1).
+kill "$UPFD_PID"
+wait "$UPFD_PID" 2>/dev/null || true
+UPFD_PID=""
+UPFD_BASELINE_LOG=$WORK/upfd-baseline.log
+"$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "127.0.0.1:$BESS_PORT" -gtpu-path-monitor off \
+  -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1" -urr-interval 1h -log-level info >"$UPFD_BASELINE_LOG" 2>&1 &
+UPFD_PID=$!
+for _ in $(seq 1 20); do
+  grep -q "n4 listening" "$UPFD_BASELINE_LOG" && break
+  sleep 0.5
+done
+kill -0 "$UPFD_PID" 2>/dev/null || {
+  echo "session-report: upfd exited; log follows" >&2
+  cat "$UPFD_BASELINE_LOG" >&2
+  exit 1
+}
+MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} UPF_N4_TARGET=127.0.0.1:$N4_PORT \
+  $GO test "${GO_TEST_EXEC[@]}" "$ROOT/internal/n4/" -run 'TestLiveDeletionBeforeTheFirstTickReportsUsage' -count=1 -v || {
+  echo "session-report: the baseline test failed; upfd's log follows" >&2
+  cat "$UPFD_BASELINE_LOG" >&2
+  exit 1
+}
+
 FAIL=0
 check() { # check <description> <the line the log must carry>
   if grep -q "$2" "$UPFD_LOG"; then
