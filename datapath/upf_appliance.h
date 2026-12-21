@@ -140,7 +140,7 @@ class UpfAppliance : public Module {
   static const gate_idx_t kNumIGates = MAX_GATES;
   static const gate_idx_t kNumOGates = MAX_GATES;
   // Shared state any worker updates, unless `meter.worker_exclusive` makes
-  // each session's meters one worker's: then a session's packets must reach
+  // each meter one worker's: then every packet naming that meter must reach
   // that worker.
   static ModuleCapabilities Capabilities(const upf::pb::UpfApplianceArg &arg) {
     if (arg.meter().worker_exclusive())

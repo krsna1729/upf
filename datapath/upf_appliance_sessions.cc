@@ -753,8 +753,9 @@ std::expected<dp::Resource::Reservation, std::string> SessionResource::Reserve(c
         if (!profile) return std::unexpected(std::format("QER {}: {}", j + 1, profile.error()));
         staged->acquired_.push_back(*profile);
         // Shared when the module may run on more than one worker, unless
-        // meter.worker_exclusive asserts each session's packets reach one
-        // worker (SharedMeters); exclusive in the single-worker configuration.
+        // meter.worker_exclusive asserts every packet naming this meter
+        // reaches one worker (SharedMeters); exclusive in the single-worker
+        // configuration.
         auto built = meter::MeterState::ConstructAt(Meter(session, slot).bytes, **profile,
                                                     limits_.shared_meters
                                                         ? meter::MeterSharing::kShared

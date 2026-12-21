@@ -45,8 +45,8 @@ TEST(ApplianceCounters, DefaultsGiveOnePlaneOf16BytesPerId) {
 }
 
 // Meters lock per check only with several workers and no operator promise
-// that a session's packets reach one worker; that promise is declared as
-// per-worker state requiring flow affinity.
+// that every packet naming one meter reaches one worker; that promise is
+// declared as per-worker state requiring flow affinity.
 TEST(ApplianceMeters, LockOnlyWhenSeveralWorkersMayShareAMeter) {
   EXPECT_FALSE(upf::appliance::SharedMeters(0, false));  // one plane: one active worker
   EXPECT_FALSE(upf::appliance::SharedMeters(1, false));
