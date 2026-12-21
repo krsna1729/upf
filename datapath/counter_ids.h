@@ -28,7 +28,8 @@ namespace upf::appliance {
 inline size_t CounterPlanes(uint32_t worker_planes) noexcept { return worker_planes ? worker_planes : 1; }
 // Whether UpfAppliance's meters take a lock per check: not with one worker
 // plane (one active worker, CounterPlanesCover), nor when the operator asserts
-// that every session's packets reach one worker (`meter.worker_exclusive`).
+// that every packet naming one meter reaches one worker
+// (`meter.worker_exclusive`).
 inline bool SharedMeters(uint32_t worker_planes, bool worker_exclusive) noexcept {
   return CounterPlanes(worker_planes) > 1 && !worker_exclusive;
 }

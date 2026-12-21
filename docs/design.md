@@ -286,12 +286,17 @@ lock-free already). Both then declare per-worker state with required flow affini
 so `ValidatePipeline` shows that the graph depends on steering; upfd does not set
 either, because only the deployment knows that its steering holds. Two workers
 checking one exclusive meter corrupt its buckets (the refill clamp races too), so the
-promise covers every path to the meter. Buffering is such a path: released packets
-are metered on the worker of the task that releases them (the appliance's task; the
-graph's `buf` PacketStore feeding `mt_dl`), not the session's. The appliances
-therefore refuse a PDR that buffers while their meters are exclusive on several
-workers, and the session layout keeps its cross-session `<module>/meters` locked; a
-graph with exclusive `mt_dl` must not buffer, which BESS cannot check for it.
+promise covers every path to the meter. Direction is such a path: a meter that both
+an uplink and a downlink action name needs both directions on one worker. upfd never
+writes one: each rate-bearing direction of a QER gets its own meter id
+(`internal/session/compile.go`, the QER's `meterUL` and `meterDL`), so under upfd a
+session's two directions may run on different workers. Buffering is another path:
+released packets are metered on the worker of the task that releases them (the
+appliance's task; the graph's `buf` PacketStore feeding `mt_dl`), not the session's.
+The appliances therefore refuse a PDR that buffers while their meters are exclusive
+on several workers, and the session layout keeps its cross-session `<module>/meters`
+locked; a graph with exclusive `mt_dl` must not buffer, which BESS cannot check for
+it.
 
 The counterpoint is NAT, where a shared table is the multi-worker mode by *decision*
 rather than by default: a binding cannot be partitioned at all -- the rewrite changes
