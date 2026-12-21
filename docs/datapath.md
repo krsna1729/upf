@@ -227,7 +227,7 @@ the module's task writes the store, sidecars and release FIFO; a request never
 passes ingress packets that were already queued before it. `release`/`drop`/
 `clear` requests use a multi-producer request ring. Both layouts' meters use
 shared (locked) buckets when `worker_planes > 1`, unless `meter.worker_exclusive`
-asserts that each session's packets reach one worker (docs/design.md); then a PDR
+asserts that every packet naming a meter reaches one worker (docs/design.md); then a PDR
 that buffers is refused ("buffering needs locked meters"), because the task meters
 released packets on its own worker; the
 session-major layout's URR cells are shared atomic
