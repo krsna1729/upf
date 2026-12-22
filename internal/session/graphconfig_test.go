@@ -460,4 +460,12 @@ func TestTheDigestFollowsTheSteeringHash(t *testing.T) {
 	if b.WithSteer(nil).Digest() != b.Digest() {
 		t.Fatal("a nil steering configuration changed the digest")
 	}
+	layout := &Steer{Hash: h, Workers: []SteerWorker{{ID: 0, Weight: 1}, {ID: 1, Weight: 1}}, WorkerOf: []uint16{0, 1}}
+	if b.WithSteer(layout).Digest() == b.WithSteer(&Steer{Hash: h}).Digest() {
+		t.Fatal("the steering worker layout did not enter the binding digest")
+	}
+	layout.Workers[0].Weight = 2
+	if b.WithSteer(layout).Digest() == b.WithSteer(&Steer{Hash: h, Workers: []SteerWorker{{ID: 0, Weight: 1}, {ID: 1, Weight: 1}}, WorkerOf: []uint16{0, 1}}).Digest() {
+		t.Fatal("a different steering worker weight kept the binding digest")
+	}
 }

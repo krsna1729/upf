@@ -503,10 +503,10 @@ type Config struct {
 
 	// Steer enables the RETA-index allocator: identifiers this UPF allocates
 	// (CH F-TEID, CHV4/CHV6 UE addresses) are chosen so their N3/N6 RSS hash
-	// reaches the owner index, and sessions are counted per steering tier and
-	// per index. Nil leaves allocation and identifiers as they were. The hash
-	// and offsets are the deployment's per-port NIC configuration
-	// (internal/steer).
+	// reaches the owner index, and sessions are counted per steering tier,
+	// index and (when configured) worker. Nil leaves allocation and
+	// identifiers as they were. The hash and offsets are the deployment's
+	// per-port NIC configuration (internal/steer).
 	Steer *Steer
 
 	// Admit, when set, is asked before a new session is established: false
@@ -712,6 +712,14 @@ type Compiler struct {
 	steerTiers  [3]uint32
 	steerHeap   []uint32
 	steerPos    []int
+	// When Steer names a RETA-to-worker layout, steerWorkerCounts sums the
+	// index counts by worker, each worker keeps a min-heap of its RETA
+	// indexes, and steerWorkerHeap orders workers by weighted load.
+	steerWorkerCounts   []uint32
+	steerWorkerIndexes  [][]uint32
+	steerWorkerIndexPos []int
+	steerWorkerHeap     []uint32
+	steerWorkerHeapPos  []int
 	// steerSlots packs each session's steering state by its slot:
 	// bits 0..16 owner+1 (0 = no owner), bits 17..18 tier, bits 19..20
 	// counted tier, bit 21 owner counted in steerCounts. A session with no
@@ -831,14 +839,9 @@ func New(cfg Config, ap Applier, log *slog.Logger) *Compiler {
 	steerBits := 0
 	var steerHash *steer.Hash
 	if cfg.Steer != nil {
-		if err := cfg.Steer.Hash.Validate(); err != nil {
+		if err := cfg.Steer.validate(); err != nil {
 			if log != nil {
-				log.Warn("session: steering disabled: invalid hash configuration", "error", err)
-			}
-			cfg.Steer = nil
-		} else if _, err := steer.NewTEIDCodec(cfg.Steer.Hash); err != nil {
-			if log != nil {
-				log.Warn("session: steering disabled: TEID hash configuration", "error", err)
+				log.Warn("session: steering disabled: invalid configuration", "error", err)
 			}
 			cfg.Steer = nil
 		} else {
@@ -869,11 +872,32 @@ func New(cfg Config, ap Applier, log *slog.Logger) *Compiler {
 	if steerBits > 0 {
 		n := 1 << uint(steerBits)
 		c.steerCounts = make([]uint32, n)
-		c.steerHeap = make([]uint32, n)
-		c.steerPos = make([]int, n)
-		for i := range c.steerHeap {
-			c.steerHeap[i] = uint32(i)
-			c.steerPos[i] = i
+		if c.steerHasWorkerLayout() {
+			workers := len(c.cfg.Steer.Workers)
+			c.steerWorkerCounts = make([]uint32, workers)
+			c.steerWorkerIndexes = make([][]uint32, workers)
+			c.steerWorkerIndexPos = make([]int, n)
+			for idx := 0; idx < n; idx++ {
+				w := int(c.cfg.Steer.WorkerOf[idx])
+				c.steerWorkerIndexPos[idx] = len(c.steerWorkerIndexes[w])
+				c.steerWorkerIndexes[w] = append(c.steerWorkerIndexes[w], uint32(idx))
+			}
+			c.steerWorkerHeap = make([]uint32, workers)
+			c.steerWorkerHeapPos = make([]int, workers)
+			for w := 0; w < workers; w++ {
+				c.steerWorkerHeap[w] = uint32(w)
+				c.steerWorkerHeapPos[w] = w
+			}
+			for i := workers/2 - 1; i >= 0; i-- {
+				c.steerWorkerHeapDown(i)
+			}
+		} else {
+			c.steerHeap = make([]uint32, n)
+			c.steerPos = make([]int, n)
+			for i := range c.steerHeap {
+				c.steerHeap[i] = uint32(i)
+				c.steerPos[i] = i
+			}
 		}
 	}
 	if cfg.Sessions != nil {

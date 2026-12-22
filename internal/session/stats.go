@@ -44,11 +44,20 @@ type counters struct {
 }
 
 // SteerStats is the steering allocator's live population: sessions by tier
-// (1 direct, 2 exact rule, 3 missing) and by owner RETA index.
+// (1 direct, 2 exact rule, 3 missing), by owner RETA index, and, when a RETA
+// worker layout is configured, by owner worker.
 type SteerStats struct {
 	IndexBits     int
 	IndexSessions []uint32
 	Tiers         [3]uint32
+	Workers       []SteerWorkerStats
+}
+
+// SteerWorkerStats is one configured worker's live owner-session count.
+type SteerWorkerStats struct {
+	ID       uint32
+	Weight   uint32
+	Sessions uint32
 }
 
 // StatsSnapshot is the counters at one instant, copied out so a reader is
@@ -103,7 +112,23 @@ func (c *Compiler) Stats() StatsSnapshot {
 	if c.cfg.Steer != nil && len(c.steerCounts) != 0 {
 		counts := make([]uint32, len(c.steerCounts))
 		copy(counts, c.steerCounts)
-		steer = &SteerStats{IndexBits: c.cfg.Steer.Hash.IndexBits, IndexSessions: counts, Tiers: c.steerTiers}
+		var workers []SteerWorkerStats
+		if c.steerHasWorkerLayout() {
+			workers = make([]SteerWorkerStats, len(c.steerWorkerCounts))
+			for slot, count := range c.steerWorkerCounts {
+				workers[slot] = SteerWorkerStats{
+					ID:       c.cfg.Steer.Workers[slot].ID,
+					Weight:   c.cfg.Steer.Workers[slot].Weight,
+					Sessions: count,
+				}
+			}
+		}
+		steer = &SteerStats{
+			IndexBits:     c.cfg.Steer.Hash.IndexBits,
+			IndexSessions: counts,
+			Tiers:         c.steerTiers,
+			Workers:       workers,
+		}
 	}
 	c.mu.Unlock()
 	return StatsSnapshot{

@@ -108,6 +108,10 @@ func run() error {
 			"address or TEID in its hash input. upfd reports the -instances pool spread and allocates "+
 			"UPF-chosen identifiers at the owner index, exporting steering metrics. empty: no report "+
 			"or steering allocation")
+	steerWorkersSpec := flag.String("steer-workers", "",
+		"optional RETA-to-worker layout for weighted owner placement and per-worker metrics; requires -steer: "+
+			"\"worker=<id>,weight=<n>,indices=<a-b>[,indices=<a-b>...]\" entries separated by ';', covering "+
+			"every RETA index exactly once; weight defaults to 1")
 	pathResponder := flag.String("gtpu-path-monitor", "on",
 		"on: feed N3/N9 path failure and recovery reports (TS 23.007 20.3.1, TS 23.527 5.4) from the Echo Responses "+
 			"the graph's tracking responder records, with Echo Requests sent through its cp_marker* ports; with -bess "+
@@ -260,7 +264,11 @@ func run() error {
 	if *bessAddr == "" && (*bessTLSCA != "" || *bessTLSCert != "" || *bessTLSKey != "") {
 		return errors.New("-bess-tls-ca, -bess-tls-cert and -bess-tls-key need -bess")
 	}
-	var steerHash *steer.Hash
+	var (
+		steerHash     *steer.Hash
+		steerWorkers  []session.SteerWorker
+		steerWorkerOf []uint16
+	)
 	if *steerSpec != "" {
 		if *bessAddr == "" {
 			return errors.New("-steer needs -bess: it reports on the session layer's -instances pools")
@@ -270,6 +278,16 @@ func run() error {
 			return fmt.Errorf("-steer: %w", err)
 		}
 		steerHash = &h
+	}
+	if *steerWorkersSpec != "" {
+		if steerHash == nil {
+			return errors.New("-steer-workers needs -steer")
+		}
+		var err error
+		steerWorkers, steerWorkerOf, err = parseSteerWorkers(*steerWorkersSpec, *steerHash)
+		if err != nil {
+			return fmt.Errorf("-steer-workers: %w", err)
+		}
 	}
 	if *pathResponder != "on" && *pathResponder != "off" {
 		return fmt.Errorf("-gtpu-path-monitor %q is on or off", *pathResponder)
@@ -323,9 +341,16 @@ func run() error {
 				return fmt.Errorf("-steer: index-bits=%d leaves %d TEID values, fewer than the graph's %d F-TEIDs",
 					steerHash.IndexBits, uint64(1)<<uint(32-steerHash.IndexBits), maxTEIDs)
 			}
-			graph.Steer = &session.Steer{Hash: *steerHash}
+			graph.Steer = &session.Steer{Hash: *steerHash, Workers: steerWorkers, WorkerOf: steerWorkerOf}
 			binding = binding.WithSteer(graph.Steer)
 			reportSteering(log, *steerHash, graph.Instances)
+			if len(steerWorkers) != 0 {
+				parts := make([]string, 0, len(steerWorkers))
+				for _, w := range steerWorkers {
+					parts = append(parts, fmt.Sprintf("%d(weight %d)", w.ID, w.Weight))
+				}
+				log.Info("steering workers", "workers", strings.Join(parts, ","))
+			}
 		}
 		for _, r := range binding.Roles {
 			if r.Module != "" {

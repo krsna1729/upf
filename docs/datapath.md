@@ -1065,7 +1065,13 @@ and the measurement that needs a NIC is the one below.
 
 `upfd -steer` configures the N6/N3 RSS hash and the RETA-index allocator, and
 reports per `-instances` UE pool how the N6 port's RSS spreads the pool over
-its redirection table (RETA). The flag names the port's Toeplitz key, the RETA
+its redirection table (RETA). `upfd -steer-workers` optionally names the
+RETA-to-worker layout: `worker=<id>,weight=<n>,indices=<a-b>[,indices=<a-b>...]`
+entries separated by `;`, covering every RETA index once; weight defaults to
+1. With the layout, placement chooses the least-loaded worker by
+`sessions/weight`, then the least-loaded index within it, and reports
+per-worker metrics. Without it, placement balances RETA indexes only. The
+`-steer` flag names the port's Toeplitz key, the RETA
 width (`index-bits`, log2 of its size), where the NIC places the destination
 address in its hash input (`v4-offset`, `v6-offset`; a NIC choice, so it is
 configured and checked on the NIC, never assumed), how much of an IPv6
@@ -1098,10 +1104,12 @@ by upfd is chosen so its hash reaches that owner:
   same index. The codec solves the key's `index-bits` TEID basis for the
   owner and carries the pool slot in the other `32-index-bits` bits; a key
   whose TEID hash cannot reach every owner index is refused at startup.
-- An UPF-chosen owner without a CP identifier is the least-loaded index
-  reachable by every UE pool the request asks the UPF to allocate from (ties
-  in index order); a replay keeps the owner of a restored UE allocation. A
-  session with neither identifier ours takes the least-loaded owner and Tier 2;
+- An UPF-chosen owner without a CP identifier is the least-loaded reachable
+  index (or, with `-steer-workers`, the least-loaded reachable worker by
+  `sessions/weight` and then its least-loaded index) among every UE pool the
+  request asks the UPF to allocate from; ties choose the lower worker ID,
+  then the lower index. A replay keeps the owner of a restored UE allocation.
+  A session with neither identifier ours takes the least-loaded owner and Tier 2;
   a CP-supplied IPv6 prefix shorter than `v6-prefix`, or a dual-stack pair of
   CP addresses landing on different indexes, also takes Tier 2. A session with
   no steerable identifier is Tier 3.
@@ -1109,14 +1117,16 @@ by upfd is chosen so its hash reaches that owner:
 The owner is reported per tier and per index
 (`upf_steer_sessions{tier}`, `upf_steer_session_share{tier}`,
 `upf_steer_index_sessions{index}`, `upf_steer_indexes_used`,
-`upf_steer_index_skew`). A Tier 1 session's identifiers hash to its owner
-index, so when the deployment maps that index to a queue on one worker, both
-directions of the session go to that worker. Tier 2 and Tier 3 sessions can
-reach more than one worker. A deployment that maps RETA entries to workers
-sums `upf_steer_index_sessions` over each worker's entries for per-worker
-owner skew, counting an index with no series as zero; upfd does not configure
-or assume that mapping. This changes only the identifiers upfd allocates; the
-packet path does not read the owner until the datapath steering work lands.
+`upf_steer_index_skew`). With `-steer-workers`, `upf_steer_worker_sessions`,
+`upf_steer_worker_weight` and `upf_steer_worker_skew` report the configured
+workers' live owner sessions, weights and raw session spread; without the
+layout, a deployment sums `upf_steer_index_sessions` over each worker's RETA
+entries, counting an index with no series as zero. A Tier 1 session's
+identifiers hash to its owner index, so when the deployment maps that index to
+a queue on one worker, both directions of the session go to that worker. Tier 2
+and Tier 3 sessions can reach more than one worker. This changes only the
+identifiers upfd allocates; the packet path does not read the owner until the
+datapath steering work lands.
 `index-bits` leaves `32-index-bits` TEID bits for pool slots, so upfd refuses
 a graph whose F-TEID capacity exceeds that slot space.
 

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/krsna1729/upf/internal/routing"
+	"github.com/krsna1729/upf/internal/session"
 	"github.com/krsna1729/upf/internal/steer"
 )
 
@@ -60,6 +61,125 @@ func parseSteer(spec string) (steer.Hash, error) {
 		return h, err
 	}
 	return h, nil
+}
+
+// parseSteerWorkers reads -steer-workers: the RETA's index-to-worker layout,
+// "worker=<id>,weight=<n>,indices=<a-b>[,indices=<a-b>...]" entries separated
+// by ';'. Every RETA index must appear exactly once. Weight defaults to 1;
+// placement balances the configured workers by sessions/weight.
+func parseSteerWorkers(spec string, h steer.Hash) ([]session.SteerWorker, []uint16, error) {
+	n := 1 << uint(h.IndexBits)
+	workerOf := make([]uint16, n)
+	assigned := make([]bool, n)
+	var workers []session.SteerWorker
+	seenIDs := make(map[uint32]bool)
+	for _, entry := range strings.Split(spec, ";") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		w := session.SteerWorker{Weight: 1}
+		var (
+			hasWorker bool
+			ranges    []string
+		)
+		seenFields := make(map[string]bool)
+		for _, field := range strings.Split(entry, ",") {
+			field = strings.TrimSpace(field)
+			key, value, ok := strings.Cut(field, "=")
+			if !ok {
+				return nil, nil, fmt.Errorf("%q: %q is not key=value", entry, field)
+			}
+			if seenFields[key] && key != "indices" {
+				return nil, nil, fmt.Errorf("%q: %s is given twice", entry, key)
+			}
+			seenFields[key] = true
+			switch key {
+			case "worker":
+				id, err := strconv.ParseUint(value, 10, 32)
+				if err != nil {
+					return nil, nil, fmt.Errorf("%q: worker %q: %w", entry, value, err)
+				}
+				w.ID, hasWorker = uint32(id), true
+			case "weight":
+				weight, err := strconv.ParseUint(value, 10, 32)
+				if err != nil {
+					return nil, nil, fmt.Errorf("%q: weight %q: %w", entry, value, err)
+				}
+				if weight == 0 {
+					return nil, nil, fmt.Errorf("%q: weight must be positive", entry)
+				}
+				w.Weight = uint32(weight)
+			case "indices":
+				ranges = append(ranges, value)
+			default:
+				return nil, nil, fmt.Errorf("%q: unknown field %q", entry, key)
+			}
+		}
+		if !hasWorker {
+			return nil, nil, fmt.Errorf("%q: worker is required", entry)
+		}
+		if len(ranges) == 0 {
+			return nil, nil, fmt.Errorf("%q: at least one indices range is required", entry)
+		}
+		if seenIDs[w.ID] {
+			return nil, nil, fmt.Errorf("worker %d is named twice", w.ID)
+		}
+		if len(workers) >= 1<<16 {
+			return nil, nil, fmt.Errorf("%q: too many workers", entry)
+		}
+		slot := uint16(len(workers))
+		for _, rangeSpec := range ranges {
+			lo, hi, err := parseSteerIndexRange(rangeSpec, n)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%q: indices %q: %w", entry, rangeSpec, err)
+			}
+			for idx := lo; idx <= hi; idx++ {
+				if assigned[idx] {
+					return nil, nil, fmt.Errorf("RETA index %d is assigned twice", idx)
+				}
+				workerOf[idx] = slot
+				assigned[idx] = true
+			}
+		}
+		seenIDs[w.ID] = true
+		workers = append(workers, w)
+	}
+	if len(workers) == 0 {
+		return nil, nil, fmt.Errorf("no workers")
+	}
+	for idx, ok := range assigned {
+		if !ok {
+			return nil, nil, fmt.Errorf("RETA index %d has no worker", idx)
+		}
+	}
+	return workers, workerOf, nil
+}
+
+func parseSteerIndexRange(spec string, n int) (uint32, uint32, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return 0, 0, fmt.Errorf("empty range")
+	}
+	loText, hiText, hasHi := strings.Cut(spec, "-")
+	lo, err := strconv.ParseUint(loText, 10, 32)
+	if err != nil {
+		return 0, 0, err
+	}
+	hi := lo
+	if hasHi {
+		hi, err = strconv.ParseUint(hiText, 10, 32)
+		if err != nil {
+			return 0, 0, err
+		}
+	}
+	if lo > hi {
+		return 0, 0, fmt.Errorf("range %s is reversed", spec)
+	}
+	if uint64(hi) >= uint64(n) {
+		return 0, 0, fmt.Errorf("index %d is outside 0..%d", hi, n-1)
+	}
+	return uint32(lo), uint32(hi), nil
 }
 
 // reportSteering logs, per UE pool, how the pool's addresses spread over the

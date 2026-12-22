@@ -626,3 +626,197 @@ func TestSteeringKeepsNoSessionExtension(t *testing.T) {
 		t.Errorf("deletion left steering state in slot %d", slot)
 	}
 }
+
+func TestSteerWorkerLayoutValidation(t *testing.T) {
+	h := steerTestHash()
+	h.IndexBits = 2
+	valid := Steer{
+		Hash:     h,
+		Workers:  []SteerWorker{{ID: 0, Weight: 1}, {ID: 1, Weight: 1}},
+		WorkerOf: []uint16{0, 0, 1, 1},
+	}
+	if err := valid.validate(); err != nil {
+		t.Fatalf("valid layout refused: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		s    Steer
+	}{
+		{"missing indexes", Steer{Hash: h, Workers: valid.Workers}},
+		{"short map", Steer{Hash: h, Workers: valid.Workers, WorkerOf: []uint16{0, 1}}},
+		{"bad slot", Steer{Hash: h, Workers: valid.Workers, WorkerOf: []uint16{0, 2, 1, 1}}},
+		{"zero weight", Steer{Hash: h, Workers: []SteerWorker{{ID: 0, Weight: 0}, {ID: 1, Weight: 1}}, WorkerOf: valid.WorkerOf}},
+		{"duplicate id", Steer{Hash: h, Workers: []SteerWorker{{ID: 0, Weight: 1}, {ID: 0, Weight: 1}}, WorkerOf: valid.WorkerOf}},
+		{"unused worker", Steer{Hash: h, Workers: []SteerWorker{{ID: 0, Weight: 1}, {ID: 1, Weight: 1}, {ID: 2, Weight: 1}}, WorkerOf: valid.WorkerOf}},
+	} {
+		if err := tc.s.validate(); err == nil {
+			t.Errorf("%s: invalid layout accepted", tc.name)
+		}
+	}
+}
+
+func TestSteerWeightedWorkerPlacementAndSkew(t *testing.T) {
+	h := steerTestHash()
+	h.IndexBits = 2
+	cfg := steerTestConfig(t)
+	cfg.Steer = &Steer{
+		Hash:     h,
+		Workers:  []SteerWorker{{ID: 0, Weight: 2}, {ID: 1, Weight: 1}},
+		WorkerOf: []uint16{0, 0, 1, 1},
+	}
+	c := New(cfg, &recorder{}, quietLogger())
+	const n = 6
+	seids := make([]uint64, 0, n)
+	owners := make([]uint32, 0, n)
+	for i := range n {
+		seid := uint64(0x9900 + i)
+		resp := c.Establish(upAllocRequest(seid, ie.NewUEIPAddress(0x10, "", "", 0, 0))).(*message.SessionEstablishmentResponse)
+		if got := cause(t, resp); got != ie.CauseRequestAccepted {
+			t.Fatalf("session %d answered cause %d", i, got)
+		}
+		seids = append(seids, upFSEID(t, resp))
+		owner, _ := steerTestOwnerTier(c, sessionOf(t, c, seids[i]))
+		owners = append(owners, owner)
+	}
+	stats := steerTestState(t, c)
+	if len(stats.Workers) != 2 {
+		t.Fatalf("worker stats = %+v, want two workers", stats.Workers)
+	}
+	if got := stats.Workers[0].Sessions; got != 4 {
+		t.Errorf("worker 0 sessions = %d, want 4 (weight 2)", got)
+	}
+	if got := stats.Workers[1].Sessions; got != 2 {
+		t.Errorf("worker 1 sessions = %d, want 2 (weight 1)", got)
+	}
+	for i, owner := range owners {
+		if slot := cfg.Steer.WorkerOf[owner]; slot != 0 && slot != 1 {
+			t.Errorf("session %d owner %d has worker slot %d", i, owner, slot)
+		}
+	}
+	// Deleting a session returns its count to its worker.
+	owner := owners[0]
+	worker := cfg.Steer.WorkerOf[owner]
+	before := stats.Workers[worker].Sessions
+	if got := cause(t, c.Delete(message.NewSessionDeletionRequest(0, 0, seids[0], 2, 0))); got != ie.CauseRequestAccepted {
+		t.Fatalf("deletion cause %d", got)
+	}
+	stats = steerTestState(t, c)
+	if got := stats.Workers[worker].Sessions; got != before-1 {
+		t.Errorf("worker %d sessions after deletion = %d, want %d", worker, got, before-1)
+	}
+}
+
+func TestSteerWeightedPlacementRespectsUnreachableWorkers(t *testing.T) {
+	h := steerTestHash()
+	h.IndexBits = 2
+	workers := []SteerWorker{{ID: 0, Weight: 100}, {ID: 1, Weight: 1}}
+	workerOf := []uint16{0, 0, 1, 1}
+	var chosen netip.Addr
+	var chosenIndex uint32
+	for i := 1; i < 250; i++ {
+		a := netip.AddrFrom4([4]byte{10, 45, 7, byte(i)})
+		idx := h.Index(a)
+		if workerOf[idx] == 1 {
+			chosen, chosenIndex = a, idx
+			break
+		}
+	}
+	if !chosen.IsValid() {
+		t.Fatal("found no address on worker 1")
+	}
+	cfg := steerTestConfig(t)
+	cfg.Steer = &Steer{Hash: h, Workers: workers, WorkerOf: workerOf}
+	pool, err := routing.New([]routing.Interface{{
+		Instance: "internet", Domain: 0, NextHop: 1,
+		Pool: []netip.Prefix{netip.PrefixFrom(chosen, 32)},
+	}}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Instances = pool
+	c := New(cfg, &recorder{}, quietLogger())
+	resp := c.Establish(upAllocRequest(0x9910, ie.NewUEIPAddress(0x10, "", "", 0, 0))).(*message.SessionEstablishmentResponse)
+	if got := cause(t, resp); got != ie.CauseRequestAccepted {
+		t.Fatalf("establishment cause %d", got)
+	}
+	seid := upFSEID(t, resp)
+	owner, tier := steerTestOwnerTier(c, sessionOf(t, c, seid))
+	if owner != chosenIndex || tier != steerTierDirect {
+		t.Errorf("owner %d tier %d, want owner %d direct", owner, tier, chosenIndex)
+	}
+	if got := h.TEIDIndex(steerTestPDRTeid(c, sessionOf(t, c, seid))); got != chosenIndex {
+		t.Errorf("TEID hash %d, want %d", got, chosenIndex)
+	}
+	stats := steerTestState(t, c)
+	if stats.Workers[1].Sessions != 1 || stats.Workers[0].Sessions != 0 {
+		t.Errorf("worker sessions = %+v, want one session on worker 1", stats.Workers)
+	}
+}
+
+// A pool that reaches both workers, but only some of their indexes, still
+// ranks the reachable candidates by weighted worker load and leaves the
+// unreachable indexes untouched.
+func TestSteerWeightedPlacementPartialWorkerCandidates(t *testing.T) {
+	h := steerTestHash()
+	h.IndexBits = 3
+	var (
+		pool      netip.Prefix
+		space     *steer.Space
+		reachable []uint32
+	)
+	for base := 0; base < 256; base += 8 {
+		p := netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 45, 0, byte(base)}), 29)
+		sp, err := steer.NewSpace(h, p, 32)
+		if err != nil {
+			continue
+		}
+		reachable = reachable[:0]
+		for idx := uint32(0); idx < 8; idx++ {
+			if sp.Count(idx) != 0 {
+				reachable = append(reachable, idx)
+			}
+		}
+		if len(reachable) >= 2 && len(reachable) < 8 {
+			pool, space = p, sp
+			break
+		}
+	}
+	if !pool.IsValid() {
+		t.Fatal("found no partial pool")
+	}
+	workerOf := make([]uint16, 8)
+	for i, idx := range reachable {
+		if i == 1 {
+			workerOf[idx] = 1
+		}
+	}
+	cfg := steerTestConfig(t)
+	cfg.Steer = &Steer{
+		Hash:     h,
+		Workers:  []SteerWorker{{ID: 0, Weight: 4}, {ID: 1, Weight: 1}},
+		WorkerOf: workerOf,
+	}
+	instances, err := routing.New([]routing.Interface{{
+		Instance: "internet", Domain: 0, NextHop: 1,
+		Pool: []netip.Prefix{pool},
+	}}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Instances = instances
+	c := New(cfg, &recorder{}, quietLogger())
+	for i := 0; i < 5; i++ {
+		resp := c.Establish(upAllocRequest(uint64(0x9920+i), ie.NewUEIPAddress(0x10, "", "", 0, 0))).(*message.SessionEstablishmentResponse)
+		if got := cause(t, resp); got != ie.CauseRequestAccepted {
+			t.Fatalf("session %d establishment cause %d", i, got)
+		}
+		owner, _ := steerTestOwnerTier(c, sessionOf(t, c, upFSEID(t, resp)))
+		if space.Count(owner) == 0 {
+			t.Errorf("session %d owner %d is outside pool %s", i, owner, pool)
+		}
+	}
+	stats := steerTestState(t, c)
+	if stats.Workers[0].Sessions != 4 || stats.Workers[1].Sessions != 1 {
+		t.Errorf("worker sessions = %+v, want 4 on weight-4 worker and 1 on weight-1 worker", stats.Workers)
+	}
+}
