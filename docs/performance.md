@@ -4411,15 +4411,14 @@ for b in 1 32; do
     -o "build/run/lookup-$b.stat" -- sleep 10 2>"build/run/lookup-$b.perf" &
   pp=$!
   kill -USR1 "$bg"
-  while ! grep -q '^lookup:' "build/run/lookup-$b.out"; do
-    kill -0 "$bg" 2>/dev/null || { cat "build/run/lookup-$b.err"; exit 1; }
+  while kill -0 "$bg" 2>/dev/null; do
     kill -0 "$pp" 2>/dev/null || { kill "$bg" 2>/dev/null; cat "build/run/lookup-$b.perf"; exit 1; }
     sleep 0.1
   done
   wait "$bg" || { cat "build/run/lookup-$b.err"; exit 1; }
-  wait "$pp" || true
+  wait "$pp" || { cat "build/run/lookup-$b.perf"; exit 1; }
   rm -f "build/run/lookup-$b.ctl" "build/run/lookup-$b.ack"
-  test -s "build/run/lookup-$b.stat" || { echo "perf stat failed"; exit 1; }
+  grep -q 'cycles' "build/run/lookup-$b.stat" || { echo "perf stat failed"; exit 1; }
   cat "build/run/lookup-$b.out" "build/run/lookup-$b.stat"
 done
 ```

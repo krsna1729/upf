@@ -11,17 +11,18 @@
 // Run one lookup per call or a full 32-packet burst (kMaxBurst), then attach
 // perf:
 //
-//   build/run/lookup-build/lookup_bench --keys 1000000 --batch 32 --lookups 4000000 --wait
-//   # It prints ready pid=<pid> after setup and waits for SIGUSR1.
-//   perf stat -p <pid> --delay=-1 --control=fifo:ctl,ack -e ... -o stat &
-//   sudo -n kill -USR1 <pid>
+//   mkfifo ctl ack
+//   build/run/lookup-build/lookup_bench --keys 1000000 --batch 32 --lookups 4000000 --wait --perf-ctl ctl --perf-ack ack &
+//   # Read its ready pid=<pid> line, then:
+//   sudo -n perf stat -p <pid> --delay=-1 --control=fifo:ctl,ack -e ... -o stat &
+//   kill -USR1 <pid>
 //
 // With --perf-ctl PATH --perf-ack PATH the benchmark writes "enable", waits
 // for the perf stat "ack", runs the lookup loop, then writes "disable" and
-// waits for its ack. This makes the counted interval exactly the lookup loop.
-// Without perf control the wait still excludes setup, insertion and stream
-// generation; the counters include the lookup loop and process teardown.
-// SharedExactIndex's lazy test EAL uses normal pages by default.
+// waits for its ack. This makes the counted interval exactly the lookup
+// loop. Without perf control the wait still excludes setup, insertion and
+// stream generation; the counters include the lookup loop and process
+// teardown. SharedExactIndex's lazy test EAL uses normal pages by default.
 
 #include <algorithm>
 #include <array>
@@ -213,9 +214,7 @@ int main(int argc, char **argv) {
   }
   int perf_out = -1, perf_in = -1;
   if (perf_ctl) {
-    // Keep both descriptors open for enable and disable: perf writes ack once
-    // per command on the same FIFO, and closing the reader early makes the
-    // second write fail.
+    // Keep one control/ack pair open across both commands.
     perf_out = open(perf_ctl, O_WRONLY);
     if (perf_out < 0) {
       std::perror("open perf control");
