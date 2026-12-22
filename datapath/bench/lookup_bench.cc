@@ -108,7 +108,8 @@ bool PerfCommand(int out, int in, const char *command) {
 [[noreturn]] void Usage() {
   std::fprintf(stderr,
                "usage: lookup_bench [--keys N] [--batch B] [--lookups L] "
-               "[--seed S] [--wait] [--perf-ctl PATH --perf-ack PATH] [--chain]\n");
+               "[--seed S] [--wait] [--perf-ctl PATH --perf-ack PATH] "
+               "[--chain (requires --batch 1)]\n");
   std::exit(2);
 }
 }  // namespace
@@ -184,8 +185,19 @@ int main(int argc, char **argv) {
     next.resize(keys);
     std::iota(next.begin(), next.end(), uint64_t{0});
     for (size_t i = keys; i > 1; --i) {
-      const size_t j = SplitMix64(rng) % i;
+      const size_t j = SplitMix64(rng) % (i - 1);
       std::swap(next[i - 1], next[j]);
+    }
+    size_t cycle = 1;
+    uint64_t cur = next[0];
+    while (cur != 0) {
+      cur = next[cur];
+      ++cycle;
+    }
+    if (cycle != keys) {
+      std::fprintf(stderr, "lookup_bench: chain cycle is %zu, expected %zu\n",
+                   cycle, keys);
+      return 1;
     }
   }
   for (size_t i = 0; i < keys; i++) {

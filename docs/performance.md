@@ -4344,9 +4344,10 @@ meters, and routing to count cache and TLB misses per lookup?
 `FteidId`-width keys with a 1,048,576-key uniform hit stream and 4,000,000
 lookups. `--batch 1` calls one lookup at a time; `--batch 32` is a full
 32-packet burst (`kMaxBurst`; the actual burst size `n` can be smaller).
-`--chain` (with `--batch 1`) stores a random permutation of the keys as the
-returned values and builds each query key from the previous lookup's returned
-value; the next lookup cannot issue until the previous lookup returns. The
+`--chain` (with `--batch 1`) stores a single-cycle permutation of all keys as
+the returned values and builds each query key from the previous lookup's
+returned value; the next lookup cannot issue until the previous lookup
+returns. A check refuses a permutation that is not one cycle. The
 benchmark initializes EAL with its normal-page test heap, sets up its table
 and stream, then waits on `SIGUSR1`. With `--perf-ctl PATH --perf-ack PATH` it
 writes `enable` to the perf control FIFO and waits for the `ack` before the
@@ -4358,7 +4359,7 @@ not isolated.
 | mode | batch | ns/lookup | cycles/lookup | instructions/lookup | LLC-load-misses/lookup | dTLB-load-misses/lookup |
 |---|---:|---:|---:|---:|---:|---:|
 | stream | 1 | 451.01 | 612.27 | 693.83 | 0.439 | 2.337 |
-| chain | 1 | 502.37 | 655.09 | 794.89 | 0.444 | 2.341 |
+| chain | 1 | 524.02 | 619.27 | 794.82 | 0.442 | 2.349 |
 | stream | 32 | 108.11 | 204.80 | 464.62 | 0.046 | 2.346 |
 
 **Observation.** Batching 32 lookups reduces cycles per lookup from 612 to
@@ -4367,8 +4368,9 @@ per lookup. `--batch 1` issues one lookup per call; consecutive stream calls
 are independent loop iterations. The chain row is the dependent path: each
 iteration constructs its key from the previous result, and its LLC and dTLB
 misses per lookup are nearly the same as the independent batch-1 stream
-(0.444 vs 0.439 and 2.341 vs 2.337); its extra instructions (about 101) are
-the per-lookup key construction and checksum work. [INFERENCE: the `rte_hash`
+(0.442 vs 0.439 and 2.349 vs 2.337); its extra instructions (about 101)
+include the in-loop key construction (four SplitMix64 calls and a copy);
+stream mode also performs checksum work. [INFERENCE: the `rte_hash`
 bulk path software-prefetches buckets and key slots for the batch and
 overlaps independent per-key loads, so a line fetched by a prefetch is not
 counted as a demand LLC miss; the LLC drop is not evidence of fewer memory
@@ -4382,15 +4384,15 @@ the F-TEID admission lookup only; the `DirectionRecord` read that
 access are separate stages and are not included.
 
 **Gate definition (manual until a CI lane runs it).** Pin an i9-13900H P-core
-(CPU 11), use the normal-page DPDK test heap, 1,000,000 keys of 25 bytes, the
-1,048,576-key uniform hit stream and 4,000,000 lookups for stream batch 1,
-stream batch 32 and chain batch 1. All lookups and the value checksum must
-pass. Take the median of five runs for LLC and dTLB misses per lookup; fail
-when the median is more than 10% above the recorded baseline. No absolute
-ns/lookup threshold is set. The single-run values above are the initial
-baseline.
+(CPU 11), use the normal-page DPDK test heap, 1,000,000 keys of 25 bytes and
+4,000,000 lookups. Stream batch 1 and batch 32 use the 1,048,576-key uniform
+hit stream; chain batch 1 uses one full cycle of the 1,000,000-key
+permutation. All lookups and the value checksum must pass. Take the median of
+five runs for LLC and dTLB misses per lookup; fail when the median is more
+than 10% above the recorded baseline. No absolute ns/lookup threshold is set.
+The single-run values above are the initial baseline.
 
-**Reproduce.** Build with `-Dbench=true`, then run each batch once without
+**Reproduce.** Build with `-Dbench=true`, then run each case once without
 profiling (for `ns/lookup`) and once with the perf control FIFO:
 
 ```sh
@@ -4398,7 +4400,7 @@ meson setup build/run/lookup-build datapath -Dbench=true -Dbuildtype=release
 ninja -C build/run/lookup-build lookup_bench
 BIN=build/run/lookup-build/lookup_bench
 # Add the stage and DPDK library directories to LD_LIBRARY_PATH as needed.
-while read -r name batch extra; do
+while read -r -u 3 name batch extra; do
   rm -f "build/run/lookup-$name.direct" "build/run/lookup-$name.out" \
     "build/run/lookup-$name.err" "build/run/lookup-$name.stat" \
     "build/run/lookup-$name.perf" "build/run/lookup-$name.ctl" "build/run/lookup-$name.ack"
@@ -4430,14 +4432,14 @@ while read -r name batch extra; do
   rm -f "build/run/lookup-$name.ctl" "build/run/lookup-$name.ack"
   grep -q 'cycles' "build/run/lookup-$name.stat" || { echo "perf stat failed"; exit 1; }
   cat "build/run/lookup-$name.out" "build/run/lookup-$name.stat"
-done <<'CASES'
+done 3<<'CASES'
 stream-1 1
 stream-32 32
 chain-1 1 --chain
 CASES
 ```
 
-This records one direct and one profiled pass per batch; the five-run median
+This records one direct and one profiled pass per case; the five-run median
 in the gate definition is a manual procedure.
 
 ### 1M hugepage-backed comparison (2026-12-22)
