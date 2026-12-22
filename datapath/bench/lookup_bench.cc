@@ -1,37 +1,49 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //
 // F-TEID admission lookup-only benchmark. It drives the same
-// bess::flow::SharedExactIndex and 25-byte F-TEID key that
-// FteidResource::LookupBatch uses in the packet path, without packets, meters
-// or routing. Run under perf stat (or perf record) to attribute cache and TLB
-// misses to the lookup itself instead of a whole packet path:
+// bess::flow::SharedExactIndex::LookupBatch that UpfAppliance calls
+// (upf_appliance_path.cc) with 25-byte upf::datapath::FteidId keys, without
+// packets, meters or routing. Build with -Dbench=true:
 //
-//   taskset -c 11 build/run/lookup_bench --keys 1000000 --batch 1 --lookups 4000000
-//   perf stat -e cycles,instructions,LLC-load-misses,dTLB-load-misses --
-//     taskset -c 11 build/run/lookup_bench --keys 1000000 --batch 32 --lookups 4000000
+//   meson setup build/run/lookup-build datapath -Dbench=true -Dbuildtype=release
+//   ninja -C build/run/lookup-build lookup_bench
 //
-// --batch 1 exposes the dependency chain of one lookup; --batch 32 is the
-// batch size UpfAppliance uses for a packet burst.
+// Run one lookup per call or a full 32-packet burst (kMaxBurst), then attach
+// perf:
+//
+//   build/run/lookup-build/lookup_bench --keys 1000000 --batch 32
+//     --lookups 4000000 --wait
+//   # It prints ready pid=<pid> after setup and waits for SIGUSR1.
+//   sudo -n perf stat -p <pid> -e cycles,instructions,LLC-load-misses,dTLB-load-misses
+//     -- sleep 10 &
+//   sudo -n kill -USR1 <pid>
+//
+// The wait excludes setup, table insertion and stream generation from the
+// counters; the counters include the lookup loop and process teardown.
+// SharedExactIndex's lazy test EAL uses normal pages by default.
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
-#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <signal.h>
 #include <unistd.h>
 #include <vector>
 
+#include "fteid_resource.h"
 #include "flow/shared_exact_index.h"
 #include "rcu/rcu_domain.h"
 #include "utils/dpdk_memory.h"
 
 namespace {
-constexpr size_t kKeyBytes = 25;  // sizeof(upf::datapath::FteidId)
+using Key = upf::datapath::FteidId;
+constexpr size_t kKeyBytes = sizeof(Key);
+static_assert(kKeyBytes == 25);
 constexpr size_t kStream = size_t{1} << 20;
-using Key = std::array<std::byte, kKeyBytes>;
 
 uint64_t SplitMix64(uint64_t &state) {
   state += 0x9e3779b97f4a7c15ULL;
@@ -41,18 +53,25 @@ uint64_t SplitMix64(uint64_t &state) {
   return z ^ (z >> 31);
 }
 
-volatile std::sig_atomic_t g_start = 0;
-void OnStart(int) { g_start = 1; }
-
 Key MakeKey(uint64_t id) {
   Key key{};
   uint64_t state = id ^ 0x5a17c0de12345678ULL;
   for (size_t i = 0; i < kKeyBytes; i += 8) {
-    uint64_t word = SplitMix64(state);
+    const uint64_t word = SplitMix64(state);
     const size_t n = std::min<size_t>(8, kKeyBytes - i);
     std::memcpy(key.data() + i, &word, n);
   }
   return key;
+}
+
+bool ParseU64(const char *s, uint64_t &out) {
+  if (s == nullptr || *s == '\0' || *s == '-') return false;
+  errno = 0;
+  char *end = nullptr;
+  const unsigned long long value = std::strtoull(s, &end, 10);
+  if (errno != 0 || end == s || *end != '\0') return false;
+  out = value;
+  return true;
 }
 
 [[noreturn]] void Usage() {
@@ -72,15 +91,40 @@ int main(int argc, char **argv) {
       if (std::strcmp(argv[i], name) != 0 || i + 1 >= argc) return nullptr;
       return argv[++i];
     };
-    if (const char *v = take("--keys")) keys = std::strtoull(v, nullptr, 10);
-    else if (const char *v = take("--batch")) batch = std::strtoull(v, nullptr, 10);
-    else if (const char *v = take("--lookups")) lookups = std::strtoull(v, nullptr, 10);
-    else if (const char *v = take("--seed")) seed = std::strtoull(v, nullptr, 10);
-    else if (std::strcmp(argv[i], "--wait") == 0) wait = true;
-    else Usage();
+    if (const char *v = take("--keys")) {
+      uint64_t parsed;
+      if (!ParseU64(v, parsed) || parsed == 0) Usage();
+      keys = static_cast<size_t>(parsed);
+    } else if (const char *v = take("--batch")) {
+      uint64_t parsed;
+      if (!ParseU64(v, parsed)) Usage();
+      batch = static_cast<size_t>(parsed);
+    } else if (const char *v = take("--lookups")) {
+      uint64_t parsed;
+      if (!ParseU64(v, parsed) || parsed == 0) Usage();
+      lookups = static_cast<size_t>(parsed);
+    } else if (const char *v = take("--seed")) {
+      if (!ParseU64(v, seed)) Usage();
+    } else if (std::strcmp(argv[i], "--wait") == 0) {
+      wait = true;
+    } else {
+      Usage();
+    }
   }
   if (keys == 0 || lookups == 0 || batch == 0 || batch > 64 || lookups % batch != 0) {
     Usage();
+  }
+
+  sigset_t wait_set;
+  if (wait) {
+    sigemptyset(&wait_set);
+    sigaddset(&wait_set, SIGUSR1);
+    // Block before EAL and its threads start, so the signal is never lost
+    // between the check and the wait.
+    if (sigprocmask(SIG_BLOCK, &wait_set, nullptr) != 0) {
+      std::perror("sigprocmask");
+      return 1;
+    }
   }
 
   // The first SharedExactIndex initializes EAL without hugepages on this
@@ -94,7 +138,7 @@ int main(int argc, char **argv) {
   }
   for (size_t i = 0; i < keys; i++) {
     const Key key = MakeKey(static_cast<uint64_t>(i));
-    if (index->InsertIfAbsent(reinterpret_cast<const std::byte *>(&key), i) !=
+    if (index->InsertIfAbsent(reinterpret_cast<const std::byte *>(key.data()), i) !=
         bess::flow::SharedExactIndex::InsertStatus::kInserted) {
       std::fprintf(stderr, "lookup_bench: insert %zu failed\n", i);
       return 1;
@@ -102,19 +146,27 @@ int main(int argc, char **argv) {
   }
 
   std::vector<Key> stream(kStream);
+  std::vector<uint64_t> stream_ids(kStream);
   uint64_t rng = seed;
-  for (auto &key : stream) {
-    key = MakeKey(SplitMix64(rng) % keys);
+  for (size_t i = 0; i < kStream; i++) {
+    const uint64_t id = SplitMix64(rng) % keys;
+    stream[i] = MakeKey(id);
+    stream_ids[i] = id;
   }
 
   std::array<uint64_t, 64> values{};
   uint64_t hits_total = 0, checksum = 0;
   size_t pos = 0;
   if (wait) {
-    std::signal(SIGUSR1, OnStart);
     std::printf("ready pid=%zu\n", static_cast<size_t>(getpid()));
     std::fflush(stdout);
-    while (!g_start) pause();
+    int sig = 0;
+    do {
+      if (sigwait(&wait_set, &sig) != 0) {
+        std::fprintf(stderr, "lookup_bench: sigwait failed\n");
+        return 1;
+      }
+    } while (sig != SIGUSR1);
   }
   const auto t0 = std::chrono::steady_clock::now();
   for (size_t done = 0; done < lookups; done += batch) {
@@ -131,9 +183,20 @@ int main(int argc, char **argv) {
   const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                       std::chrono::steady_clock::now() - t0)
                       .count();
-  if (hits_total != lookups) {
-    std::fprintf(stderr, "lookup_bench: %llu/%zu lookups hit\n",
-                 static_cast<unsigned long long>(hits_total), lookups);
+
+  uint64_t expected = 0;
+  size_t expected_pos = 0;
+  for (size_t done = 0; done < lookups; done += batch) {
+    if (expected_pos + batch > stream_ids.size()) expected_pos = 0;
+    for (size_t j = 0; j < batch; j++) expected += stream_ids[expected_pos + j];
+    expected_pos += batch;
+  }
+  if (hits_total != lookups || checksum != expected) {
+    std::fprintf(stderr,
+                 "lookup_bench: %llu/%zu hits, checksum %llu expected %llu\n",
+                 static_cast<unsigned long long>(hits_total), lookups,
+                 static_cast<unsigned long long>(checksum),
+                 static_cast<unsigned long long>(expected));
     return 1;
   }
   std::printf("lookup: keys=%zu stream=%zu batch=%zu lookups=%zu hits=%llu "
