@@ -4390,6 +4390,8 @@ ninja -C build/run/lookup-build lookup_bench
 BIN=build/run/lookup-build/lookup_bench
 # Add the stage and DPDK library directories to LD_LIBRARY_PATH as needed.
 for b in 1 32; do
+  rm -f "build/run/lookup-$b.direct" "build/run/lookup-$b.out" \
+    "build/run/lookup-$b.err" "build/run/lookup-$b.stat"
   taskset -c 11 "$BIN" --keys 1000000 --batch "$b" --lookups 4000000 \
     >"build/run/lookup-$b.direct" 2>"build/run/lookup-$b.err" || \
     { cat "build/run/lookup-$b.err"; exit 1; }
@@ -4401,7 +4403,7 @@ for b in 1 32; do
     kill -0 "$bg" 2>/dev/null || { cat "build/run/lookup-$b.err"; exit 1; }
     sleep 0.1
   done
-  pid=$(sed -n 's/^ready pid=//p' "build/run/lookup-$b.out")
+  pid=$bg
   sudo -n perf stat -p "$pid" -e cycles,instructions,LLC-load-misses,dTLB-load-misses \
     -o "build/run/lookup-$b.stat" -- sleep 6 &
   pp=$!

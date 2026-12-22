@@ -13,7 +13,7 @@
 //
 //   build/run/lookup-build/lookup_bench --keys 1000000 --batch 32 --lookups 4000000 --wait
 //   # It prints ready pid=<pid> after setup and waits for SIGUSR1.
-//   sudo -n perf stat -p <pid> -e cycles,instructions,LLC-load-misses,dTLB-load-misses -- sleep 10 &
+//   sudo -n perf stat -p <pid> -e cycles,instructions,LLC-load-misses,dTLB-load-misses -- sleep 6 &
 //   # Wait for perf to attach (about a second), then:
 //   sudo -n kill -USR1 <pid>
 //
