@@ -4345,31 +4345,31 @@ meters, and routing to count cache and TLB misses per lookup?
 lookups. `--batch 1` calls one lookup at a time; `--batch 32` is a full
 32-packet burst (`kMaxBurst`; the actual burst size `n` can be smaller). The
 benchmark initializes EAL with its normal-page test heap, sets up its table
-and stream, then waits on `SIGUSR1` while `perf stat -p PID` attaches. The
-counters below cover the lookup loop and process teardown; setup, insertion
-and stream generation are before the wait. Worker CPU 11; a separate
-unprofiled run gives `ns_per_lookup`. Host load average was not recorded and
-the run was not isolated.
+and stream, then waits on `SIGUSR1`. With `--perf-ctl PATH --perf-ack PATH` it
+writes `enable` to the perf control FIFO and waits for the `ack` before the
+lookup loop, then writes `disable` and waits for that `ack`; the counters
+therefore cover only the lookup loop. Worker CPU 11; a separate unprofiled
+run gives `ns_per_lookup`. Host load average was not recorded and the run was
+not isolated.
 
 | batch | ns/lookup | cycles/lookup | instructions/lookup | LLC-load-misses/lookup | dTLB-load-misses/lookup |
 |---:|---:|---:|---:|---:|---:|
-| 1 | 544.01 | 750.16 | 716.39 | 0.521 | 2.299 |
-| 32 | 176.42 | 221.44 | 431.31 | 0.093 | 2.076 |
+| 1 | 451.01 | 612.27 | 693.83 | 0.439 | 2.337 |
+| 32 | 108.11 | 204.80 | 464.62 | 0.046 | 2.346 |
 
-**Observation.** Batching 32 lookups reduces cycles per lookup from 750 to
-221 and LLC-load misses from 0.521 to 0.093, while dTLB misses stay at
-2.08--2.30 per lookup. `--batch 1` issues one lookup per call; consecutive
-calls are independent loop iterations. [INFERENCE: the `rte_hash` bulk path
+**Observation.** Batching 32 lookups reduces cycles per lookup from 612 to
+205 and LLC-load misses from 0.439 to 0.046, while dTLB misses stay near 2.34
+per lookup. `--batch 1` issues one lookup per call; consecutive calls are
+independent loop iterations. [INFERENCE: the `rte_hash` bulk path
 software-prefetches buckets and key slots for the batch and overlaps
 independent per-key loads, so a line fetched by a prefetch is not counted as
 a demand LLC miss; the LLC drop is not evidence of fewer memory accesses.]
 The counters count misses per lookup, not proof that each miss is a dependent
-load. The `ns/lookup` and `cycles/lookup` columns come from separate runs
-with different implied clocks (1.38 and 1.26 cycles/ns), so the cycle ratio
-also includes clock variation; the instruction and miss counts are the
-stable comparison. These numbers cover the F-TEID admission lookup only; the
-`DirectionRecord` read that `FteidOutputGate` performs, the masked PDR
-lookup and session configuration access are separate stages and are not
+load. `ns/lookup` comes from an unprofiled run and `cycles/lookup` from the
+perf-controlled run, whose clocks differed; the instruction and miss counts
+are the stable comparison. These numbers cover the F-TEID admission lookup
+only; the `DirectionRecord` read that `FteidOutputGate` performs, the masked
+PDR lookup and session configuration access are separate stages and are not
 included.
 
 **Gate definition (manual until a CI lane runs it).** Pin an i9-13900H P-core
@@ -4381,8 +4381,7 @@ runs for LLC and dTLB misses per lookup; fail when the median is more than
 single-run values above are the initial baseline.
 
 **Reproduce.** Build with `-Dbench=true`, then run each batch once without
-profiling (for `ns/lookup`) and once with `--wait`, attaching `perf` after
-the printed PID and sleeping one second before sending `SIGUSR1`:
+profiling (for `ns/lookup`) and once with the perf control FIFO:
 
 ```sh
 meson setup build/run/lookup-build datapath -Dbench=true -Dbuildtype=release
@@ -4391,27 +4390,35 @@ BIN=build/run/lookup-build/lookup_bench
 # Add the stage and DPDK library directories to LD_LIBRARY_PATH as needed.
 for b in 1 32; do
   rm -f "build/run/lookup-$b.direct" "build/run/lookup-$b.out" \
-    "build/run/lookup-$b.err" "build/run/lookup-$b.stat"
+    "build/run/lookup-$b.err" "build/run/lookup-$b.stat" \
+    "build/run/lookup-$b.perf" "build/run/lookup-$b.ctl" "build/run/lookup-$b.ack"
   taskset -c 11 "$BIN" --keys 1000000 --batch "$b" --lookups 4000000 \
     >"build/run/lookup-$b.direct" 2>"build/run/lookup-$b.err" || \
     { cat "build/run/lookup-$b.err"; exit 1; }
   grep '^lookup:' "build/run/lookup-$b.direct"
+  mkfifo "build/run/lookup-$b.ctl" "build/run/lookup-$b.ack"
   taskset -c 11 "$BIN" --keys 1000000 --batch "$b" --lookups 4000000 --wait \
+    --perf-ctl "build/run/lookup-$b.ctl" --perf-ack "build/run/lookup-$b.ack" \
     >"build/run/lookup-$b.out" 2>"build/run/lookup-$b.err" &
   bg=$!
   while ! grep -q '^ready pid=' "build/run/lookup-$b.out"; do
     kill -0 "$bg" 2>/dev/null || { cat "build/run/lookup-$b.err"; exit 1; }
     sleep 0.1
   done
-  pid=$bg
-  sudo -n perf stat -p "$pid" -e cycles,instructions,LLC-load-misses,dTLB-load-misses \
-    -o "build/run/lookup-$b.stat" -- sleep 6 &
+  sudo -n perf stat -p "$bg" --delay=-1 \
+    --control=fifo:"build/run/lookup-$b.ctl","build/run/lookup-$b.ack" \
+    -e cycles,instructions,LLC-load-misses,dTLB-load-misses \
+    -o "build/run/lookup-$b.stat" -- sleep 10 2>"build/run/lookup-$b.perf" &
   pp=$!
-  sleep 1
-  kill -USR1 "$pid"
+  kill -USR1 "$bg"
+  while kill -0 "$bg" 2>/dev/null; do
+    kill -0 "$pp" 2>/dev/null || { kill "$bg" 2>/dev/null; cat "build/run/lookup-$b.perf"; exit 1; }
+    sleep 0.1
+  done
   wait "$bg" || { cat "build/run/lookup-$b.err"; exit 1; }
-  wait "$pp" || true
-  test -s "build/run/lookup-$b.stat" || { echo "perf stat failed"; exit 1; }
+  wait "$pp" || { cat "build/run/lookup-$b.perf"; exit 1; }
+  rm -f "build/run/lookup-$b.ctl" "build/run/lookup-$b.ack"
+  grep -q 'cycles' "build/run/lookup-$b.stat" || { echo "perf stat failed"; exit 1; }
   cat "build/run/lookup-$b.out" "build/run/lookup-$b.stat"
 done
 ```

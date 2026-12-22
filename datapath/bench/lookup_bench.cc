@@ -11,15 +11,18 @@
 // Run one lookup per call or a full 32-packet burst (kMaxBurst), then attach
 // perf:
 //
-//   build/run/lookup-build/lookup_bench --keys 1000000 --batch 32 --lookups 4000000 --wait
-//   # It prints ready pid=<pid> after setup and waits for SIGUSR1.
-//   sudo -n perf stat -p <pid> -e cycles,instructions,LLC-load-misses,dTLB-load-misses -- sleep 6 &
-//   # Wait for perf to attach (about a second), then:
-//   sudo -n kill -USR1 <pid>
+//   mkfifo ctl ack
+//   build/run/lookup-build/lookup_bench --keys 1000000 --batch 32 --lookups 4000000 --wait --perf-ctl ctl --perf-ack ack &
+//   # Read its ready pid=<pid> line, then:
+//   sudo -n perf stat -p <pid> --delay=-1 --control=fifo:ctl,ack -e ... -o stat &
+//   kill -USR1 <pid>
 //
-// The wait excludes setup, table insertion and stream generation from the
-// counters; the counters include the lookup loop and process teardown.
-// SharedExactIndex's lazy test EAL uses normal pages by default.
+// With --perf-ctl PATH --perf-ack PATH the benchmark writes "enable", waits
+// for the perf stat "ack", runs the lookup loop, then writes "disable" and
+// waits for its ack. This makes the counted interval exactly the lookup
+// loop. Without perf control the wait still excludes setup, insertion and
+// stream generation; the counters include the lookup loop and process
+// teardown. SharedExactIndex's lazy test EAL uses normal pages by default.
 
 #include <algorithm>
 #include <array>
@@ -29,6 +32,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <signal.h>
 #include <unistd.h>
 #include <vector>
@@ -73,10 +77,36 @@ bool ParseU64(const char *s, uint64_t &out) {
   return true;
 }
 
+bool PerfCommand(int out, int in, const char *command) {
+  const size_t len = std::strlen(command);
+  const bool wrote = write(out, command, len) == static_cast<ssize_t>(len) &&
+                     write(out, "\n", 1) == 1;
+  if (!wrote) {
+    std::fprintf(stderr, "lookup_bench: writing %s to perf control failed\n", command);
+    return false;
+  }
+  char line[32];
+  size_t n = 0;
+  while (n + 1 < sizeof(line)) {
+    char c = 0;
+    const ssize_t r = read(in, &c, 1);
+    if (r <= 0) break;
+    if (c == '\0') continue;
+    line[n++] = c;
+    if (c == '\n') break;
+  }
+  line[n] = '\0';
+  if (n < 3 || std::strncmp(line, "ack", 3) != 0) {
+    std::fprintf(stderr, "lookup_bench: perf %s ack failed: %s\n", command, line);
+    return false;
+  }
+  return true;
+}
+
 [[noreturn]] void Usage() {
   std::fprintf(stderr,
                "usage: lookup_bench [--keys N] [--batch B] [--lookups L] "
-               "[--seed S] [--wait]\n");
+               "[--seed S] [--wait] [--perf-ctl PATH --perf-ack PATH]\n");
   std::exit(2);
 }
 }  // namespace
@@ -85,6 +115,8 @@ int main(int argc, char **argv) {
   size_t keys = 1000000, lookups = 4000000, batch = 32;
   uint64_t seed = 0x1234abcd9876ULL;
   bool wait = false;
+  const char *perf_ctl = nullptr;
+  const char *perf_ack = nullptr;
   for (int i = 1; i < argc; i++) {
     auto take = [&](const char *name) -> const char * {
       if (std::strcmp(argv[i], name) != 0 || i + 1 >= argc) return nullptr;
@@ -104,13 +136,18 @@ int main(int argc, char **argv) {
       lookups = static_cast<size_t>(parsed);
     } else if (const char *v = take("--seed")) {
       if (!ParseU64(v, seed)) Usage();
+    } else if (const char *v = take("--perf-ctl")) {
+      perf_ctl = v;
+    } else if (const char *v = take("--perf-ack")) {
+      perf_ack = v;
     } else if (std::strcmp(argv[i], "--wait") == 0) {
       wait = true;
     } else {
       Usage();
     }
   }
-  if (keys == 0 || lookups == 0 || batch == 0 || batch > 64 || lookups % batch != 0) {
+  if (keys == 0 || lookups == 0 || batch == 0 || batch > 64 || lookups % batch != 0 ||
+      (perf_ctl == nullptr) != (perf_ack == nullptr) || (perf_ctl && !wait)) {
     Usage();
   }
 
@@ -175,6 +212,26 @@ int main(int argc, char **argv) {
       }
     } while (sig != SIGUSR1);
   }
+  int perf_out = -1, perf_in = -1;
+  if (perf_ctl) {
+    // Keep one control/ack pair open across both commands.
+    perf_out = open(perf_ctl, O_WRONLY);
+    if (perf_out < 0) {
+      std::perror("open perf control");
+      return 1;
+    }
+    perf_in = open(perf_ack, O_RDONLY);
+    if (perf_in < 0) {
+      std::perror("open perf ack");
+      close(perf_out);
+      return 1;
+    }
+    if (!PerfCommand(perf_out, perf_in, "enable")) {
+      close(perf_out);
+      close(perf_in);
+      return 1;
+    }
+  }
   const auto t0 = std::chrono::steady_clock::now();
   for (size_t done = 0; done < lookups; done += batch) {
     if (pos + batch > stream.size()) pos = 0;
@@ -190,6 +247,12 @@ int main(int argc, char **argv) {
   const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                       std::chrono::steady_clock::now() - t0)
                       .count();
+  if (perf_ctl) {
+    const bool disabled = PerfCommand(perf_out, perf_in, "disable");
+    close(perf_out);
+    close(perf_in);
+    if (!disabled) return 1;
+  }
 
   if (hits_total != lookups || checksum != expected) {
     std::fprintf(stderr,
