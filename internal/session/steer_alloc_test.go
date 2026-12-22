@@ -752,3 +752,75 @@ func TestSteerWeightedPlacementRespectsUnreachableWorkers(t *testing.T) {
 		t.Errorf("worker sessions = %+v, want one session on worker 1", stats.Workers)
 	}
 }
+
+// A pool that reaches both workers, but only some of their indexes, still
+// ranks the reachable candidates by weighted worker load and leaves the
+// unreachable indexes untouched.
+func TestSteerWeightedPlacementPartialWorkerCandidates(t *testing.T) {
+	h := steerTestHash()
+	h.IndexBits = 3
+	var (
+		pool      netip.Prefix
+		space     *steer.Space
+		reachable []uint32
+	)
+search:
+	for _, bits := range []int{29} {
+		step := 1 << (32 - bits)
+		for base := 0; base < 256; base += step {
+			p := netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 45, 0, byte(base)}), bits)
+			sp, err := steer.NewSpace(h, p, 32)
+			if err != nil {
+				continue
+			}
+			reachable = reachable[:0]
+			for idx := uint32(0); idx < 8; idx++ {
+				if sp.Count(idx) != 0 {
+					reachable = append(reachable, idx)
+				}
+			}
+			if len(reachable) >= 2 && len(reachable) < 8 {
+				pool, space = p, sp
+				break search
+			}
+		}
+	}
+	if !pool.IsValid() {
+		t.Fatal("found no partial pool")
+	}
+	workerOf := make([]uint16, 8)
+	for i, idx := range reachable {
+		if i == 1 {
+			workerOf[idx] = 1
+		}
+	}
+	cfg := steerTestConfig(t)
+	cfg.Steer = &Steer{
+		Hash:     h,
+		Workers:  []SteerWorker{{ID: 0, Weight: 4}, {ID: 1, Weight: 1}},
+		WorkerOf: workerOf,
+	}
+	instances, err := routing.New([]routing.Interface{{
+		Instance: "internet", Domain: 0, NextHop: 1,
+		Pool: []netip.Prefix{pool},
+	}}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Instances = instances
+	c := New(cfg, &recorder{}, quietLogger())
+	for i := 0; i < 3; i++ {
+		resp := c.Establish(upAllocRequest(uint64(0x9920+i), ie.NewUEIPAddress(0x10, "", "", 0, 0))).(*message.SessionEstablishmentResponse)
+		if got := cause(t, resp); got != ie.CauseRequestAccepted {
+			t.Fatalf("session %d establishment cause %d", i, got)
+		}
+		owner, _ := steerTestOwnerTier(c, sessionOf(t, c, upFSEID(t, resp)))
+		if space.Count(owner) == 0 {
+			t.Errorf("session %d owner %d is outside pool %s", i, owner, pool)
+		}
+	}
+	stats := steerTestState(t, c)
+	if stats.Workers[0].Sessions != 2 || stats.Workers[1].Sessions != 1 {
+		t.Errorf("worker sessions = %+v, want 2 on weight-4 worker and 1 on weight-1 worker", stats.Workers)
+	}
+}

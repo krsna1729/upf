@@ -246,6 +246,13 @@ func (c *Compiler) steerHasWorkerLayout() bool {
 	return c.cfg.Steer != nil && len(c.cfg.Steer.WorkerOf) != 0
 }
 
+// steerIndexIsGlobalRoot reports whether idx is the least-loaded index of the
+// least-loaded worker, the first owner weighted placement could choose.
+func (c *Compiler) steerIndexIsGlobalRoot(idx uint32) bool {
+	w := uint32(c.cfg.Steer.WorkerOf[idx])
+	return w == c.steerWorkerHeap[0] && idx == c.steerWorkerIndexes[w][0]
+}
+
 func (c *Compiler) pickOwnerIndexEligible(eligible []uint32) uint32 {
 	n := len(c.steerCounts)
 	if n == 0 {
@@ -260,9 +267,15 @@ func (c *Compiler) pickOwnerIndexEligible(eligible []uint32) uint32 {
 			return 0
 		}
 		best := eligible[0]
+		if c.steerIndexIsGlobalRoot(best) {
+			return best
+		}
 		for _, idx := range eligible[1:] {
 			if c.steerIndexBetter(idx, best) {
 				best = idx
+				if c.steerIndexIsGlobalRoot(best) {
+					break
+				}
 			}
 		}
 		return best
@@ -650,6 +663,9 @@ func (c *Compiler) poolSteeringOwner(pdrs []pdrReq, h steer.Hash) (uint32, bool)
 			}
 			if !found || c.steerIndexBetter(idx, best) {
 				best, found = idx, true
+				if c.steerIndexIsGlobalRoot(best) {
+					return best, true
+				}
 			}
 		}
 		return best, found
