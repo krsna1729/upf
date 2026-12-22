@@ -959,7 +959,11 @@ class Study {
     if (!any.UnpackTo(r.get())) throw std::runtime_error("unpack " + respt);
     std::string json;
     gp::util::JsonPrintOptions po;
+#if GOOGLE_PROTOBUF_VERSION >= 5000000
     po.always_print_fields_with_no_presence = true;
+#else
+    po.always_print_primitive_fields = true;
+#endif
     (void)gp::util::MessageToJsonString(*r, &json, po);
     return json;
   }
