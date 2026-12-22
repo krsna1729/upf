@@ -4333,3 +4333,113 @@ PLUG="$PWD/build/run/scale-plugin" ci/bench-ab.sh "$PWD/build/run/scale-1m.log" 
 On this workstation `perf_event_paranoid=2` requires root for the CPU-wide
 counter, so the recorded run invoked `upf_ab` through `sudo -n env` with the
 plugin's runtime library path.
+
+### F-TEID lookup misses per lookup (2026-12-22)
+
+**Question.** Can the F-TEID admission lookup be isolated from packet parsing,
+meters, and routing to count cache and TLB misses per lookup?
+
+**Method.** `datapath/bench/lookup_bench.cc` (new) drives
+`bess::flow::SharedExactIndex::LookupBatch` over 1,000,000 distinct 25-byte
+`FteidId`-width keys with a 1,048,576-key uniform hit stream and 4,000,000
+lookups. `--batch 1` calls one lookup at a time; `--batch 32` is a full
+32-packet burst (`kMaxBurst`; the actual burst size `n` can be smaller). The
+benchmark initializes EAL with its normal-page test heap, sets up its table
+and stream, then waits on `SIGUSR1` while `perf stat -p PID` attaches. The
+counters below cover the lookup loop and process teardown; setup, insertion
+and stream generation are before the wait. Worker CPU 11; a separate
+unprofiled run gives `ns_per_lookup`. Host load average was not recorded and
+the run was not isolated.
+
+| batch | ns/lookup | cycles/lookup | instructions/lookup | LLC-load-misses/lookup | dTLB-load-misses/lookup |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 544.01 | 750.16 | 716.39 | 0.521 | 2.299 |
+| 32 | 176.42 | 221.44 | 431.31 | 0.093 | 2.076 |
+
+**Observation.** Batching 32 lookups reduces cycles per lookup from 750 to
+221 and LLC-load misses from 0.521 to 0.093, while dTLB misses stay at
+2.08--2.30 per lookup. `--batch 1` issues one lookup per call; consecutive
+calls are independent loop iterations. [INFERENCE: the `rte_hash` bulk path
+software-prefetches buckets and key slots for the batch and overlaps
+independent per-key loads, so a line fetched by a prefetch is not counted as
+a demand LLC miss; the LLC drop is not evidence of fewer memory accesses.]
+The counters count misses per lookup, not proof that each miss is a dependent
+load. The `ns/lookup` and `cycles/lookup` columns come from separate runs
+with different implied clocks (1.38 and 1.26 cycles/ns), so the cycle ratio
+also includes clock variation; the instruction and miss counts are the
+stable comparison. These numbers cover the F-TEID admission lookup only; the
+`DirectionRecord` read that `FteidOutputGate` performs, the masked PDR
+lookup and session configuration access are separate stages and are not
+included.
+
+**Gate definition (manual until a CI lane runs it).** Pin an i9-13900H P-core
+(CPU 11), use the normal-page DPDK test heap, 1,000,000 keys of 25 bytes, the
+1,048,576-key uniform hit stream and 4,000,000 lookups at batch 1 and batch
+32. All lookups and the value checksum must pass. Take the median of five
+runs for LLC and dTLB misses per lookup; fail when the median is more than
+10% above the recorded baseline. No absolute ns/lookup threshold is set. The
+single-run values above are the initial baseline.
+
+**Reproduce.** Build with `-Dbench=true`, then run each batch once without
+profiling (for `ns/lookup`) and once with `--wait`, attaching `perf` after
+the printed PID and sleeping one second before sending `SIGUSR1`:
+
+```sh
+meson setup build/run/lookup-build datapath -Dbench=true -Dbuildtype=release
+ninja -C build/run/lookup-build lookup_bench
+BIN=build/run/lookup-build/lookup_bench
+# Add the stage and DPDK library directories to LD_LIBRARY_PATH as needed.
+for b in 1 32; do
+  rm -f "build/run/lookup-$b.direct" "build/run/lookup-$b.out" \
+    "build/run/lookup-$b.err" "build/run/lookup-$b.stat"
+  taskset -c 11 "$BIN" --keys 1000000 --batch "$b" --lookups 4000000 \
+    >"build/run/lookup-$b.direct" 2>"build/run/lookup-$b.err" || \
+    { cat "build/run/lookup-$b.err"; exit 1; }
+  grep '^lookup:' "build/run/lookup-$b.direct"
+  taskset -c 11 "$BIN" --keys 1000000 --batch "$b" --lookups 4000000 --wait \
+    >"build/run/lookup-$b.out" 2>"build/run/lookup-$b.err" &
+  bg=$!
+  while ! grep -q '^ready pid=' "build/run/lookup-$b.out"; do
+    kill -0 "$bg" 2>/dev/null || { cat "build/run/lookup-$b.err"; exit 1; }
+    sleep 0.1
+  done
+  pid=$bg
+  sudo -n perf stat -p "$pid" -e cycles,instructions,LLC-load-misses,dTLB-load-misses \
+    -o "build/run/lookup-$b.stat" -- sleep 6 &
+  pp=$!
+  sleep 1
+  kill -USR1 "$pid"
+  wait "$bg" || { cat "build/run/lookup-$b.err"; exit 1; }
+  wait "$pp" || true
+  test -s "build/run/lookup-$b.stat" || { echo "perf stat failed"; exit 1; }
+  cat "build/run/lookup-$b.out" "build/run/lookup-$b.stat"
+done
+```
+
+This records one direct and one profiled pass per batch; the five-run median
+in the gate definition is a manual procedure.
+
+### 1M hugepage-backed comparison (2026-12-22)
+
+The normal-page 1M run above did not use hugepages. A matching run with
+`--mem-backing hugepages --mem-hugepage-mb 1800` on the host (same plugin and
+BESS stage, worker CPU 11) loaded 1,000,000 sessions in 429.93 s and reported
+`HugetlbPages: 1,435,648 kB` (1,402 MiB) after load and `VmRSS`/`VmHWM:
+530,528/595,072 kB` after updates. `exact stream and per-rule counters PASS`
+at `K=100,000`; the 1 s window had out/in `1.0001` (the normal run had
+`1.0000`; both passed exact-stream verification).
+
+| backing | load, s | HugetlbPages, MiB | ns/pkt | Mpps | cycles/pkt | instructions/pkt | LLC-load-misses/pkt | dTLB-load-misses/pkt |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| normal | 289.98 | 0 | 1279.82 | 0.78 | 1992.61 | 4686.09 | 2.83 | 8.61 |
+| 2 MiB hugepages | 429.93 | 1402 | 1862.15 | 0.54 | 1777.40 | 4663.27 | 2.99 | 0.06 |
+
+**Observation.** Hugepages reduce dTLB-load misses from 8.61 to 0.06 per
+packet; the LLC miss counts are too close on one shared-host run to call
+unchanged or changed. The normal and hugepage runs were not under the same
+host clock/contention (the cycles-per-ns implied by the logs was 1.56 and
+0.95), so their ns/packet, cycles/packet and load times are not a performance
+comparison. The host pool has 1,024 x 2 MiB pages; the hugepage run used
+1,435,648 kB and `HugePages_Free` returned to 1,024 after it exited. The
+command was the normal 1M reproduce command with `--mem-backing hugepages
+--mem-hugepage-mb 1800` in place of `--mem-backing normal`.

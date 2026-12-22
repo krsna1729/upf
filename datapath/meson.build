@@ -68,6 +68,10 @@ upf_datapath = shared_module(
   install_dir: modules_dir,
 )
 
+# Static BESS archives (lookup bench and tests); optional because a bench-only
+# build may not install bess-dev-static.
+bess_static_dep = dependency('bess-dev-static', required: false)
+
 # The A/B bench (bench/upf_ab.cc): a BESS C++ SDK client that runs two plugin
 # builds (or the graph against the appliance) on identical seeded streams in
 # alternating rounds; ci/bench-ab.sh runs it.
@@ -79,6 +83,19 @@ if bench
     dependencies: [dependency('bess-sdk', required: true), protobuf_dep],
     link_args: ['-Wl,--disable-new-dtags'],
   )
+  # The F-TEID lookup-only bench: isolates the 25-byte admission lookup for
+  # perf stat/record cache and TLB attribution. Needs the static BESS archive.
+  if bess_static_dep.found()
+    executable(
+      'lookup_bench',
+      ['bench/lookup_bench.cc'],
+      include_directories: include_directories('.'),
+      dependencies: [bess_static_dep],
+      link_args: ['-Wl,--disable-new-dtags'],
+    )
+  else
+    warning('lookup_bench skipped: bess-dev-static not found')
+  endif
 endif
 
 # Every test declares the most memory it may use, in MiB: its row
@@ -101,7 +118,6 @@ add_test_setup('capped', exe_wrapper: find_program('../ci/run_capped.py'), is_de
 # test links bess-dev-static for the RcuDomain and SharedExactIndex the resource
 # wraps; the plugin never links those archives (bessd provides the symbols).
 gtest_dep = dependency('gtest', required: false)
-bess_static_dep = dependency('bess-dev-static', required: false)
 if gtest_dep.found() and bess_static_dep.found()
   # DT_RPATH, not RUNPATH: the loader applies RUNPATH only to the binary's own
   # DT_NEEDED, and DPDK's shared libraries load their siblings (librte_kvargs,
