@@ -4368,8 +4368,9 @@ load. The `ns/lookup` and `cycles/lookup` columns come from separate runs
 with different implied clocks (1.38 and 1.26 cycles/ns), so the cycle ratio
 also includes clock variation; the instruction and miss counts are the
 stable comparison. These numbers cover the F-TEID admission lookup only; the
-masked PDR lookup and session configuration access are separate stages and
-are not included.
+`DirectionRecord` read that `FteidOutputGate` performs, the masked PDR
+lookup and session configuration access are separate stages and are not
+included.
 
 **Gate definition (manual until a CI lane runs it).** Pin an i9-13900H P-core
 (CPU 11), use the normal-page DPDK test heap, 1,000,000 keys of 25 bytes, the
@@ -4379,8 +4380,9 @@ runs for LLC and dTLB misses per lookup; fail when the median is more than
 10% above the recorded baseline. No absolute ns/lookup threshold is set. The
 single-run values above are the initial baseline.
 
-**Reproduce.** Build with `-Dbench=true`, then run each batch with `--wait`,
-attach `perf` to the printed PID, and send `SIGUSR1`:
+**Reproduce.** Build with `-Dbench=true`, then run each batch once without
+profiling (for `ns/lookup`) and once with `--wait`, attaching `perf` after
+the printed PID and sleeping one second before sending `SIGUSR1`:
 
 ```sh
 meson setup build/run/lookup-build datapath -Dbench=true -Dbuildtype=release
@@ -4388,20 +4390,32 @@ ninja -C build/run/lookup-build lookup_bench
 BIN=build/run/lookup-build/lookup_bench
 # Add the stage and DPDK library directories to LD_LIBRARY_PATH as needed.
 for b in 1 32; do
-  "$BIN" --keys 1000000 --batch "$b" --lookups 4000000 --wait \
-    >"build/run/lookup-$b.out" 2>/dev/null &
+  taskset -c 11 "$BIN" --keys 1000000 --batch "$b" --lookups 4000000 \
+    >"build/run/lookup-$b.direct" 2>"build/run/lookup-$b.err" || \
+    { cat "build/run/lookup-$b.err"; exit 1; }
+  grep '^lookup:' "build/run/lookup-$b.direct"
+  taskset -c 11 "$BIN" --keys 1000000 --batch "$b" --lookups 4000000 --wait \
+    >"build/run/lookup-$b.out" 2>"build/run/lookup-$b.err" &
   bg=$!
-  until grep -q '^ready pid=' "build/run/lookup-$b.out"; do sleep 0.1; done
+  while ! grep -q '^ready pid=' "build/run/lookup-$b.out"; do
+    kill -0 "$bg" 2>/dev/null || { cat "build/run/lookup-$b.err"; exit 1; }
+    sleep 0.1
+  done
   pid=$(sed -n 's/^ready pid=//p' "build/run/lookup-$b.out")
   sudo -n perf stat -p "$pid" -e cycles,instructions,LLC-load-misses,dTLB-load-misses \
     -o "build/run/lookup-$b.stat" -- sleep 6 &
   pp=$!
+  sleep 1
   kill -USR1 "$pid"
-  wait "$bg"
+  wait "$bg" || { cat "build/run/lookup-$b.err"; exit 1; }
   wait "$pp" || true
+  test -s "build/run/lookup-$b.stat" || { echo "perf stat failed"; exit 1; }
   cat "build/run/lookup-$b.out" "build/run/lookup-$b.stat"
 done
 ```
+
+This records one direct and one profiled pass per batch; the five-run median
+in the gate definition is a manual procedure.
 
 ### 1M hugepage-backed comparison (2026-12-22)
 
@@ -4426,4 +4440,4 @@ host clock/contention (the cycles-per-ns implied by the logs was 1.56 and
 comparison. The host pool has 1,024 x 2 MiB pages; the hugepage run used
 1,435,648 kB and `HugePages_Free` returned to 1,024 after it exited. The
 command was the normal 1M reproduce command with `--mem-backing hugepages
---mem-hugepage-mb 1800` and `--mem-limit_mb=3000`.
+--mem-hugepage-mb 1800` in place of `--mem-backing normal`.

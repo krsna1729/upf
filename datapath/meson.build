@@ -93,6 +93,8 @@ if bench
       dependencies: [bess_static_dep],
       link_args: ['-Wl,--disable-new-dtags'],
     )
+  else
+    warning('lookup_bench skipped: bess-dev-static not found')
   endif
 endif
 

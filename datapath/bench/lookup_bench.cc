@@ -11,11 +11,10 @@
 // Run one lookup per call or a full 32-packet burst (kMaxBurst), then attach
 // perf:
 //
-//   build/run/lookup-build/lookup_bench --keys 1000000 --batch 32
-//     --lookups 4000000 --wait
+//   build/run/lookup-build/lookup_bench --keys 1000000 --batch 32 --lookups 4000000 --wait
 //   # It prints ready pid=<pid> after setup and waits for SIGUSR1.
-//   sudo -n perf stat -p <pid> -e cycles,instructions,LLC-load-misses,dTLB-load-misses
-//     -- sleep 10 &
+//   sudo -n perf stat -p <pid> -e cycles,instructions,LLC-load-misses,dTLB-load-misses -- sleep 10 &
+//   # Wait for perf to attach (about a second), then:
 //   sudo -n kill -USR1 <pid>
 //
 // The wait excludes setup, table insertion and stream generation from the
@@ -154,6 +153,14 @@ int main(int argc, char **argv) {
     stream_ids[i] = id;
   }
 
+  uint64_t expected = 0;
+  size_t expected_pos = 0;
+  for (size_t done = 0; done < lookups; done += batch) {
+    if (expected_pos + batch > stream_ids.size()) expected_pos = 0;
+    for (size_t j = 0; j < batch; j++) expected += stream_ids[expected_pos + j];
+    expected_pos += batch;
+  }
+
   std::array<uint64_t, 64> values{};
   uint64_t hits_total = 0, checksum = 0;
   size_t pos = 0;
@@ -184,13 +191,6 @@ int main(int argc, char **argv) {
                       std::chrono::steady_clock::now() - t0)
                       .count();
 
-  uint64_t expected = 0;
-  size_t expected_pos = 0;
-  for (size_t done = 0; done < lookups; done += batch) {
-    if (expected_pos + batch > stream_ids.size()) expected_pos = 0;
-    for (size_t j = 0; j < batch; j++) expected += stream_ids[expected_pos + j];
-    expected_pos += batch;
-  }
   if (hits_total != lookups || checksum != expected) {
     std::fprintf(stderr,
                  "lookup_bench: %llu/%zu hits, checksum %llu expected %llu\n",
