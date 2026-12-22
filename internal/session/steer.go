@@ -3,6 +3,7 @@
 package session
 
 import (
+	"fmt"
 	"net/netip"
 
 	"github.com/krsna1729/upf/internal/routing"
@@ -13,8 +14,68 @@ import (
 // that decides which RETA index an identifier maps to. The same hash serves
 // N6 destination RSS and the N3 TEID RSS; upfd chooses the F-TEIDs and UE
 // addresses it allocates so their hashes reach the chosen index.
+//
+// Workers and WorkerOf optionally name the deployment's RETA-to-worker
+// layout. WorkerOf has one entry per RETA index and names a slot in Workers;
+// each worker has a positive capacity weight. Without the layout, placement
+// balances RETA indexes only.
 type Steer struct {
-	Hash steer.Hash
+	Hash     steer.Hash
+	Workers  []SteerWorker
+	WorkerOf []uint16
+}
+
+// SteerWorker is one packet worker in a steering layout. Weight is its share
+// of sessions relative to the other workers.
+type SteerWorker struct {
+	ID     uint32
+	Weight uint32
+}
+
+// validate checks the hash and, when present, the RETA-to-worker layout.
+func (s *Steer) validate() error {
+	if s == nil {
+		return nil
+	}
+	if err := s.Hash.Validate(); err != nil {
+		return err
+	}
+	if _, err := steer.NewTEIDCodec(s.Hash); err != nil {
+		return err
+	}
+	if len(s.WorkerOf) == 0 && len(s.Workers) == 0 {
+		return nil
+	}
+	if len(s.Workers) == 0 {
+		return fmt.Errorf("steer: worker layout has indexes but no workers")
+	}
+	n := 1 << uint(s.Hash.IndexBits)
+	if len(s.WorkerOf) != n {
+		return fmt.Errorf("steer: worker layout has %d entries for %d RETA indexes; want one per index", len(s.WorkerOf), n)
+	}
+	ids := make(map[uint32]bool, len(s.Workers))
+	used := make([]bool, len(s.Workers))
+	for _, w := range s.Workers {
+		if w.Weight == 0 {
+			return fmt.Errorf("steer: worker %d has weight 0; weights must be positive", w.ID)
+		}
+		if ids[w.ID] {
+			return fmt.Errorf("steer: worker %d is named twice", w.ID)
+		}
+		ids[w.ID] = true
+	}
+	for idx, slot := range s.WorkerOf {
+		if int(slot) >= len(s.Workers) {
+			return fmt.Errorf("steer: RETA index %d names worker slot %d of %d", idx, slot, len(s.Workers))
+		}
+		used[slot] = true
+	}
+	for slot, ok := range used {
+		if !ok {
+			return fmt.Errorf("steer: worker %d has no RETA index", s.Workers[slot].ID)
+		}
+	}
+	return nil
 }
 
 // Steering tiers, as reported per session:
@@ -181,10 +242,30 @@ func (c *Compiler) pickOwnerIndex() uint32 {
 	return c.pickOwnerIndexEligible(nil)
 }
 
+func (c *Compiler) steerHasWorkerLayout() bool {
+	return c.cfg.Steer != nil && len(c.cfg.Steer.WorkerOf) != 0
+}
+
 func (c *Compiler) pickOwnerIndexEligible(eligible []uint32) uint32 {
 	n := len(c.steerCounts)
 	if n == 0 {
 		return 0
+	}
+	if c.steerHasWorkerLayout() {
+		if eligible == nil || len(eligible) == n {
+			w := c.steerWorkerHeap[0]
+			return c.steerWorkerIndexes[w][0]
+		}
+		if len(eligible) == 0 {
+			return 0
+		}
+		best := eligible[0]
+		for _, idx := range eligible[1:] {
+			if c.steerIndexBetter(idx, best) {
+				best = idx
+			}
+		}
+		return best
 	}
 	if eligible == nil {
 		return c.steerHeap[0]
@@ -222,6 +303,18 @@ func (c *Compiler) steerCountAdd(idx uint32, delta int64) {
 		return
 	}
 	c.steerCounts[idx] = uint32(n)
+	if c.steerHasWorkerLayout() {
+		w := int(c.cfg.Steer.WorkerOf[idx])
+		pos := c.steerWorkerIndexPos[idx]
+		// A count only moves one way for one update; both directions are cheap.
+		c.steerWorkerIndexUp(w, pos)
+		c.steerWorkerIndexDown(w, c.steerWorkerIndexPos[idx])
+		c.steerWorkerCounts[w] = uint32(int64(c.steerWorkerCounts[w]) + delta)
+		wp := c.steerWorkerHeapPos[w]
+		c.steerWorkerHeapUp(wp)
+		c.steerWorkerHeapDown(c.steerWorkerHeapPos[w])
+		return
+	}
 	if len(c.steerHeap) == 0 {
 		return
 	}
@@ -229,6 +322,27 @@ func (c *Compiler) steerCountAdd(idx uint32, delta int64) {
 	// A count only moves one way for one update; both directions are cheap.
 	c.steerHeapUp(pos)
 	c.steerHeapDown(c.steerPos[idx])
+}
+
+// steerIndexBetter orders two owner candidates by weighted worker load, then
+// worker ID, the index's own count and index order. The caller holds c.mu.
+func (c *Compiler) steerIndexBetter(a, b uint32) bool {
+	wa, wb := c.cfg.Steer.WorkerOf[a], c.cfg.Steer.WorkerOf[b]
+	ca, cb := uint64(c.steerWorkerCounts[wa]), uint64(c.steerWorkerCounts[wb])
+	waWeight := uint64(c.cfg.Steer.Workers[wa].Weight)
+	wbWeight := uint64(c.cfg.Steer.Workers[wb].Weight)
+	lhs, rhs := ca*wbWeight, cb*waWeight
+	if lhs != rhs {
+		return lhs < rhs
+	}
+	ida, idb := c.cfg.Steer.Workers[wa].ID, c.cfg.Steer.Workers[wb].ID
+	if ida != idb {
+		return ida < idb
+	}
+	if c.steerCounts[a] != c.steerCounts[b] {
+		return c.steerCounts[a] < c.steerCounts[b]
+	}
+	return a < b
 }
 
 func (c *Compiler) steerLess(a, b int) bool {
@@ -271,6 +385,103 @@ func (c *Compiler) steerHeapDown(i int) {
 			return
 		}
 		c.steerSwap(i, child)
+		i = child
+	}
+}
+
+func (c *Compiler) steerWorkerIndexLess(w, a, b int) bool {
+	ia, ib := c.steerWorkerIndexes[w][a], c.steerWorkerIndexes[w][b]
+	if c.steerCounts[ia] != c.steerCounts[ib] {
+		return c.steerCounts[ia] < c.steerCounts[ib]
+	}
+	return ia < ib
+}
+
+func (c *Compiler) steerWorkerIndexSwap(w, a, b int) {
+	h := c.steerWorkerIndexes[w]
+	h[a], h[b] = h[b], h[a]
+	c.steerWorkerIndexPos[h[a]] = a
+	c.steerWorkerIndexPos[h[b]] = b
+}
+
+func (c *Compiler) steerWorkerIndexUp(w, i int) {
+	for i > 0 {
+		p := (i - 1) / 2
+		if !c.steerWorkerIndexLess(w, i, p) {
+			break
+		}
+		c.steerWorkerIndexSwap(w, i, p)
+		i = p
+	}
+}
+
+func (c *Compiler) steerWorkerIndexDown(w, i int) {
+	n := len(c.steerWorkerIndexes[w])
+	for {
+		l := 2*i + 1
+		if l >= n {
+			return
+		}
+		child := l
+		if r := l + 1; r < n && c.steerWorkerIndexLess(w, r, l) {
+			child = r
+		}
+		if !c.steerWorkerIndexLess(w, child, i) {
+			return
+		}
+		c.steerWorkerIndexSwap(w, i, child)
+		i = child
+	}
+}
+
+func (c *Compiler) steerWorkerLess(a, b int) bool {
+	wa, wb := c.steerWorkerHeap[a], c.steerWorkerHeap[b]
+	ca, cb := uint64(c.steerWorkerCounts[wa]), uint64(c.steerWorkerCounts[wb])
+	waWeight := uint64(c.cfg.Steer.Workers[wa].Weight)
+	wbWeight := uint64(c.cfg.Steer.Workers[wb].Weight)
+	lhs, rhs := ca*wbWeight, cb*waWeight
+	if lhs != rhs {
+		return lhs < rhs
+	}
+	ida, idb := c.cfg.Steer.Workers[wa].ID, c.cfg.Steer.Workers[wb].ID
+	if ida != idb {
+		return ida < idb
+	}
+	return wa < wb
+}
+
+func (c *Compiler) steerWorkerHeapSwap(a, b int) {
+	c.steerWorkerHeap[a], c.steerWorkerHeap[b] = c.steerWorkerHeap[b], c.steerWorkerHeap[a]
+	c.steerWorkerHeapPos[c.steerWorkerHeap[a]] = a
+	c.steerWorkerHeapPos[c.steerWorkerHeap[b]] = b
+}
+
+func (c *Compiler) steerWorkerHeapUp(i int) {
+	for i > 0 {
+		p := (i - 1) / 2
+		if !c.steerWorkerLess(i, p) {
+			break
+		}
+		c.steerWorkerHeapSwap(i, p)
+		i = p
+	}
+}
+
+func (c *Compiler) steerWorkerHeapDown(i int) {
+	n := len(c.steerWorkerHeap)
+	for {
+		l := 2*i + 1
+		if l >= n {
+			return
+		}
+		child := l
+		if r := l + 1; r < n && c.steerWorkerLess(r, l) {
+			child = r
+		}
+		if !c.steerWorkerLess(child, i) {
+			return
+		}
+		c.steerWorkerHeapSwap(i, child)
 		i = child
 	}
 }
@@ -422,6 +633,26 @@ func (c *Compiler) poolSteeringOwner(pdrs []pdrReq, h steer.Hash) (uint32, bool)
 		if len(set.eligible) < len(cand.eligible) {
 			cand = set
 		}
+	}
+	if c.steerHasWorkerLayout() {
+		found := false
+		var best uint32
+		for _, idx := range cand.eligible {
+			ok := true
+			for _, set := range sets {
+				if set != cand && !sortedIndexHas(set.eligible, idx) {
+					ok = false
+					break
+				}
+			}
+			if !ok {
+				continue
+			}
+			if !found || c.steerIndexBetter(idx, best) {
+				best, found = idx, true
+			}
+		}
+		return best, found
 	}
 	globalMin := c.steerCounts[c.steerHeap[0]]
 	found := false

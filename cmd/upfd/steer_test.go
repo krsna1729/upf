@@ -41,6 +41,39 @@ func TestParseSteer(t *testing.T) {
 	}
 }
 
+func TestParseSteerWorkers(t *testing.T) {
+	h, err := parseSteer("key=" + msKeyHex + ",index-bits=2,v4-offset=4,v6-offset=16,v6-prefix=64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	workers, workerOf, err := parseSteerWorkers("worker=4,weight=3,indices=0,indices=3;worker=9,indices=1-2", h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(workers) != 2 || workers[0] != (session.SteerWorker{ID: 4, Weight: 3}) ||
+		workers[1] != (session.SteerWorker{ID: 9, Weight: 1}) {
+		t.Fatalf("workers = %+v", workers)
+	}
+	if len(workerOf) != 4 || workerOf[0] != 0 || workerOf[1] != 1 || workerOf[2] != 1 || workerOf[3] != 0 {
+		t.Fatalf("worker map = %v", workerOf)
+	}
+	for _, tc := range []struct{ spec, want string }{
+		{"worker=0,indices=0-1", "RETA index 2 has no worker"},
+		{"worker=0,indices=0-2;worker=1,indices=2-3", "assigned twice"},
+		{"worker=0,indices=0-4", "outside 0..3"},
+		{"indices=0-3", "worker is required"},
+		{"worker=0,weight=0,indices=0-3", "weight must be positive"},
+		{"worker=0,indices=0-3;worker=0,indices=2", "named twice"},
+		{"worker=0,indices=3-2", "reversed"},
+		{"worker=0,indices=0-3,queues=2", "unknown field"},
+		{"", "no workers"},
+	} {
+		if _, _, err := parseSteerWorkers(tc.spec, h); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: err %v, want %q", tc.spec, err, tc.want)
+		}
+	}
+}
+
 // The report warns about the pools that leave RETA indexes without sessions
 // and about an IPv6 pool the port's prefix hash cannot steer, and reports the
 // others' spread.
@@ -92,6 +125,49 @@ func TestReportSteeringCountsOnlyAllocatableAddresses(t *testing.T) {
 		`instance=internet pool=10.45.7.0/25 allocation=32 rank=7 reachable_indexes=126 indexes=128 min_per_index=1 max_per_index=1`
 	if !strings.Contains(out.String(), want) {
 		t.Fatalf("report:\n%s\nwant it to contain %s", out.String(), want)
+	}
+}
+
+func TestSteerMetricsExportsPerWorkerSessionsAndSkew(t *testing.T) {
+	h, err := parseSteer("key=" + msKeyHex + ",index-bits=8,v4-offset=4,v6-offset=16,v6-prefix=64,teid-offset=0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerOf := make([]uint16, 1<<h.IndexBits)
+	for i := range workerOf {
+		if i != 0 {
+			workerOf[i] = 1
+		}
+	}
+	cfg := reportConfig()
+	cfg.Steer = &session.Steer{
+		Hash:     h,
+		Workers:  []session.SteerWorker{{ID: 0, Weight: 2}, {ID: 1, Weight: 1}},
+		WorkerOf: workerOf,
+	}
+	compiler := session.New(cfg, &fakeDataplane{}, discardLogger())
+	resp, ok := compiler.Establish(reportLoopEstablishment(1, 0x9101)).(*message.SessionEstablishmentResponse)
+	if !ok || resp.Cause == nil {
+		t.Fatalf("establishment was not answered: %v", resp)
+	}
+	stats := compiler.Stats()
+	if stats.Steer == nil || len(stats.Steer.Workers) != 2 ||
+		stats.Steer.Workers[0].Sessions != 1 || stats.Steer.Workers[1].Sessions != 0 {
+		t.Fatalf("steer stats = %+v, want one session on worker 0", stats.Steer)
+	}
+	rec := httptest.NewRecorder()
+	metricsHandler(compiler, fakePeer{}, &reportStats{}, newHeapGauge(), nil).ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	body := rec.Body.String()
+	for _, want := range []string{
+		`upf_steer_worker_sessions{worker="0"} 1`,
+		`upf_steer_worker_sessions{worker="1"} 0`,
+		`upf_steer_worker_weight{worker="0"} 2`,
+		`upf_steer_worker_weight{worker="1"} 1`,
+		"upf_steer_worker_skew 1\n",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics do not report %q:\n%s", want, body)
+		}
 	}
 }
 

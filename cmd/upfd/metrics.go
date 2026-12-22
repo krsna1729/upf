@@ -207,6 +207,33 @@ func metricsHandler(sessions *session.Compiler, pfcp peerState, reports *reportS
 			fmt.Fprintf(&b, "# HELP upf_steer_index_skew Difference between the busiest and least-busy used owner RETA indexes.\n")
 			fmt.Fprintf(&b, "# TYPE upf_steer_index_skew gauge\n")
 			fmt.Fprintf(&b, "upf_steer_index_skew %d\n", maxCount-minCount)
+			if len(steer.Workers) != 0 {
+				fmt.Fprintf(&b, "# HELP upf_steer_worker_sessions Live sessions by owner worker.\n")
+				fmt.Fprintf(&b, "# TYPE upf_steer_worker_sessions gauge\n")
+				minWorker, maxWorker := ^uint32(0), uint32(0)
+				for _, worker := range steer.Workers {
+					fmt.Fprintf(&b, "upf_steer_worker_sessions{worker=%q} %d\n",
+						strconv.FormatUint(uint64(worker.ID), 10), worker.Sessions)
+					if worker.Sessions < minWorker {
+						minWorker = worker.Sessions
+					}
+					if worker.Sessions > maxWorker {
+						maxWorker = worker.Sessions
+					}
+				}
+				if minWorker == ^uint32(0) {
+					minWorker = 0
+				}
+				fmt.Fprintf(&b, "# HELP upf_steer_worker_weight Configured capacity weight of an owner worker.\n")
+				fmt.Fprintf(&b, "# TYPE upf_steer_worker_weight gauge\n")
+				for _, worker := range steer.Workers {
+					fmt.Fprintf(&b, "upf_steer_worker_weight{worker=%q} %d\n",
+						strconv.FormatUint(uint64(worker.ID), 10), worker.Weight)
+				}
+				fmt.Fprintf(&b, "# HELP upf_steer_worker_skew Difference between the busiest and least-busy worker's owner sessions (raw counts, not weight-normalized).\n")
+				fmt.Fprintf(&b, "# TYPE upf_steer_worker_skew gauge\n")
+				fmt.Fprintf(&b, "upf_steer_worker_skew %d\n", maxWorker-minWorker)
+			}
 		}
 
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")

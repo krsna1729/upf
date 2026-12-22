@@ -75,18 +75,30 @@ type Binding struct {
 // written under another digest is not replayed.
 func (b Binding) Digest() string { return b.digest }
 
-// WithSteer returns b with its digest extended by the steering hash. The hash
-// is supplied by a flag, not the graph, so it extends the graph digest rather
-// than recomputing it from the flag-adjusted Config; a checkpoint is replayed
-// only under the same graph binding and steering hash.
+// WithSteer returns b with its digest extended by the steering hash and
+// optional worker layout. These are supplied by flags, not the graph, so they
+// extend the graph digest rather than recomputing it from the flag-adjusted
+// Config; a checkpoint is replayed only under the same graph binding and
+// steering configuration.
 func (b Binding) WithSteer(s *Steer) Binding {
 	if s == nil {
 		return b
 	}
 	sh := s.Hash
 	h := sha256.New()
-	fmt.Fprintf(h, "%s|steer:%x|%d|%d|%d|%d|%d\n",
+	fmt.Fprintf(h, "%s|steer:%x|%d|%d|%d|%d|%d",
 		b.digest, sh.Key, sh.V4Offset, sh.V6Offset, sh.TEIDOffset, sh.V6PrefixBits, sh.IndexBits)
+	if len(s.Workers) != 0 || len(s.WorkerOf) != 0 {
+		fmt.Fprintf(h, "|workers:")
+		for _, w := range s.Workers {
+			fmt.Fprintf(h, "%d:%d,", w.ID, w.Weight)
+		}
+		fmt.Fprintf(h, "|indexes:")
+		for _, slot := range s.WorkerOf {
+			fmt.Fprintf(h, "%d,", slot)
+		}
+	}
+	fmt.Fprintln(h)
 	b.digest = hex.EncodeToString(h.Sum(nil))[:16]
 	return b
 }
