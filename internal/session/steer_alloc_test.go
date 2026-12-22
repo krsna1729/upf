@@ -764,25 +764,21 @@ func TestSteerWeightedPlacementPartialWorkerCandidates(t *testing.T) {
 		space     *steer.Space
 		reachable []uint32
 	)
-search:
-	for _, bits := range []int{29} {
-		step := 1 << (32 - bits)
-		for base := 0; base < 256; base += step {
-			p := netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 45, 0, byte(base)}), bits)
-			sp, err := steer.NewSpace(h, p, 32)
-			if err != nil {
-				continue
+	for base := 0; base < 256; base += 8 {
+		p := netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 45, 0, byte(base)}), 29)
+		sp, err := steer.NewSpace(h, p, 32)
+		if err != nil {
+			continue
+		}
+		reachable = reachable[:0]
+		for idx := uint32(0); idx < 8; idx++ {
+			if sp.Count(idx) != 0 {
+				reachable = append(reachable, idx)
 			}
-			reachable = reachable[:0]
-			for idx := uint32(0); idx < 8; idx++ {
-				if sp.Count(idx) != 0 {
-					reachable = append(reachable, idx)
-				}
-			}
-			if len(reachable) >= 2 && len(reachable) < 8 {
-				pool, space = p, sp
-				break search
-			}
+		}
+		if len(reachable) >= 2 && len(reachable) < 8 {
+			pool, space = p, sp
+			break
 		}
 	}
 	if !pool.IsValid() {
@@ -809,7 +805,7 @@ search:
 	}
 	cfg.Instances = instances
 	c := New(cfg, &recorder{}, quietLogger())
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 5; i++ {
 		resp := c.Establish(upAllocRequest(uint64(0x9920+i), ie.NewUEIPAddress(0x10, "", "", 0, 0))).(*message.SessionEstablishmentResponse)
 		if got := cause(t, resp); got != ie.CauseRequestAccepted {
 			t.Fatalf("session %d establishment cause %d", i, got)
@@ -820,7 +816,7 @@ search:
 		}
 	}
 	stats := steerTestState(t, c)
-	if stats.Workers[0].Sessions != 2 || stats.Workers[1].Sessions != 1 {
-		t.Errorf("worker sessions = %+v, want 2 on weight-4 worker and 1 on weight-1 worker", stats.Workers)
+	if stats.Workers[0].Sessions != 4 || stats.Workers[1].Sessions != 1 {
+		t.Errorf("worker sessions = %+v, want 4 on weight-4 worker and 1 on weight-1 worker", stats.Workers)
 	}
 }
