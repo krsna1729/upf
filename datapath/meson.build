@@ -79,6 +79,15 @@ if bench
     dependencies: [dependency('bess-sdk', required: true), protobuf_dep],
     link_args: ['-Wl,--disable-new-dtags'],
   )
+  # The F-TEID lookup-only bench: isolates the 25-byte admission lookup for
+  # perf stat/record cache and TLB attribution.
+  executable(
+    'lookup_bench',
+    ['bench/lookup_bench.cc'],
+    include_directories: include_directories('.'),
+    dependencies: [dependency('bess-dev-static', required: true), protobuf_dep],
+    link_args: ['-Wl,--disable-new-dtags'],
+  )
 endif
 
 # Every test declares the most memory it may use, in MiB: its row

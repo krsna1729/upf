@@ -4333,3 +4333,68 @@ PLUG="$PWD/build/run/scale-plugin" ci/bench-ab.sh "$PWD/build/run/scale-1m.log" 
 On this workstation `perf_event_paranoid=2` requires root for the CPU-wide
 counter, so the recorded run invoked `upf_ab` through `sudo -n env` with the
 plugin's runtime library path.
+
+### F-TEID lookup misses per lookup (2026-12-22)
+
+**Question.** Can the F-TEID admission lookup be isolated from packet parsing,
+meters, and routing to count cache and TLB misses per lookup?
+
+**Method.** `datapath/bench/lookup_bench.cc` (new) drives
+`bess::flow::SharedExactIndex::LookupBatch` over 1,000,000 distinct 25-byte
+keys (the `FteidId` width) with a 1,048,576-key uniform hit stream and
+4,000,000 lookups. `--batch 1` exposes the dependency chain of one lookup;
+`--batch 32` is the batch size `UpfAppliance` uses for a packet burst. The
+benchmark initializes EAL in normal-page mode, sets up its table and stream,
+then waits on `SIGUSR1` while `perf stat -p PID` attaches; the counters below
+cover only the lookup loop. Worker CPU 11; a separate unprofiled run gives
+`ns_per_lookup`.
+
+| batch | ns/lookup | cycles/lookup | instructions/lookup | LLC-load-misses/lookup | dTLB-load-misses/lookup |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 581.63 | 926.39 | 710.59 | 0.566 | 2.382 |
+| 32 | 172.92 | 212.58 | 480.24 | 0.134 | 2.342 |
+
+**Observation.** Batching 32 independent lookups reduces cycles per lookup
+from 926 to 213 and LLC-load misses from 0.566 to 0.134, while dTLB misses
+stay at 2.34--2.38 per lookup. The batch-1 run carries the dependent lookup
+chain; the batch-32 run is the burst path that overlaps independent misses.
+These numbers cover the F-TEID admission lookup only; the masked PDR lookup and
+session configuration access are separate stages and are not included.
+
+**Gate definition.** At 1,000,000 keys, 25-byte keys, the 1,048,576-key
+uniform hit stream and 4,000,000 lookups, report LLC and dTLB misses per
+lookup for batch 1 and batch 32; all lookups must hit. A regression is a
+sustained increase in LLC or dTLB misses per lookup at the same N, key width,
+stream and batch size. No absolute ns/lookup threshold is set.
+
+**Reproduce.**
+
+```sh
+tools=build/run/lookup-build/lookup_bench
+taskset -c 11 "$tools" --keys 1000000 --batch 32 --lookups 4000000
+# Attach perf after the table is built:
+sudo -n perf stat -p "$pid" -e cycles,instructions,LLC-load-misses,dTLB-load-misses \
+  -- sleep 6
+```
+
+### 1M hugepage-backed comparison (2026-12-22)
+
+The normal-page 1M run above did not use hugepages. A matching run with
+`--mem-backing hugepages --mem-hugepage-mb 1800` on the host (same plugin and
+BESS stage, worker CPU 11) loaded 1,000,000 sessions in 429.93 s and reported
+`HugetlbPages: 1,435,648 kB` (1,402 MiB) after load and `VmRSS`/`VmHWM:
+530,528/595,072 kB` after updates. `exact stream and per-rule counters PASS`
+at `K=100,000`; the 1 s window had out/in `1.0001`.
+
+| backing | load, s | HugetlbPages, MiB | ns/pkt | Mpps | LLC-load-misses/pkt | dTLB-load-misses/pkt |
+|---:|---:|---:|---:|---:|---:|---:|
+| normal | 289.98 | 0 | 1279.82 | 0.78 | 2.83 | 8.61 |
+| 2 MiB hugepages | 429.93 | 1402 | 1862.15 | 0.54 | 2.99 | 0.06 |
+
+**Observation.** Hugepages reduce dTLB-load misses from 8.61 to 0.06 per
+packet; LLC misses are essentially unchanged (2.83 to 2.99). The normal and
+hugepage runs were not under the same host clock/contention (the cycles-per-ns
+implied by the logs was 1.56 and 0.95), so their ns/packet and load times are
+not a performance comparison. The host pool has 1,024 x 2 MiB pages; the
+hugepage run used 1,435,648 kB and `HugePages_Free` returned to 1,024 after it
+exited.
