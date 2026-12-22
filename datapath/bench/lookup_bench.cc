@@ -8,8 +8,9 @@
 //   meson setup build/run/lookup-build datapath -Dbench=true -Dbuildtype=release
 //   ninja -C build/run/lookup-build lookup_bench
 //
-// Run one lookup per call or a full 32-packet burst (kMaxBurst), then attach
-// perf:
+// Run one lookup per call, a full 32-packet burst (kMaxBurst), or --chain
+// (each key is generated from the previous lookup's returned value), then
+// attach perf:
 //
 //   mkfifo ctl ack
 //   build/run/lookup-build/lookup_bench --keys 1000000 --batch 32 --lookups 4000000 --wait --perf-ctl ctl --perf-ack ack &
@@ -33,6 +34,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <numeric>
 #include <signal.h>
 #include <unistd.h>
 #include <vector>
@@ -106,7 +108,8 @@ bool PerfCommand(int out, int in, const char *command) {
 [[noreturn]] void Usage() {
   std::fprintf(stderr,
                "usage: lookup_bench [--keys N] [--batch B] [--lookups L] "
-               "[--seed S] [--wait] [--perf-ctl PATH --perf-ack PATH]\n");
+               "[--seed S] [--wait] [--perf-ctl PATH --perf-ack PATH] "
+               "[--chain (requires --batch 1)]\n");
   std::exit(2);
 }
 }  // namespace
@@ -115,6 +118,7 @@ int main(int argc, char **argv) {
   size_t keys = 1000000, lookups = 4000000, batch = 32;
   uint64_t seed = 0x1234abcd9876ULL;
   bool wait = false;
+  bool chain = false;
   const char *perf_ctl = nullptr;
   const char *perf_ack = nullptr;
   for (int i = 1; i < argc; i++) {
@@ -142,12 +146,15 @@ int main(int argc, char **argv) {
       perf_ack = v;
     } else if (std::strcmp(argv[i], "--wait") == 0) {
       wait = true;
+    } else if (std::strcmp(argv[i], "--chain") == 0) {
+      chain = true;
     } else {
       Usage();
     }
   }
   if (keys == 0 || lookups == 0 || batch == 0 || batch > 64 || lookups % batch != 0 ||
-      (perf_ctl == nullptr) != (perf_ack == nullptr) || (perf_ctl && !wait)) {
+      (chain && batch != 1) || (perf_ctl == nullptr) != (perf_ack == nullptr) ||
+      (perf_ctl && !wait)) {
     Usage();
   }
 
@@ -172,30 +179,63 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "lookup_bench: SharedExactIndex::Create failed for %zu keys\n", keys);
     return 1;
   }
+  uint64_t rng = seed;
+  std::vector<uint64_t> next;
+  if (chain) {
+    next.resize(keys);
+    std::iota(next.begin(), next.end(), uint64_t{0});
+    for (size_t i = keys; i > 1; --i) {
+      const size_t j = SplitMix64(rng) % (i - 1);
+      std::swap(next[i - 1], next[j]);
+    }
+    size_t cycle = 1;
+    uint64_t cur = next[0];
+    while (cur != 0) {
+      cur = next[cur];
+      ++cycle;
+    }
+    if (cycle != keys) {
+      std::fprintf(stderr, "lookup_bench: chain cycle is %zu, expected %zu\n",
+                   cycle, keys);
+      return 1;
+    }
+  }
   for (size_t i = 0; i < keys; i++) {
     const Key key = MakeKey(static_cast<uint64_t>(i));
-    if (index->InsertIfAbsent(reinterpret_cast<const std::byte *>(key.data()), i) !=
+    const uint64_t value = chain ? next[i] : i;
+    if (index->InsertIfAbsent(reinterpret_cast<const std::byte *>(key.data()), value) !=
         bess::flow::SharedExactIndex::InsertStatus::kInserted) {
       std::fprintf(stderr, "lookup_bench: insert %zu failed\n", i);
       return 1;
     }
   }
 
-  std::vector<Key> stream(kStream);
-  std::vector<uint64_t> stream_ids(kStream);
-  uint64_t rng = seed;
-  for (size_t i = 0; i < kStream; i++) {
-    const uint64_t id = SplitMix64(rng) % keys;
-    stream[i] = MakeKey(id);
-    stream_ids[i] = id;
+  std::vector<Key> stream;
+  std::vector<uint64_t> stream_ids;
+  if (!chain) {
+    stream.resize(kStream);
+    stream_ids.resize(kStream);
+    for (size_t i = 0; i < kStream; i++) {
+      const uint64_t id = SplitMix64(rng) % keys;
+      stream[i] = MakeKey(id);
+      stream_ids[i] = id;
+    }
   }
 
   uint64_t expected = 0;
-  size_t expected_pos = 0;
-  for (size_t done = 0; done < lookups; done += batch) {
-    if (expected_pos + batch > stream_ids.size()) expected_pos = 0;
-    for (size_t j = 0; j < batch; j++) expected += stream_ids[expected_pos + j];
-    expected_pos += batch;
+  if (chain) {
+    uint64_t current = 0;
+    for (size_t done = 0; done < lookups; ++done) {
+      current = next[current];
+      expected += current;
+    }
+  } else {
+    size_t expected_pos = 0;
+    for (size_t done = 0; done < lookups; done += batch) {
+      if (expected_pos + batch > stream_ids.size()) expected_pos = 0;
+      for (size_t j = 0; j < batch; j++) expected += stream_ids[expected_pos + j];
+      expected_pos += batch;
+    }
   }
 
   std::array<uint64_t, 64> values{};
@@ -233,16 +273,31 @@ int main(int argc, char **argv) {
     }
   }
   const auto t0 = std::chrono::steady_clock::now();
-  for (size_t done = 0; done < lookups; done += batch) {
-    if (pos + batch > stream.size()) pos = 0;
-    const uint64_t hits = index->LookupBatch(
-        reinterpret_cast<const std::byte *>(stream.data() + pos), sizeof(Key),
-        values.data(), batch);
-    hits_total += static_cast<uint64_t>(__builtin_popcountll(hits));
-    for (uint64_t m = hits; m != 0; m &= m - 1) {
-      checksum += values[static_cast<size_t>(__builtin_ctzll(m))];
+  if (chain) {
+    uint64_t current = 0;
+    for (size_t done = 0; done < lookups; ++done) {
+      const Key key = MakeKey(current);
+      const uint64_t hits = index->LookupBatch(
+          reinterpret_cast<const std::byte *>(key.data()), sizeof(Key),
+          values.data(), 1);
+      hits_total += hits & 1;
+      if (hits & 1) {
+        current = values[0];
+        checksum += current;
+      }
     }
-    pos += batch;
+  } else {
+    for (size_t done = 0; done < lookups; done += batch) {
+      if (pos + batch > stream.size()) pos = 0;
+      const uint64_t hits = index->LookupBatch(
+          reinterpret_cast<const std::byte *>(stream.data() + pos), sizeof(Key),
+          values.data(), batch);
+      hits_total += static_cast<uint64_t>(__builtin_popcountll(hits));
+      for (uint64_t m = hits; m != 0; m &= m - 1) {
+        checksum += values[static_cast<size_t>(__builtin_ctzll(m))];
+      }
+      pos += batch;
+    }
   }
   const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                       std::chrono::steady_clock::now() - t0)
@@ -262,9 +317,9 @@ int main(int argc, char **argv) {
                  static_cast<unsigned long long>(expected));
     return 1;
   }
-  std::printf("lookup: keys=%zu stream=%zu batch=%zu lookups=%zu hits=%llu "
+  std::printf("lookup: keys=%zu mode=%s stream=%zu batch=%zu lookups=%zu hits=%llu "
               "ns_per_lookup=%.2f checksum=%llu\n",
-              keys, kStream, batch, lookups,
+              keys, chain ? "chain" : "stream", chain ? 0 : kStream, batch, lookups,
               static_cast<unsigned long long>(hits_total),
               static_cast<double>(ns) / static_cast<double>(lookups),
               static_cast<unsigned long long>(checksum));
