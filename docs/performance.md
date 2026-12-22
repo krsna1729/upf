@@ -4349,7 +4349,7 @@ the returned values and builds each query key from the previous lookup's
 returned value; the next lookup cannot issue until the previous lookup
 returns. A check refuses a permutation that is not one cycle. The
 benchmark initializes EAL with its normal-page test heap, sets up its table
-and stream, then waits on `SIGUSR1`. With `--perf-ctl PATH --perf-ack PATH` it
+and lookup input, then waits on `SIGUSR1`. With `--perf-ctl PATH --perf-ack PATH` it
 writes `enable` to the perf control FIFO and waits for the `ack` before the
 lookup loop, then writes `disable` and waits for that `ack`; the counters
 therefore cover only the lookup loop. Worker CPU 11; a separate unprofiled
@@ -4386,8 +4386,9 @@ access are separate stages and are not included.
 **Gate definition (manual until a CI lane runs it).** Pin an i9-13900H P-core
 (CPU 11), use the normal-page DPDK test heap, 1,000,000 keys of 25 bytes and
 4,000,000 lookups. Stream batch 1 and batch 32 use the 1,048,576-key uniform
-hit stream; chain batch 1 uses one full cycle of the 1,000,000-key
-permutation. All lookups and the value checksum must pass. Take the median of
+hit stream; chain batch 1 uses a single-cycle permutation of all 1,000,000
+keys for the 4,000,000 lookups. All lookups and the value checksum must pass.
+Take the median of
 five runs for LLC and dTLB misses per lookup; fail when the median is more
 than 10% above the recorded baseline. No absolute ns/lookup threshold is set.
 The single-run values above are the initial baseline.
