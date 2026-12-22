@@ -4280,3 +4280,56 @@ uninstrumented runs.
 ROUNDS=3 SECONDS_RUN=5 ci/bench-graph.sh
 LATENCY=0 ROUNDS=1 SECONDS_RUN=3 ci/bench-graph.sh
 ```
+
+## 2026-12-22: one-million-session scale gate
+
+**Question.** What does the session-major datapath pay per packet when every
+session sends at the same long-run rate, and how do cache and TLB misses change
+from 10K to 1M resident sessions?
+
+**Method.** `datapath/bench/upf_ab.cc` at base `a36076b` plus this PR's bench
+change ran against the pinned BESS (`25c92299`) with the UPF plugin built from
+the same tree (`-Dbench=true`, `release`, normal memory). The session-major
+layout has the default 2/2 stride; the seeded `UpfBenchGen` selects
+`(state >> 16) % N`, so every session receives the same long-run share, with
+32-packet bursts and 0% misses. Worker CPU 11 and control CPU 9, one 1 s window
+after 0.5 s warmup, 100K-session and 10K runs with `K=20,000` exact-stream
+checks and the 1M run with `K=100,000`; every run reported `exact stream and
+per-rule counters PASS`. `perf stat` on the worker CPU counted the events below
+per input packet (out/in was 1.0000 in all runs). The host was shared and the
+runs were not isolated; these are scale observations, not an absolute
+deployment rating. The 1M load was 290 s (3,449 sessions/s); VmHWM after load
+was 2,106,432 kB (2057 MiB; 2.01 GiB), rising to 2,175,796 kB (2125 MiB)
+after verification.
+
+| sessions | load, s | VmHWM, MiB | ns/pkt | Mpps | L1-dcache-load-misses/pkt | LLC-load-misses/pkt | dTLB-load-misses/pkt | cycles/pkt | instructions/pkt |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10,000 | 2.95 | 289 | 1040.71 | 0.96 | 11.89 | 0.20 | 0.51 | 1498.55 | 4705.38 |
+| 100,000 | 27.65 | 445 | 1224.39 | 0.82 | 17.98 | 1.60 | 5.56 | 1776.29 | 4717.45 |
+| 1,000,000 | 289.98 | 2057 | 1279.82 | 0.78 | 23.10 | 2.83 | 8.61 | 1992.61 | 4686.09 |
+
+**Observation.** The instruction count stays flat (4.69K--4.72K per packet),
+while the 1M run records 2.83 LLC-load misses and 8.61 dTLB-load misses per
+packet against 0.20 and 0.51 at 10K. Cycles per packet rose 33% and ns/packet
+23% between 10K and 1M; the cycles-per-ns implied by the logs differs across
+runs (1.44, 1.45, 1.56), so these two ratios include host clock and contention
+variation. The miss counts and flat instruction count are the stable
+comparison. These counters cover the whole packet path, not one isolated
+lookup, and do not establish that each miss is a dependent load. The pass
+criterion used here was: load 1,000,000 sessions, pass exact-stream and
+per-rule counter verification at `K=100,000`, and complete a 1 s window with
+out/in 1.0000. No absolute ns/packet threshold was set.
+
+**Reproduce.** The single-arm timing mode is `--only appliance --rounds 1`.
+On a host where `perf stat -C` is permitted, run:
+
+```sh
+PLUG="$PWD/build/run/scale-plugin" ci/bench-ab.sh "$PWD/build/run/scale-1m.log" \
+  --sessions 1000000 --rounds 1 --only appliance --layout session \
+  --dirs ul --duration 1 --warmup 0.5 --verify 100000 --counters \
+  --mem-backing normal --bessd-arg --mem_limit_mb=3000
+```
+
+On this workstation `perf_event_paranoid=2` requires root for the CPU-wide
+counter, so the recorded run invoked `upf_ab` through `sudo -n env` with the
+plugin's runtime library path.

@@ -46,8 +46,11 @@
 // --max-qers select the session layout's configured stride limits (2..16,
 // default 2/2; stride 256*A + 128*Q bytes per session). --plugin names
 // the matching plugin build. --only runs one arm (load, exact-stream packet
-// and counter assertions, memory) with --rounds 0: there is no cross-arm
-// comparison then. After each load the daemon's VmRSS/VmHWM/HugetlbPages are
+// and counter assertions, memory); with --rounds 0 it stops there, and with
+// --rounds R it times that arm alone and prints its own summary, reusing the
+// daemon after verification, updates and rewrites (unlike both-arm timing,
+// which starts fresh daemons). After each load the daemon's
+// VmRSS/VmHWM/HugetlbPages are
 // printed; a refused load commit prints its error and whether the daemon
 // still answers before it is stopped. --updates U re-upserts U sessions with
 // their current values while UL traffic runs, after an arm's verification;
@@ -1378,8 +1381,8 @@ int main(int argc, char **argv) {
     throw std::runtime_error("--baseline-layout " + o.baseline_layout + ": masked or session");
   if (o.only != "both" && o.only != "graph" && o.only != "appliance")
     throw std::runtime_error("--only " + o.only + ": graph or appliance");
-  if (o.only != "both" && o.rounds != 0)
-    throw std::runtime_error("--only runs one arm: timing needs both, so it needs --rounds 0");
+  if (o.only != "both" && o.rounds > 0 && o.teardown)
+    throw std::runtime_error("--teardown with --only erases the verified sessions before timing");
   if (o.control_cpu < 0 || o.control_cpu >= CPU_SETSIZE ||
       o.worker_cpu < 0 || o.worker_cpu >= CPU_SETSIZE || o.control_cpu == o.worker_cpu)
     throw std::runtime_error("worker/control CPUs must be distinct valid CPU ids");
@@ -1465,9 +1468,33 @@ int main(int argc, char **argv) {
     }
     graph.clear();
 
-    // -- ABBA windows (both arms; --rounds 0 verifies only) ----------------------
+    // -- timing windows (--rounds 0 verifies only) -------------------------------
     if (o.rounds > 0)
     for (const std::string &d : dirs) {
+      if (o.only != "both") {
+        const std::string arm = o.only == "graph" ? "g" : "a";
+        const char *arm_name = o.only == "graph" ? baseline_name : "appliance";
+        std::vector<double> ns;
+        std::map<std::string, std::vector<double>> c;
+        for (int r = 0; r < o.rounds; r++) {
+          Window w = Measure(activate(arm), d);
+          std::printf("%s round %d %-9s %.2f ns/pkt (%.2f Mpps) out/in %.4f",
+                      d.c_str(), r, arm_name, w.ns, 1e3 / w.ns, w.out_ratio);
+          for (const auto &[e, v] : w.counters) std::printf(" %s %.2f", e.c_str(), v);
+          std::printf("\n");
+          std::fflush(stdout);
+          ns.push_back(w.ns);
+          for (const auto &[e, v] : w.counters) c[e].push_back(v);
+        }
+        std::printf("SUMMARY %s N=%u burst=%d miss=%d: %s %.2f ns [%.2f-%.2f]\n",
+                    d.c_str(), o.sessions, o.burst, o.miss, arm_name, Median(ns),
+                    *std::min_element(ns.begin(), ns.end()), *std::max_element(ns.begin(), ns.end()));
+        for (const auto &[e, v] : c) {
+          std::printf("SUMMARY %s counter %s per pkt: %s %.2f\n", d.c_str(), e.c_str(),
+                      arm_name, Median(v));
+        }
+        continue;
+      }
       std::vector<double> g_ns, a_ns, ratios;
       std::map<std::string, std::vector<double>> g_c, a_c;
       for (int r = 0; r < o.rounds; r++) {
