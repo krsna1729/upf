@@ -19,11 +19,12 @@ import (
 // the daemon's schema: what upfd binds its session layer to
 // (session.ConfigFromGraph).
 type Graph struct {
-	Modules     []GraphModule
-	Ports       []GraphPort
-	Connections []GraphConnection
-	Workers     []GraphWorker
-	Tasks       []GraphTask
+	Modules        []GraphModule
+	Ports          []GraphPort
+	Connections    []GraphConnection
+	Workers        []GraphWorker
+	TrafficClasses []GraphTrafficClass
+	Tasks          []GraphTask
 	// Capacity is each resource's size as the daemon reports it
 	// ("<module>/<table>", GetResourceStatus has_capacity). Nil for a graph
 	// read from a manifest: nothing is applied, so nothing is sized.
@@ -54,8 +55,16 @@ type GraphWorker struct {
 	Core *int32
 }
 
-// GraphTask is one explicit module-task placement. An unset WID leaves the
-// placement to the daemon.
+// GraphTrafficClass is one scheduling class a task can be placed under.
+// WID is -1 when the class itself is not pinned to a worker.
+type GraphTrafficClass struct {
+	Name   string
+	Parent string
+	WID    int32
+}
+
+// GraphTask is one explicit module-task placement. An unset WID and empty
+// Parent leave the placement to the daemon.
 type GraphTask struct {
 	Module string
 	Task   uint32
@@ -99,6 +108,11 @@ func (c *Client) AppliedGraph(ctx context.Context) (Graph, error) {
 	}
 	for _, e := range p.GetConnections() {
 		g.Connections = append(g.Connections, GraphConnection{Upstream: e.GetUpstream(), OGate: e.GetOgate(), Downstream: e.GetDownstream()})
+	}
+	for _, tc := range p.GetTrafficClasses() {
+		g.TrafficClasses = append(g.TrafficClasses, GraphTrafficClass{
+			Name: tc.GetName(), Parent: tc.GetParent(), WID: tc.GetWid(),
+		})
 	}
 	for _, w := range p.GetWorkers() {
 		var core *int32
@@ -163,6 +177,11 @@ func (c *Client) GraphFromJSON(ctx context.Context, data []byte) (Graph, error) 
 			WID  int32  `json:"wid"`
 			Core *int32 `json:"core"`
 		}
+		TrafficClasses []struct {
+			Name   string `json:"name"`
+			Parent string `json:"parent"`
+			WID    int32  `json:"wid"`
+		}
 		Tasks []struct {
 			Module string `json:"module"`
 			Task   uint32 `json:"task"`
@@ -217,6 +236,11 @@ func (c *Client) GraphFromJSON(ctx context.Context, data []byte) (Graph, error) 
 	}
 	for _, w := range manifest.Workers {
 		g.Workers = append(g.Workers, GraphWorker{WID: w.WID, Core: w.Core})
+	}
+	for _, tc := range manifest.TrafficClasses {
+		g.TrafficClasses = append(g.TrafficClasses, GraphTrafficClass{
+			Name: tc.Name, Parent: tc.Parent, WID: tc.WID,
+		})
 	}
 	for _, t := range manifest.Tasks {
 		g.Tasks = append(g.Tasks, GraphTask{Module: t.Module, Task: t.Task, Parent: t.Parent, WID: t.WID})

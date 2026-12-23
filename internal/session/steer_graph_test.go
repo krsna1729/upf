@@ -63,6 +63,50 @@ func TestValidateSteerGraphAcceptsMatchingManifest(t *testing.T) {
 	if err := ValidateSteerGraph(steerGraphTestManifest(t, s.Hash.Key), s); err != nil {
 		t.Fatalf("ValidateSteerGraph: %v", err)
 	}
+	withoutLayout := steerGraphTestConfig()
+	withoutLayout.Workers, withoutLayout.WorkerOf = nil, nil
+	if err := ValidateSteerGraph(steerGraphTestManifest(t, withoutLayout.Hash.Key), withoutLayout); err != nil {
+		t.Fatalf("ValidateSteerGraph without worker layout: %v", err)
+	}
+}
+
+func TestValidateSteerGraphRefusesSplitPortsWithoutWorkerLayout(t *testing.T) {
+	s := steerGraphTestConfig()
+	s.Workers, s.WorkerOf = nil, nil
+	g := steerGraphTestManifest(t, s.Hash.Key)
+	g.Ports[1].RSSRETA = []uint32{1, 0}
+	err := ValidateSteerGraph(g, s)
+	if err == nil || !strings.Contains(err.Error(), "n3 rss_reta[0] reaches worker 0 but n6 reaches worker 1") {
+		t.Fatalf("ValidateSteerGraph = %v, want the n3/n6 worker disagreement", err)
+	}
+}
+
+func TestValidateSteerGraphResolvesTrafficClassPlacement(t *testing.T) {
+	s := steerGraphTestConfig()
+	g := steerGraphTestManifest(t, s.Hash.Key)
+	for i := range g.Tasks {
+		w := *g.Tasks[i].WID
+		g.Tasks[i].WID = nil
+		if w == 0 {
+			g.Tasks[i].Parent = "class0"
+		} else {
+			g.Tasks[i].Parent = "class1"
+		}
+	}
+	g.TrafficClasses = []bess.GraphTrafficClass{
+		{Name: "class0", WID: 0},
+		{Name: "class1", Parent: "root", WID: -1},
+		{Name: "root", WID: 1},
+	}
+	if err := ValidateSteerGraph(g, s); err != nil {
+		t.Fatalf("ValidateSteerGraph with traffic classes: %v", err)
+	}
+	g.TrafficClasses = g.TrafficClasses[:1]
+	g.TrafficClasses[0].WID = -1
+	err := ValidateSteerGraph(g, s)
+	if err == nil || !strings.Contains(err.Error(), "no explicit worker task placement") {
+		t.Fatalf("ValidateSteerGraph without a pinned class = %v", err)
+	}
 }
 
 func TestValidateSteerGraphRefusesMismatches(t *testing.T) {
@@ -99,6 +143,15 @@ func TestValidateSteerGraphRefusesMismatches(t *testing.T) {
 			want: "no explicit worker task placement",
 			edit: func(g *bess.Graph) {
 				g.Tasks = g.Tasks[:1]
+			},
+		},
+		{
+			name: "task under unpinned class",
+			want: "no explicit worker task placement",
+			edit: func(g *bess.Graph) {
+				g.Tasks[0].WID = nil
+				g.Tasks[0].Parent = "class0"
+				g.TrafficClasses = []bess.GraphTrafficClass{{Name: "class0", WID: -1}}
 			},
 		},
 		{

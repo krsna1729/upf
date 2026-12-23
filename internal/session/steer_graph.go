@@ -79,43 +79,77 @@ func ValidateSteerGraph(g bess.Graph, s *Steer) error {
 		readers[port][qid] = m.Name
 	}
 
-	taskWorker := map[string]int32{}
-	for _, t := range g.Tasks {
-		if t.Task != 0 || t.WID == nil {
-			continue
+	classes := make(map[string]bess.GraphTrafficClass, len(g.TrafficClasses))
+	for _, tc := range g.TrafficClasses {
+		classes[tc.Name] = tc
+	}
+	taskWorker := func(module string) (int32, bool) {
+		for _, t := range g.Tasks {
+			if t.Module != module || t.Task != 0 {
+				continue
+			}
+			if t.WID != nil {
+				if *t.WID >= 0 {
+					return *t.WID, true
+				}
+				return 0, false
+			}
+			parent := t.Parent
+			seen := map[string]bool{}
+			for parent != "" && !seen[parent] {
+				seen[parent] = true
+				class, ok := classes[parent]
+				if !ok {
+					return 0, false
+				}
+				if class.WID >= 0 {
+					return class.WID, true
+				}
+				parent = class.Parent
+			}
+			return 0, false
 		}
-		taskWorker[t.Module] = *t.WID
+		return 0, false
 	}
 
+	indexWorker := map[string][]int32{}
 	for _, name := range ingress {
 		p := ports[name]
 		n := p.NumRxQueues
+		queueWorker := make(map[uint32]int32, n)
 		for q := uint32(0); q < n; q++ {
 			mod, ok := readers[name][q]
 			if !ok {
 				return fmt.Errorf("steer: port %q queue %d has no QueueInc reader", name, q)
 			}
-			if _, ok := taskWorker[mod]; !ok {
+			worker, ok := taskWorker(mod)
+			if !ok {
 				return fmt.Errorf("steer: reader %s of port %q queue %d has no explicit worker task placement", mod, name, q)
 			}
+			queueWorker[q] = worker
 		}
-		if len(p.RSSRETA) == 0 {
-			continue
-		}
+		indexWorker[name] = make([]int32, len(p.RSSRETA))
 		for idx, q := range p.RSSRETA {
 			if q >= n {
 				return fmt.Errorf("steer: port %q rss_reta[%d] names queue %d; only %d receive queues exist", name, idx, q, n)
 			}
+			got := queueWorker[q]
+			indexWorker[name][idx] = got
 			if len(s.Workers) == 0 {
 				continue
 			}
 			slot := int(s.WorkerOf[idx])
 			want := int64(s.Workers[slot].ID)
-			mod := readers[name][q]
-			got := int64(taskWorker[mod])
-			if got != want {
+			if int64(got) != want {
 				return fmt.Errorf("steer: port %q rss_reta[%d] reaches queue %d on worker %d; -steer-workers puts index %d on worker %d",
 					name, idx, q, got, idx, want)
+			}
+		}
+	}
+	if len(s.Workers) == 0 {
+		for idx := range indexWorker["n3"] {
+			if got, want := indexWorker["n3"][idx], indexWorker["n6"][idx]; got != want {
+				return fmt.Errorf("steer: n3 rss_reta[%d] reaches worker %d but n6 reaches worker %d", idx, got, want)
 			}
 		}
 	}
