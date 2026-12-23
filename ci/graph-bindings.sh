@@ -104,7 +104,7 @@ Loader.add_implicit_resolver(bool_tag, re.compile(r'^(true|false)$', re.I), 'tTf
 work = Path(sys.argv[1])
 for path in sorted((work / 'yaml').glob('*.yaml')):
     graph = yaml.load(path.read_text(), Loader=Loader)
-    pipeline = {k: graph[k] for k in ('ports', 'modules', 'connections') if k in graph}
+    pipeline = {k: graph[k] for k in ('ports', 'modules', 'connections', 'workers', 'traffic_classes', 'tasks') if k in graph}
     (work / 'json' / path.with_suffix('.json').name).write_text(json.dumps(pipeline))
 PY
 for graph in "$WORK/json/"*.json; do validate "$graph"; done
@@ -206,7 +206,7 @@ echo "graph-bindings: ok: exclusive meters on two workers refuse a REINJECT_DL c
 # Owner dispatch is a real packet path, not only a schema check: two Sources
 # set steer_owner 0 and 1 on workers 0 and 1, UpfOwnerDispatch sends local
 # packets on gate 0 and wrong-worker packets through the owner's Queue, and
-# TestLiveOwnerDispatch moves owner 0 live through the settings singleton.
+# TestLiveOwnerDispatch moves owner 0 while workers are paused.
 cat >"$WORK/owner-dispatch.yaml" <<'EOF'
 workers:
   - {wid: 0}
@@ -247,6 +247,6 @@ tasks:
 EOF
 bessd_apply "$WORK/owner-dispatch.yaml" || refused "the owner dispatch graph did not apply"
 UPF_BESS_TARGET=$SERVER "$GO" test "${GO_TEST_EXEC[@]}" ./internal/session -run '^TestLiveOwnerDispatch$' -count=1 -v
-echo "graph-bindings: ok: owner dispatch local bypass, Queue handoff and live owner move"
+echo "graph-bindings: ok: owner dispatch local bypass, Queue handoff and paused owner move"
 check_clean_shutdown "$BESSD_PID"
 BESSD_PID=

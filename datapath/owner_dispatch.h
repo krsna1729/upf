@@ -24,8 +24,10 @@
 // task runs on the owner worker and continues to the meter, so only the owner
 // meters the session's exclusive meter.
 //
-// The worker_of table is the "<name>/settings" singleton. A live write swaps
-// an immutable copy through an RCU pointer; workers read one copy per batch.
+// The worker_of table is the "<name>/settings" singleton. A write is refused
+// while a worker runs; the operator pauses workers, drains the handoff Queues,
+// then changes the table before resuming. A live move needs a grace-period
+// hold and is not enabled here. Workers read one immutable copy per batch.
 class UpfOwnerDispatch final : public Module {
  public:
   static const gate_idx_t kNumOGates = MAX_GATES;

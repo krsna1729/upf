@@ -1136,7 +1136,10 @@ chain for both directions and sets `worker_exclusive: true` on `mt_ul` and
 `mt_dl`; a direct-NIC-steered packet therefore takes no Queue handoff, while a
 packet on the wrong worker is handed off before metering. Shared meters omit
 owner dispatch and keep the locked meter path. The appliance targets do not
-consume the owner yet; their existing shared-meter path is unchanged.
+consume the owner yet; their existing shared-meter path is unchanged. An
+`UpfOwnerDispatch` settings write requires paused workers; drain its handoff
+`Queue`s before the write, and resume after it. A live index move needs a
+grace-period hold and is not enabled.
 
 With `-steer`, upfd checks the applied graph before it serves N4. The `n3` and
 `n6` PMDPort arguments must carry a multi-queue receive layout, an `rss_key`

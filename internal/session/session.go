@@ -345,11 +345,10 @@ type Direction struct {
 	// session's PDRs that a URR measures get one entry there, keyed by the
 	// ActionId the rule names, and the module counts what the chain forwards.
 	Counters string
-	// ResultOwnerAttr and ResultOwnerOffset name the PDR result field that
-	// carries the session's owner RETA index to UpfOwnerDispatch. Empty means
-	// the graph has no datapath owner field; the result keeps its base width.
-	ResultOwnerAttr   string
-	ResultOwnerOffset int
+	// ResultOwnerAttr names the PDR result field that carries the session's
+	// owner RETA index to UpfOwnerDispatch. Empty means the graph has no
+	// datapath owner field; the result keeps its base width.
+	ResultOwnerAttr string
 }
 
 // FTEIDEndpoint is a configured local GTP-U endpoint. Slice order is the

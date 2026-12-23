@@ -12,9 +12,8 @@ import (
 
 // TestLiveOwnerDispatch drives UpfOwnerDispatch on two workers. ci/graph-bindings.sh
 // applies a Source graph whose sources set steer_owner 0 and 1 on workers 0
-// and 1; the test updates the live worker_of table from [0,1] to [1,1] and
-// checks that the local path takes no Queue while a packet on the wrong worker
-// crosses the matching Queue.
+// and 1. It moves owner 0 from worker 0 to worker 1 while workers are paused,
+// then checks that owner 0 crosses q1 while owner 1 stays on its local gate 0.
 func TestLiveOwnerDispatch(t *testing.T) {
 	target := os.Getenv("UPF_BESS_TARGET")
 	if target == "" {
@@ -76,6 +75,7 @@ func TestLiveOwnerDispatch(t *testing.T) {
 	if err := sdk.PauseWorkers(ctx); err != nil {
 		t.Fatalf("pausing workers: %v", err)
 	}
+	owner0Before := gate("own", "0")
 	if q0, dq0 := queueStatus("q0"); q0 != 0 || dq0 != 0 {
 		t.Fatalf("owner0/worker0 local path enqueued q0: enqueued=%d dequeued=%d", q0, dq0)
 	}
@@ -89,11 +89,9 @@ func TestLiveOwnerDispatch(t *testing.T) {
 		t.Fatalf("local run emitted %v packets on handoff gate 2", g)
 	}
 
-	// Move owner index 0 to worker 1 while the workers run. Worker 0's
-	// owner0 stream must cross gate 2 into q1; q0 must stay empty.
-	if err := sdk.ResumeWorkers(ctx); err != nil {
-		t.Fatalf("resuming workers: %v", err)
-	}
+	// Move owner index 0 to worker 1 with workers paused and both handoff
+	// queues empty. Worker 0's owner0 stream must cross gate 2 into q1; q0
+	// must stay empty and worker 1's owner1 stream must remain local.
 	if err := client.Apply(ctx, bess.Change{
 		Resource: "own/settings",
 		Value: bess.Fields(struct {
@@ -101,6 +99,9 @@ func TestLiveOwnerDispatch(t *testing.T) {
 		}{WorkerOf: []uint32{1, 1}}),
 	}); err != nil {
 		t.Fatalf("moving owner 0 to worker 1: %v", err)
+	}
+	if err := sdk.ResumeWorkers(ctx); err != nil {
+		t.Fatalf("resuming workers after the move: %v", err)
 	}
 	waitUntil(t, func() bool {
 		enqueued, dequeued := queueStatus("q1")
@@ -113,6 +114,10 @@ func TestLiveOwnerDispatch(t *testing.T) {
 	}
 	if q0, iq0 := queueStatus("q0"); q0 != 0 || iq0 != 0 {
 		t.Fatalf("owner0's handoff reached q0 instead of q1: enqueued=%d dequeued=%d", q0, iq0)
+	}
+	if gate("own", "0") <= owner0Before {
+		t.Fatalf("owner1's local path stopped emitting on gate 0 after owner0 moved: before=%v after=%v",
+			owner0Before, gate("own", "0"))
 	}
 	if q1, dq1 := queueStatus("q1"); q1 == 0 || dq1 == 0 {
 		t.Fatalf("q1 did not carry owner0's handoff: enqueued=%d dequeued=%d", q1, dq1)

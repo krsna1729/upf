@@ -272,51 +272,45 @@ func validateOwnerDispatch(g bess.Graph, s *Steer, indexWorker map[string][]int3
 		if d.down {
 			base += 4
 		}
-		if _, _, err := pdrResultOwner(pdr, base); err != nil {
+		attr, _, err := pdrResultOwner(pdr, base)
+		if err != nil {
 			return err
 		}
-		if attr, _, _ := pdrResultOwner(pdr, base); attr == "" {
+		if attr == "" {
 			return fmt.Errorf("steer: %s is worker_exclusive but %s has no steer_owner result field", d.meter, d.pdr)
 		}
-		var owner *bess.GraphModule
-		for i := range owners {
-			for _, e := range g.Connections {
-				if e.Upstream == d.pdr && e.Downstream == owners[i].Name {
-					owner = &owners[i]
-					break
-				}
-			}
-			if owner != nil {
-				break
-			}
+		ownerName, ok := downstreamAt(g, d.pdr, 0)
+		if !ok {
+			return fmt.Errorf("steer: %s gate 0 does not feed an UpfOwnerDispatch module", d.pdr)
 		}
-		if owner == nil {
-			return fmt.Errorf("steer: %s does not feed an UpfOwnerDispatch module", d.pdr)
+		owner, ok := modules[ownerName]
+		if !ok || owner.Class != "UpfOwnerDispatch" {
+			return fmt.Errorf("steer: %s gate 0 feeds %q; want UpfOwnerDispatch", d.pdr, ownerName)
 		}
-		if _, ok := downstreamAt(g, owner.Name, 0); !ok {
-			return fmt.Errorf("steer: %s has no local output gate 0", owner.Name)
+		if to, ok := downstreamAt(g, ownerName, 0); !ok {
+			return fmt.Errorf("steer: %s has no local output gate 0", ownerName)
+		} else if to != d.meter {
+			return fmt.Errorf("steer: %s gate 0 leads to %q; want %s", ownerName, to, d.meter)
 		}
-		if to, _ := downstreamAt(g, owner.Name, 0); to != d.meter {
-			return fmt.Errorf("steer: %s gate 0 leads to %q; want %s", owner.Name, to, d.meter)
-		}
-		workers, err := ownerWorkerOf(*owner, n)
+		workers, err := ownerWorkerOf(owner, n)
 		if err != nil {
 			return err
 		}
 		seen := map[uint32]bool{}
+		queues := map[string]uint32{}
 		for _, worker := range workers {
 			if seen[worker] {
 				continue
 			}
 			seen[worker] = true
 			gate := uint32(worker + 1)
-			queue, ok := downstreamAt(g, owner.Name, gate)
+			queue, ok := downstreamAt(g, ownerName, gate)
 			if !ok {
-				return fmt.Errorf("steer: %s has no handoff gate %d for worker %d", owner.Name, gate, worker)
+				return fmt.Errorf("steer: %s has no handoff gate %d for worker %d", ownerName, gate, worker)
 			}
 			q, ok := modules[queue]
 			if !ok || q.Class != "Queue" {
-				return fmt.Errorf("steer: %s gate %d leads to %q; want a Queue for worker %d", owner.Name, gate, queue, worker)
+				return fmt.Errorf("steer: %s gate %d leads to %q; want a Queue for worker %d", ownerName, gate, queue, worker)
 			}
 			gotWorker, ok := taskWorker(queue)
 			if !ok {
@@ -328,6 +322,32 @@ func validateOwnerDispatch(g bess.Graph, s *Steer, indexWorker map[string][]int3
 			if to, _ := downstreamAt(g, queue, 0); to != d.meter {
 				return fmt.Errorf("steer: handoff Queue %s leads to %q; want %s", queue, to, d.meter)
 			}
+			queues[queue] = gate
+		}
+		for _, e := range g.Connections {
+			if gate, ok := queues[e.Downstream]; ok {
+				if e.Upstream != ownerName || e.OGate != gate {
+					return fmt.Errorf("steer: handoff Queue %s has input from %s gate %d; want only %s gate %d",
+						e.Downstream, e.Upstream, e.OGate, ownerName, gate)
+				}
+			}
+			if e.Downstream != d.meter {
+				continue
+			}
+			if e.Upstream == ownerName {
+				if e.OGate != 0 {
+					return fmt.Errorf("steer: %s gate %d feeds %s; want gate 0", ownerName, e.OGate, d.meter)
+				}
+				continue
+			}
+			if _, ok := queues[e.Upstream]; ok {
+				if e.OGate != 0 {
+					return fmt.Errorf("steer: handoff Queue %s gate %d feeds %s; want gate 0", e.Upstream, e.OGate, d.meter)
+				}
+				continue
+			}
+			return fmt.Errorf("steer: %s has input from %s gate %d; an exclusive meter may only receive from %s gate 0 or its handoff Queues",
+				d.meter, e.Upstream, e.OGate, ownerName)
 		}
 	}
 	return nil

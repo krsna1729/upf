@@ -17,7 +17,7 @@
 using bess::utils::be32_t;
 
 const ResourceTables UpfOwnerDispatch::resource_tables = {
-    ResourceTable::Singleton<upf::pb::UpfOwnerDispatchSettings>("settings"),
+    ResourceTable::Singleton<upf::pb::UpfOwnerDispatchSettings>("settings", true),
 };
 
 std::expected<std::unique_ptr<const UpfOwnerDispatch::Settings>, std::string>
@@ -80,7 +80,7 @@ CommandResponse UpfOwnerDispatch::Init(const upf::pb::UpfOwnerDispatchArg &arg) 
         }
         return value;
       },
-      nullptr);
+      [this] { return HasRunningWorker(); });
   if (!registered) {
     return CommandFailure(EEXIST, "%s", registered.error().c_str());
   }

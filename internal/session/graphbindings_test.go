@@ -3,6 +3,7 @@
 package session
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/krsna1729/upf/internal/bess"
 	"github.com/krsna1729/upf/internal/routing"
+	"github.com/krsna1729/upf/internal/steer"
 )
 
 // TestGraphBindings runs in ci/graph-bindings.sh against an empty daemon. The
@@ -113,6 +115,24 @@ func TestGraphBindings(t *testing.T) {
 			}
 			if binding.Target != want.target {
 				t.Errorf("target = %s, want %s", binding.Target, want.target)
+			}
+			if name == "upf-steer" {
+				key, err := base64.StdEncoding.DecodeString("bVpW2iVbDsJBZyU9Q6OPsNDKK8uuezC0d8sto4Aw8gxqQrc7vqwB+g==")
+				if err != nil {
+					t.Fatal(err)
+				}
+				workerOf := make([]uint16, 128)
+				for i := 64; i < len(workerOf); i++ {
+					workerOf[i] = 1
+				}
+				s := &Steer{
+					Hash:     steer.Hash{Key: key, IndexBits: 7, V4Offset: 4, V6Offset: 16, V6PrefixBits: 64, TEIDOffset: 8},
+					Workers:  []SteerWorker{{ID: 0, Weight: 1}, {ID: 1, Weight: 1}},
+					WorkerOf: workerOf,
+				}
+				if err := ValidateSteerGraph(manifest, s); err != nil {
+					t.Fatalf("the shipped upf-steer manifest failed steering validation: %v", err)
+				}
 			}
 			roles := strings.Fields(want.roles)
 			var got []string

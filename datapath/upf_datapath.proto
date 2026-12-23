@@ -227,9 +227,10 @@ message UpfOwnerDispatchArg {
   repeated uint32 worker_of = 2;
 }
 
-// UpfOwnerDispatchSettings is the live "<module>/settings" singleton, written
-// when an index moves to another worker. It is the worker_of table alone;
-// owner_attr is fixed at module initialization.
+// UpfOwnerDispatchSettings is the "<module>/settings" singleton, written when
+// an index moves to another worker. It is the worker_of table alone; owner_attr
+// is fixed at module initialization. The write requires paused workers with
+// the handoff Queues drained; a live move needs the grace-period hold.
 message UpfOwnerDispatchSettings {
   repeated uint32 worker_of = 1;
 }

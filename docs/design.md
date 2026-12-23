@@ -305,7 +305,9 @@ owner index through `worker_of` and hands a non-owner packet to the owner's
 `Queue` before the meter; `upfd` checks that an exclusive meter has that path
 and its handoff queues, so the shipped steering graph can re-inject safely.
 Buffering still releases on the releasing worker and is not routed through owner
-dispatch, so a graph with exclusive `mt_dl` must not buffer.
+dispatch, so a graph with exclusive `mt_dl` must not buffer. Changing
+`worker_of` requires paused workers with the handoff queues drained; live moves
+await the grace-period hold protocol.
 
 The counterpoint is NAT, where a shared table is the multi-worker mode by *decision*
 rather than by default: a binding cannot be partitioned at all -- the rewrite changes

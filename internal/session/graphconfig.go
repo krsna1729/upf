@@ -198,7 +198,7 @@ func bindGraph(g bess.Graph, modules map[string]bess.GraphModule) (Config, Bindi
 		if d.pdr == rolePDRDown {
 			base += 4
 		}
-		if d.dir.ResultOwnerAttr, d.dir.ResultOwnerOffset, err = pdrResultOwner(pdr, base); err != nil {
+		if d.dir.ResultOwnerAttr, _, err = pdrResultOwner(pdr, base); err != nil {
 			return Config{}, b, err
 		}
 		d.dir.PDRTable = d.pdr
