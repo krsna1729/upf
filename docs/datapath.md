@@ -1127,6 +1127,17 @@ a queue on one worker, both directions of the session go to that worker. Tier 2
 and Tier 3 sessions can reach more than one worker. This changes only the
 identifiers upfd allocates; the packet path does not read the owner until the
 datapath steering work lands.
+
+With `-steer`, upfd checks the applied graph before it serves N4. The `n3` and
+`n6` PMDPort arguments must carry a multi-queue receive layout, an `rss_key`
+equal to the `-steer` key, a non-zero `rss_hf`, and one `QueueInc` per receive
+queue with an explicit task worker placement, either directly or through a
+traffic class chain pinned to a worker. Each port's `rss_reta` must have
+`1<<index-bits` entries and name a queue below the receive-queue count; with
+`-steer-workers`, it must also map every index to the worker that
+`-steer-workers` names, and without the layout the `n3` and `n6` tables must
+reach the same worker for every index. A mismatch stops upfd instead of
+letting the allocator and the NIC disagree.
 `index-bits` leaves `32-index-bits` TEID bits for pool slots, so upfd refuses
 a graph whose F-TEID capacity exceeds that slot space.
 

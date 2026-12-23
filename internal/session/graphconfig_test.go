@@ -66,7 +66,7 @@ var testArgType = func() protoreflect.MessageDescriptor {
 				field("session", 11, msg, ".t.Sub"), field("meter", 12, msg, ".t.Sub"),
 				field("tunnel_attr", 13, str, ""), field("counters", 14, msg, ".t.Sub"),
 				field("decap", 15, msg, ".t.Sub"), field("atsss", 16, msg, ".t.Sub"),
-				field("router", 17, msg, ".t.Router")}},
+				field("router", 17, msg, ".t.Router"), field("qid", 18, u32, "")}},
 		},
 	}, nil)
 	if err != nil {

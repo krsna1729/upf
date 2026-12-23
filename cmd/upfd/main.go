@@ -342,6 +342,9 @@ func run() error {
 					steerHash.IndexBits, uint64(1)<<uint(32-steerHash.IndexBits), maxTEIDs)
 			}
 			graph.Steer = &session.Steer{Hash: *steerHash, Workers: steerWorkers, WorkerOf: steerWorkerOf}
+			if err := session.ValidateSteerGraph(applied, graph.Steer); err != nil {
+				return fmt.Errorf("-steer: %w", err)
+			}
 			binding = binding.WithSteer(graph.Steer)
 			reportSteering(log, *steerHash, graph.Instances)
 			if len(steerWorkers) != 0 {
