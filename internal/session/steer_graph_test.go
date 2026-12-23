@@ -95,7 +95,8 @@ func TestValidateSteerGraphResolvesTrafficClassPlacement(t *testing.T) {
 	}
 	g.TrafficClasses = []bess.GraphTrafficClass{
 		{Name: "class0", WID: 0},
-		{Name: "class1", Parent: "root", WID: -1},
+		// A child's own wid is ignored; its root's wid 1 wins.
+		{Name: "class1", Parent: "root", WID: 0},
 		{Name: "root", WID: 1},
 	}
 	if err := ValidateSteerGraph(g, s); err != nil {

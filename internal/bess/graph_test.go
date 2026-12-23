@@ -4,6 +4,7 @@ package bess
 
 import (
 	"bytes"
+	"encoding/json"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -13,6 +14,29 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
 )
+
+func TestGraphManifestCarriesTrafficClasses(t *testing.T) {
+	var m graphManifest
+	data := []byte(`{"ports":[{"name":"n3","driver":"PMDPort","num_rx_queues":2}],` +
+		`"workers":[{"wid":0},{"wid":1}],` +
+		`"traffic_classes":[{"name":"root","wid":1},{"name":"child","parent":"root"}],` +
+		`"tasks":[{"module":"q0","wid":0},{"module":"q1","parent":"child"}]}`)
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Ports) != 1 || m.Ports[0].NumRxQueues != 2 {
+		t.Fatalf("ports = %+v", m.Ports)
+	}
+	if len(m.Workers) != 2 || len(m.TrafficClasses) != 2 || len(m.Tasks) != 2 {
+		t.Fatalf("manifest = %+v", m)
+	}
+	if m.TrafficClasses[1].Name != "child" || m.TrafficClasses[1].Parent != "root" {
+		t.Fatalf("traffic classes = %+v", m.TrafficClasses)
+	}
+	if m.Tasks[1].Parent != "child" || m.Tasks[1].WID != nil {
+		t.Fatalf("tasks = %+v", m.Tasks)
+	}
+}
 
 func TestPortRSSReadsExplicitPMDConfiguration(t *testing.T) {
 	opt := descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum()

@@ -102,8 +102,11 @@ func ValidateSteerGraph(g bess.Graph, s *Steer) error {
 				if !ok {
 					return 0, false
 				}
-				if class.WID >= 0 {
-					return class.WID, true
+				if class.Parent == "" {
+					if class.WID >= 0 {
+						return class.WID, true
+					}
+					return 0, false
 				}
 				parent = class.Parent
 			}

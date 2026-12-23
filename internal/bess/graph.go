@@ -153,42 +153,44 @@ func (c *Client) argFrom(a *anypb.Any) (protoreflect.Message, error) {
 	return m.ProtoReflect(), nil
 }
 
+type graphManifest struct {
+	Ports []struct {
+		Name, Driver string
+		NumRxQueues  uint32 `json:"num_rx_queues"`
+		NumTxQueues  uint32 `json:"num_tx_queues"`
+		Arg          json.RawMessage
+	}
+	Modules []struct {
+		Name, Mclass string
+		Arg          json.RawMessage
+	}
+	Connections []struct {
+		Upstream, Downstream string
+		Ogate                uint32
+	}
+	Workers []struct {
+		WID  int32  `json:"wid"`
+		Core *int32 `json:"core"`
+	}
+	TrafficClasses []struct {
+		Name   string `json:"name"`
+		Parent string `json:"parent"`
+		WID    int32  `json:"wid"`
+	} `json:"traffic_classes"`
+	Tasks []struct {
+		Module string `json:"module"`
+		Task   uint32 `json:"task"`
+		Parent string `json:"parent"`
+		WID    *int32 `json:"wid"`
+	}
+}
+
 // GraphFromJSON reads a manifest's ports, modules and connections, given as
 // JSON in the manifest's own field names, typing each argument the way the
 // daemon would: by the init_arg_type its schema names for the class or driver.
 // It applies nothing, so the result has no capacities.
 func (c *Client) GraphFromJSON(ctx context.Context, data []byte) (Graph, error) {
-	var manifest struct {
-		Ports []struct {
-			Name, Driver string
-			NumRxQueues  uint32 `json:"num_rx_queues"`
-			NumTxQueues  uint32 `json:"num_tx_queues"`
-			Arg          json.RawMessage
-		}
-		Modules []struct {
-			Name, Mclass string
-			Arg          json.RawMessage
-		}
-		Connections []struct {
-			Upstream, Downstream string
-			Ogate                uint32
-		}
-		Workers []struct {
-			WID  int32  `json:"wid"`
-			Core *int32 `json:"core"`
-		}
-		TrafficClasses []struct {
-			Name   string `json:"name"`
-			Parent string `json:"parent"`
-			WID    int32  `json:"wid"`
-		}
-		Tasks []struct {
-			Module string `json:"module"`
-			Task   uint32 `json:"task"`
-			Parent string `json:"parent"`
-			WID    *int32 `json:"wid"`
-		}
-	}
+	var manifest graphManifest
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		return Graph{}, fmt.Errorf("bess: manifest: %w", err)
 	}
