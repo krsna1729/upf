@@ -39,8 +39,8 @@ func ValidateSteerGraph(g bess.Graph, s *Steer) error {
 		if !bytes.Equal(p.RSSKey, s.Hash.Key) {
 			return fmt.Errorf("steer: port %q rss_key does not match the -steer key", name)
 		}
-		if p.RSSHF == 0 {
-			return fmt.Errorf("steer: port %q needs a non-zero rss_hf in the manifest", name)
+		if err := validateSteerRSSHF(name, p.RSSHF, s); err != nil {
+			return err
 		}
 		if len(p.RSSRETA) != 1<<uint(s.Hash.IndexBits) {
 			return fmt.Errorf("steer: port %q rss_reta has %d entries; want %d for -steer index-bits=%d",
@@ -156,5 +156,226 @@ func ValidateSteerGraph(g bess.Graph, s *Steer) error {
 			}
 		}
 	}
+	return validateOwnerDispatch(g, s, indexWorker, taskWorker)
+}
+
+const (
+	rssIPv4      uint64 = 1 << 2
+	rssIPv6      uint64 = 1 << 8
+	rssGTPU      uint64 = 1 << 23
+	rssL3DstOnly uint64 = 1 << 62
+)
+
+// validateSteerRSSHF enforces the per-direction affinity contract that the
+// steering predictor implements: N3 hashes the GTP-U TEID, and N6 hashes only
+// the destination L3 address, masking IPv6 to the configured prefix.
+func validateSteerRSSHF(name string, hf uint64, s *Steer) error {
+	switch name {
+	case "n3":
+		if hf != rssGTPU {
+			return fmt.Errorf("steer: port n3 rss_hf %#x must be RTE_ETH_RSS_GTPU (%#x) for TEID affinity; an outer-tuple hash gives no UPF affinity",
+				hf, rssGTPU)
+		}
+	case "n6":
+		want := rssIPv4 | rssIPv6 | rssL3DstOnly
+		if bit, ok := rssPrefixBit(s.Hash.V6PrefixBits); ok {
+			want |= bit
+		}
+		if hf != want {
+			return fmt.Errorf("steer: port n6 rss_hf %#x must be destination-only IPv4/IPv6 with L3_PRE%d (%#x); an outer-tuple or source hash gives no UPF affinity",
+				hf, s.Hash.V6PrefixBits, want)
+		}
+	}
 	return nil
+}
+
+func rssPrefixBit(bits int) (uint64, bool) {
+	switch bits {
+	case 32:
+		return 1 << 57, true
+	case 40:
+		return 1 << 56, true
+	case 48:
+		return 1 << 55, true
+	case 56:
+		return 1 << 54, true
+	case 64:
+		return 1 << 53, true
+	case 96:
+		return 1 << 52, true
+	case 128:
+		return 0, false
+	}
+	return 0, false
+}
+
+// validateOwnerDispatch checks the graph's UpfOwnerDispatch wiring when the
+// graph carries owner dispatch, and refuses worker-exclusive meters without
+// it. Without a worker-exclusive meter, owner dispatch is optional but its
+// table must still agree with the RETA layout.
+func validateOwnerDispatch(g bess.Graph, s *Steer, indexWorker map[string][]int32,
+	taskWorker func(string) (int32, bool)) error {
+	modules := make(map[string]bess.GraphModule, len(g.Modules))
+	var owners []bess.GraphModule
+	var exclusive []string
+	for _, m := range g.Modules {
+		modules[m.Name] = m
+		switch m.Class {
+		case "UpfOwnerDispatch":
+			owners = append(owners, m)
+		case "Meter":
+			if argBool(m.Arg, "worker_exclusive") {
+				exclusive = append(exclusive, m.Name)
+			}
+		}
+	}
+	n := 1 << uint(s.Hash.IndexBits)
+	for _, m := range owners {
+		if attr := argString(m.Arg, "owner_attr"); attr != "" && attr != "steer_owner" {
+			return fmt.Errorf("steer: %s owner_attr %q must be steer_owner", m.Name, attr)
+		}
+		workers, err := ownerWorkerOf(m, n)
+		if err != nil {
+			return err
+		}
+		for idx, worker := range workers {
+			if got := indexWorker["n3"][idx]; int64(worker) != int64(got) {
+				return fmt.Errorf("steer: %s worker_of[%d] = worker %d but the RETA puts index %d on worker %d",
+					m.Name, idx, worker, idx, got)
+			}
+		}
+	}
+	if len(exclusive) == 0 {
+		return nil
+	}
+	if len(owners) == 0 {
+		return fmt.Errorf("steer: meter %s is worker_exclusive but the graph has no UpfOwnerDispatch module", exclusive[0])
+	}
+
+	type direction struct {
+		name, pdr, meter string
+		down             bool
+	}
+	for _, d := range []direction{
+		{name: "uplink", pdr: rolePDRUp, meter: roleMetersUp},
+		{name: "downlink", pdr: rolePDRDown, meter: roleMetersDown, down: true},
+	} {
+		meter, ok := modules[d.meter]
+		if !ok || !argBool(meter.Arg, "worker_exclusive") {
+			continue
+		}
+		pdr, ok := modules[d.pdr]
+		if !ok {
+			return fmt.Errorf("steer: %s meter is worker_exclusive but graph has no %s table", d.name, d.pdr)
+		}
+		base := resultSize
+		if d.down {
+			base += 4
+		}
+		attr, _, err := pdrResultOwner(pdr, base)
+		if err != nil {
+			return err
+		}
+		if attr == "" {
+			return fmt.Errorf("steer: %s is worker_exclusive but %s has no steer_owner result field", d.meter, d.pdr)
+		}
+		ownerName, ok := downstreamAt(g, d.pdr, 0)
+		if !ok {
+			return fmt.Errorf("steer: %s gate 0 does not feed an UpfOwnerDispatch module", d.pdr)
+		}
+		owner, ok := modules[ownerName]
+		if !ok || owner.Class != "UpfOwnerDispatch" {
+			return fmt.Errorf("steer: %s gate 0 feeds %q; want UpfOwnerDispatch", d.pdr, ownerName)
+		}
+		if to, ok := downstreamAt(g, ownerName, 0); !ok {
+			return fmt.Errorf("steer: %s has no local output gate 0", ownerName)
+		} else if to != d.meter {
+			return fmt.Errorf("steer: %s gate 0 leads to %q; want %s", ownerName, to, d.meter)
+		}
+		workers, err := ownerWorkerOf(owner, n)
+		if err != nil {
+			return err
+		}
+		seen := map[uint32]bool{}
+		queues := map[string]uint32{}
+		for _, worker := range workers {
+			if seen[worker] {
+				continue
+			}
+			seen[worker] = true
+			gate := uint32(worker + 1)
+			queue, ok := downstreamAt(g, ownerName, gate)
+			if !ok {
+				return fmt.Errorf("steer: %s has no handoff gate %d for worker %d", ownerName, gate, worker)
+			}
+			q, ok := modules[queue]
+			if !ok || q.Class != "Queue" {
+				return fmt.Errorf("steer: %s gate %d leads to %q; want a Queue for worker %d", ownerName, gate, queue, worker)
+			}
+			gotWorker, ok := taskWorker(queue)
+			if !ok {
+				return fmt.Errorf("steer: handoff Queue %s has no explicit worker task placement", queue)
+			}
+			if int64(gotWorker) != int64(worker) {
+				return fmt.Errorf("steer: handoff Queue %s runs on worker %d; want worker %d", queue, gotWorker, worker)
+			}
+			if to, _ := downstreamAt(g, queue, 0); to != d.meter {
+				return fmt.Errorf("steer: handoff Queue %s leads to %q; want %s", queue, to, d.meter)
+			}
+			queues[queue] = gate
+		}
+		for _, e := range g.Connections {
+			if gate, ok := queues[e.Downstream]; ok {
+				if e.Upstream != ownerName || e.OGate != gate {
+					return fmt.Errorf("steer: handoff Queue %s has input from %s gate %d; want only %s gate %d",
+						e.Downstream, e.Upstream, e.OGate, ownerName, gate)
+				}
+			}
+			if e.Downstream != d.meter {
+				continue
+			}
+			if e.Upstream == ownerName {
+				if e.OGate != 0 {
+					return fmt.Errorf("steer: %s gate %d feeds %s; want gate 0", ownerName, e.OGate, d.meter)
+				}
+				continue
+			}
+			if _, ok := queues[e.Upstream]; ok {
+				if e.OGate != 0 {
+					return fmt.Errorf("steer: handoff Queue %s gate %d feeds %s; want gate 0", e.Upstream, e.OGate, d.meter)
+				}
+				continue
+			}
+			return fmt.Errorf("steer: %s has input from %s gate %d; an exclusive meter may only receive from %s gate 0 or its handoff Queues",
+				d.meter, e.Upstream, e.OGate, ownerName)
+		}
+	}
+	return nil
+}
+
+func ownerWorkerOf(m bess.GraphModule, n int) ([]uint32, error) {
+	list := argList(m.Arg, "worker_of")
+	if list == nil || list.Len() == 0 {
+		return nil, fmt.Errorf("steer: %s needs a non-empty worker_of table", m.Name)
+	}
+	if list.Len() != n {
+		return nil, fmt.Errorf("steer: %s worker_of has %d entries; want %d", m.Name, list.Len(), n)
+	}
+	workers := make([]uint32, list.Len())
+	for i := range list.Len() {
+		workers[i] = uint32(list.Get(i).Uint())
+		if workers[i] >= 64 {
+			return nil, fmt.Errorf("steer: %s worker_of[%d] = worker %d; worker ids must be below 64", m.Name, i, workers[i])
+		}
+	}
+	return workers, nil
+}
+
+func downstreamAt(g bess.Graph, upstream string, gate uint32) (string, bool) {
+	for _, e := range g.Connections {
+		if e.Upstream == upstream && e.OGate == gate {
+			return e.Downstream, true
+		}
+	}
+	return "", false
 }

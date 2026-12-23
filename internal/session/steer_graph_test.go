@@ -5,6 +5,7 @@ package session
 import (
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,9 +31,13 @@ func steerGraphTestConfig() *Steer {
 func steerGraphTestManifest(t *testing.T, key []byte) bess.Graph {
 	t.Helper()
 	port := func(name string) bess.GraphPort {
+		hf := uint64(1 << 23) // RTE_ETH_RSS_GTPU
+		if name == "n6" {
+			hf = 1<<2 | 1<<8 | 1<<53 | 1<<62 // IPv4|IPv6|L3_PRE64|L3_DST_ONLY
+		}
 		return bess.GraphPort{
 			Name: name, Driver: "PMDPort", NumRxQueues: 2,
-			RSSKey: append([]byte(nil), key...), RSSHF: 0x10,
+			RSSKey: append([]byte(nil), key...), RSSHF: hf,
 			RSSRETA: []uint32{0, 1},
 		}
 	}
@@ -124,8 +129,18 @@ func TestValidateSteerGraphRefusesMismatches(t *testing.T) {
 		},
 		{
 			name: "missing rss_hf",
-			want: "non-zero rss_hf",
+			want: "rss_hf 0x0 must be destination-only",
 			edit: func(g *bess.Graph) { g.Ports[1].RSSHF = 0 },
+		},
+		{
+			name: "n3 outer tuple rss",
+			want: "must be RTE_ETH_RSS_GTPU",
+			edit: func(g *bess.Graph) { g.Ports[0].RSSHF = 1 << 2 },
+		},
+		{
+			name: "n6 source rss",
+			want: "destination-only IPv4/IPv6",
+			edit: func(g *bess.Graph) { g.Ports[1].RSSHF |= 1 << 63 },
 		},
 		{
 			name: "single receive queue",
@@ -190,6 +205,146 @@ func TestValidateSteerGraphRefusesMismatches(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			g := steerGraphTestManifest(t, s.Hash.Key)
+			tc.edit(&g)
+			err := ValidateSteerGraph(g, s)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ValidateSteerGraph = %v, want error containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestValidateSteerGraphRefusesExclusiveMeterWithoutOwnerDispatch(t *testing.T) {
+	s := steerGraphTestConfig()
+	g := steerGraphTestManifest(t, s.Hash.Key)
+	g.Modules = append(g.Modules, bess.GraphModule{
+		Name: "mt_ul", Class: "Meter",
+		Arg: testArg(t, `{"worker_exclusive":true}`),
+	})
+	err := ValidateSteerGraph(g, s)
+	if err == nil || !strings.Contains(err.Error(), "has no UpfOwnerDispatch module") {
+		t.Fatalf("ValidateSteerGraph = %v, want the missing owner dispatch refusal", err)
+	}
+}
+
+func TestValidateSteerGraphChecksOwnerDispatchMapping(t *testing.T) {
+	s := steerGraphTestConfig()
+	g := steerGraphTestManifest(t, s.Hash.Key)
+	g.Modules = append(g.Modules, bess.GraphModule{
+		Name: "own_ul", Class: "UpfOwnerDispatch",
+		Arg: testArg(t, `{"owner_attr":"steer_owner","worker_of":[1,0]}`),
+	})
+	err := ValidateSteerGraph(g, s)
+	if err == nil || !strings.Contains(err.Error(), "worker_of[0] = worker 1") {
+		t.Fatalf("ValidateSteerGraph = %v, want the owner table mismatch", err)
+	}
+}
+
+func steerGraphWithExclusiveOwner(t *testing.T) (bess.Graph, *Steer) {
+	t.Helper()
+	s := steerGraphTestConfig()
+	g := steerGraphTestManifest(t, s.Hash.Key)
+	wid := func(v int32) *int32 { return &v }
+	g.Modules = append(g.Modules,
+		bess.GraphModule{Name: "pdr_ul", Class: "WildcardMatch",
+			Arg: testArg(t, `{"result_fields":[{"attr_name":"steer_owner","value_offset":24,"num_bytes":4}]}`)},
+		bess.GraphModule{Name: "mt_ul", Class: "Meter",
+			Arg: testArg(t, `{"worker_exclusive":true}`)},
+		bess.GraphModule{Name: "own_ul", Class: "UpfOwnerDispatch",
+			Arg: testArg(t, `{"owner_attr":"steer_owner","worker_of":[0,1]}`)},
+		bess.GraphModule{Name: "q0", Class: "Queue"},
+		bess.GraphModule{Name: "q1", Class: "Queue"},
+	)
+	g.Tasks = append(g.Tasks,
+		bess.GraphTask{Module: "q0", WID: wid(0)},
+		bess.GraphTask{Module: "q1", WID: wid(1)},
+	)
+	g.Connections = append(g.Connections,
+		bess.GraphConnection{Upstream: "pdr_ul", Downstream: "own_ul"},
+		bess.GraphConnection{Upstream: "own_ul", Downstream: "mt_ul"},
+		bess.GraphConnection{Upstream: "own_ul", Downstream: "q0", OGate: 1},
+		bess.GraphConnection{Upstream: "own_ul", Downstream: "q1", OGate: 2},
+		bess.GraphConnection{Upstream: "q0", Downstream: "mt_ul"},
+		bess.GraphConnection{Upstream: "q1", Downstream: "mt_ul"},
+	)
+	return g, s
+}
+
+func TestValidateSteerGraphAcceptsWiredOwnerDispatch(t *testing.T) {
+	g, s := steerGraphWithExclusiveOwner(t)
+	if err := ValidateSteerGraph(g, s); err != nil {
+		t.Fatalf("ValidateSteerGraph: %v", err)
+	}
+}
+
+func TestValidateSteerGraphRefusesMeterBypasses(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want string
+		edit func(*bess.Graph)
+	}{
+		{
+			name: "pdr bypasses owner dispatch",
+			want: "want UpfOwnerDispatch",
+			edit: func(g *bess.Graph) {
+				g.Connections = []bess.GraphConnection{
+					{Upstream: "pdr_ul", Downstream: "mt_ul"},
+					{Upstream: "own_ul", Downstream: "mt_ul"},
+					{Upstream: "own_ul", Downstream: "q0", OGate: 1},
+					{Upstream: "own_ul", Downstream: "q1", OGate: 2},
+					{Upstream: "q0", Downstream: "mt_ul"},
+					{Upstream: "q1", Downstream: "mt_ul"},
+				}
+			},
+		},
+		{
+			name: "extra meter input",
+			want: "has input from pdr_ul",
+			edit: func(g *bess.Graph) {
+				g.Connections = append(g.Connections, bess.GraphConnection{Upstream: "pdr_ul", Downstream: "mt_ul", OGate: 1})
+			},
+		},
+		{
+			name: "extra queue input",
+			want: "has input from pdr_ul",
+			edit: func(g *bess.Graph) {
+				g.Connections = append(g.Connections, bess.GraphConnection{Upstream: "pdr_ul", Downstream: "q0", OGate: 1})
+			},
+		},
+		{
+			name: "missing handoff gate",
+			want: "has no handoff gate 2",
+			edit: func(g *bess.Graph) {
+				g.Connections = slices.DeleteFunc(g.Connections, func(c bess.GraphConnection) bool {
+					return c.Upstream == "own_ul" && c.Downstream == "q1"
+				})
+			},
+		},
+		{
+			name: "wrong queue worker",
+			want: "runs on worker 0; want worker 1",
+			edit: func(g *bess.Graph) {
+				for i := range g.Tasks {
+					if g.Tasks[i].Module == "q1" && g.Tasks[i].WID != nil {
+						g.Tasks[i].WID = steerPtrInt32(0)
+					}
+				}
+			},
+		},
+		{
+			name: "queue leads elsewhere",
+			want: "leads to",
+			edit: func(g *bess.Graph) {
+				for i := range g.Connections {
+					if g.Connections[i].Upstream == "q1" && g.Connections[i].Downstream == "mt_ul" {
+						g.Connections[i].Downstream = "own_ul"
+					}
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, s := steerGraphWithExclusiveOwner(t)
 			tc.edit(&g)
 			err := ValidateSteerGraph(g, s)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {

@@ -41,6 +41,10 @@ var testArgType = func() protoreflect.MessageDescriptor {
 	)
 	fields := field("fields", 1, msg, ".t.Field")
 	fields.Label = descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum()
+	workerOf := field("worker_of", 21, u32, "")
+	workerOf.Label = descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum()
+	resultFields := field("result_fields", 22, msg, ".t.Field")
+	resultFields.Label = descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum()
 	file, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{
 		Name: proto.String("t.proto"), Package: proto.String("t"), Syntax: proto.String("proto3"),
 		EnumType: []*descriptorpb.EnumDescriptorProto{{Name: proto.String("RouteMode"),
@@ -49,7 +53,8 @@ var testArgType = func() protoreflect.MessageDescriptor {
 				{Name: proto.String("ROUTE_MODE_DESTINATION"), Number: proto.Int32(1)}}}},
 		MessageType: []*descriptorpb.DescriptorProto{
 			{Name: proto.String("Field"), Field: []*descriptorpb.FieldDescriptorProto{
-				field("attr_name", 1, str, ""), field("offset", 2, u32, ""), field("num_bytes", 3, u32, "")}},
+				field("attr_name", 1, str, ""), field("offset", 2, u32, ""), field("num_bytes", 3, u32, ""),
+				field("value_offset", 4, u32, "")}},
 			{Name: proto.String("Sub"), Field: []*descriptorpb.FieldDescriptorProto{
 				field("capacity", 1, u32, ""), field("max_actions", 2, u32, ""), field("max_qers", 3, u32, ""),
 				field("max_fteids", 4, u32, "")}},
@@ -66,7 +71,9 @@ var testArgType = func() protoreflect.MessageDescriptor {
 				field("session", 11, msg, ".t.Sub"), field("meter", 12, msg, ".t.Sub"),
 				field("tunnel_attr", 13, str, ""), field("counters", 14, msg, ".t.Sub"),
 				field("decap", 15, msg, ".t.Sub"), field("atsss", 16, msg, ".t.Sub"),
-				field("router", 17, msg, ".t.Router"), field("qid", 18, u32, "")}},
+				field("router", 17, msg, ".t.Router"), field("qid", 18, u32, ""),
+				field("worker_exclusive", 19, bln, ""), field("owner_attr", 20, str, ""),
+				workerOf, resultFields}},
 		},
 	}, nil)
 	if err != nil {
@@ -74,6 +81,38 @@ var testArgType = func() protoreflect.MessageDescriptor {
 	}
 	return file.Messages().ByName("Arg")
 }()
+
+func TestPDRResultOwnerField(t *testing.T) {
+	m := bess.GraphModule{
+		Name: "pdr_ul", Class: "WildcardMatch",
+		Arg: testArg(t, `{"result_fields":[
+			{"attr_name":"action_id","value_offset":0,"num_bytes":4},
+			{"attr_name":"steer_owner","value_offset":24,"num_bytes":4}]}`),
+	}
+	attr, off, err := pdrResultOwner(m, resultSize)
+	if err != nil {
+		t.Fatalf("pdrResultOwner: %v", err)
+	}
+	if attr != "steer_owner" || off != 24 {
+		t.Errorf("pdrResultOwner = %q, %d; want steer_owner, 24", attr, off)
+	}
+	for _, tc := range []struct {
+		name string
+		arg  string
+		want string
+	}{
+		{name: "overlap", arg: `{"result_fields":[{"attr_name":"steer_owner","value_offset":20,"num_bytes":4}]}`, want: "want 24 after the base result"},
+		{name: "gap", arg: `{"result_fields":[{"attr_name":"steer_owner","value_offset":28,"num_bytes":4}]}`, want: "want 24 after the base result"},
+		{name: "width", arg: `{"result_fields":[{"attr_name":"steer_owner","value_offset":24,"num_bytes":8}]}`, want: "must be 4 bytes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m.Arg = testArg(t, tc.arg)
+			if _, _, err := pdrResultOwner(m, resultSize); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("pdrResultOwner = %v, want error containing %q", err, tc.want)
+			}
+		})
+	}
+}
 
 func testArg(t *testing.T, js string) protoreflect.Message {
 	t.Helper()
