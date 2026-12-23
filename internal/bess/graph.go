@@ -22,6 +22,8 @@ type Graph struct {
 	Modules     []GraphModule
 	Ports       []GraphPort
 	Connections []GraphConnection
+	Workers     []GraphWorker
+	Tasks       []GraphTask
 	// Capacity is each resource's size as the daemon reports it
 	// ("<module>/<table>", GetResourceStatus has_capacity). Nil for a graph
 	// read from a manifest: nothing is applied, so nothing is sized.
@@ -38,7 +40,27 @@ type GraphModule struct {
 // GraphPort is one port; Arg as for GraphModule.
 type GraphPort struct {
 	Name, Driver string
+	NumRxQueues  uint32
+	NumTxQueues  uint32
 	Arg          protoreflect.Message
+	RSSKey       []byte
+	RSSHF        uint64
+	RSSRETA      []uint32
+}
+
+// GraphWorker is a desired worker and its optional explicit core.
+type GraphWorker struct {
+	WID  int32
+	Core *int32
+}
+
+// GraphTask is one explicit module-task placement. An unset WID leaves the
+// placement to the daemon.
+type GraphTask struct {
+	Module string
+	Task   uint32
+	Parent string
+	WID    *int32
 }
 
 // GraphConnection is one edge: upstream's output gate to downstream.
@@ -68,10 +90,31 @@ func (c *Client) AppliedGraph(ctx context.Context) (Graph, error) {
 		if err != nil {
 			return Graph{}, fmt.Errorf("bess: port %s: %w", port.GetName(), err)
 		}
-		g.Ports = append(g.Ports, GraphPort{Name: port.GetName(), Driver: port.GetDriver(), Arg: arg})
+		key, hf, reta := portRSS(arg)
+		g.Ports = append(g.Ports, GraphPort{
+			Name: port.GetName(), Driver: port.GetDriver(),
+			NumRxQueues: port.GetNumRxQueues(), NumTxQueues: port.GetNumTxQueues(),
+			Arg: arg, RSSKey: key, RSSHF: hf, RSSRETA: reta,
+		})
 	}
 	for _, e := range p.GetConnections() {
 		g.Connections = append(g.Connections, GraphConnection{Upstream: e.GetUpstream(), OGate: e.GetOgate(), Downstream: e.GetDownstream()})
+	}
+	for _, w := range p.GetWorkers() {
+		var core *int32
+		if w.Core != nil {
+			v := *w.Core
+			core = &v
+		}
+		g.Workers = append(g.Workers, GraphWorker{WID: w.GetWid(), Core: core})
+	}
+	for _, t := range p.GetTasks() {
+		var wid *int32
+		if t.Wid != nil {
+			v := *t.Wid
+			wid = &v
+		}
+		g.Tasks = append(g.Tasks, GraphTask{Module: t.GetModule(), Task: t.GetTask(), Parent: t.GetParent(), WID: wid})
 	}
 	status, err := c.sdk.Control().GetResourceStatus(ctx, &pb.GetResourceStatusRequest{})
 	if err != nil {
@@ -104,6 +147,8 @@ func (c *Client) GraphFromJSON(ctx context.Context, data []byte) (Graph, error) 
 	var manifest struct {
 		Ports []struct {
 			Name, Driver string
+			NumRxQueues  uint32 `json:"num_rx_queues"`
+			NumTxQueues  uint32 `json:"num_tx_queues"`
 			Arg          json.RawMessage
 		}
 		Modules []struct {
@@ -113,6 +158,16 @@ func (c *Client) GraphFromJSON(ctx context.Context, data []byte) (Graph, error) 
 		Connections []struct {
 			Upstream, Downstream string
 			Ogate                uint32
+		}
+		Workers []struct {
+			WID  int32  `json:"wid"`
+			Core *int32 `json:"core"`
+		}
+		Tasks []struct {
+			Module string `json:"module"`
+			Task   uint32 `json:"task"`
+			Parent string `json:"parent"`
+			WID    *int32 `json:"wid"`
 		}
 	}
 	if err := json.Unmarshal(data, &manifest); err != nil {
@@ -150,12 +205,46 @@ func (c *Client) GraphFromJSON(ctx context.Context, data []byte) (Graph, error) 
 		if err != nil {
 			return Graph{}, fmt.Errorf("bess: port %s: %w", port.Name, err)
 		}
-		g.Ports = append(g.Ports, GraphPort{Name: port.Name, Driver: port.Driver, Arg: arg})
+		key, hf, reta := portRSS(arg)
+		g.Ports = append(g.Ports, GraphPort{
+			Name: port.Name, Driver: port.Driver,
+			NumRxQueues: port.NumRxQueues, NumTxQueues: port.NumTxQueues,
+			Arg: arg, RSSKey: key, RSSHF: hf, RSSRETA: reta,
+		})
 	}
 	for _, e := range manifest.Connections {
 		g.Connections = append(g.Connections, GraphConnection{Upstream: e.Upstream, OGate: e.Ogate, Downstream: e.Downstream})
 	}
+	for _, w := range manifest.Workers {
+		g.Workers = append(g.Workers, GraphWorker{WID: w.WID, Core: w.Core})
+	}
+	for _, t := range manifest.Tasks {
+		g.Tasks = append(g.Tasks, GraphTask{Module: t.Module, Task: t.Task, Parent: t.Parent, WID: t.WID})
+	}
 	return g, nil
+}
+
+// portRSS reads the PMDPortArg RSS fields from a dynamic port argument. Ports
+// whose driver has no such fields return empty values.
+func portRSS(arg protoreflect.Message) (key []byte, hf uint64, reta []uint32) {
+	if arg == nil || !arg.IsValid() {
+		return nil, 0, nil
+	}
+	fields := arg.Descriptor().Fields()
+	if fd := fields.ByName("rss_key"); fd != nil && fd.Kind() == protoreflect.BytesKind {
+		key = append([]byte(nil), arg.Get(fd).Bytes()...)
+	}
+	if fd := fields.ByName("rss_hf"); fd != nil && fd.Kind() == protoreflect.Uint64Kind {
+		hf = arg.Get(fd).Uint()
+	}
+	if fd := fields.ByName("rss_reta"); fd != nil && fd.IsList() {
+		list := arg.Get(fd).List()
+		reta = make([]uint32, 0, list.Len())
+		for i := 0; i < list.Len(); i++ {
+			reta = append(reta, uint32(list.Get(i).Uint()))
+		}
+	}
+	return key, hf, reta
 }
 
 func (c *Client) argFromJSON(typ string, raw json.RawMessage) (protoreflect.Message, error) {
