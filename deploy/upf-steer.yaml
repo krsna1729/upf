@@ -1,0 +1,637 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
+# The deployed UPF graph: N3 (GTP-U toward the RAN), N6 (plain IP toward the
+# data network), and the logical N9 endpoint. `upfd` writes each session's
+# endpoint-scoped F-TEID admission entry, PDR rules, actions, meters, counters
+# and tunnel records in one transaction; this file owns ports, endpoint tags,
+# resolver interfaces, route domains, table keys, and metadata readers.
+#
+#   - deploy/smoke-gtpu.yaml  is the byte-level datapath test (Sources, no NIC).
+#   - deploy/session-live.yaml is this shape without ports, for a host with no
+#     bound NIC; ci/session-live.sh programs a whole session into it.
+#
+#   -fteid-address = the ordered local endpoint map. Endpoint 1 is N3
+#                      (access, transport domain 1); endpoint 2 is N9 (core,
+#                      transport domain 2). Add each endpoint's IPv4/IPv6
+#                      local address to match its Vif and Router resolver.
+#   rt/next_hops   = -n6-next-hop is the id an uplink action names (1 below),
+#                    and -n3-next-hop the one a downlink action names (2
+#                    below, the encap's gate). -access-next-hop is the id a
+#                    forward whose FAR names Destination Interface Access
+#                    leaves by whichever direction it is on (2 below as well,
+#                    the encap; a deployment without uplink forwarding leaves
+#                    it 0 and the downlink's own id serves). The egress_gates
+#                    are this file's connections: 0 toward n6_out, 1 toward
+#                    enc, and -- for the egresses a deployment adds with
+#                    -instances -- 2 toward enc again (a tunnel out of an
+#                    instance: N9, or indirect forwarding, hop 3) and 4 into
+#                    tag_vn -> pdr_dl (the 5G VN re-injection, hop 5). The Router's gate
+#                    is interface - 1 (D-049), so hop 4 would be a service-LAN
+#                    port's; this file declares none, so a deployment whose
+#                    -instances names sgi-lan-next-hop adds that port and hop.
+#   the N6 side    = vif_n6's one interface (the UPF's N6 MAC and address:
+#                    what the data network resolves, and what its frames are
+#                    addressed to) and hop 1's dst_mac, the next hop those
+#                    frames name. The interface's address is the link's
+#                    gateway for the UE pool.
+#   the ARP proxy  = arp_n6, on the ARP branch of the N6 ingress: l2_sort
+#                    sends every ARP frame there before the Vif sees it (an
+#                    ARP request is addressed to the broadcast MAC, which no
+#                    interface matches). Its "entries" resource holds the
+#                    interface's own address and every subscriber's: upfd
+#                    writes one entry per session per UE address
+#                    (-instances' arp/arp-mac is the module and the MAC those
+#                    replies carry), and the deployment declares the
+#                    interface's own entry below. The module drops every
+#                    non-ARP packet and every request it holds no entry for,
+#                    so nothing but ARP may be sent to it.
+#   the MAR tunnel = atsss and enc share tunnel_attr "tunnel_id": a steered
+#                    downlink packet leaves through the selected access's
+#                    tunnel record, an unsteered one (atsss writes 0) through
+#                    its action's. enc's read is required (BESS refuses to
+#                    resume when a path into it has no writer), and the
+#                    uplink and the N6 resolver branches reach rt -> enc
+#                    without passing atsss, so tag_n3/tag_n9 (every GTP-U
+#                    ingress) and tag_nbr_n6 (ARP/ND toward rt's resolver
+#                    only) write 0. Cost: atsss's store and enc's load on
+#                    every downlink packet, one more SetMetadata op (a store
+#                    per packet) on GTP-U ingress, no added module call.
+# The N3 and N6 port names are the manifest's, not the driver's: a PortInc or
+# PortOut names the port this file declares.
+
+ports:
+  # Steering deployment: two receive queues per PMD, one pinned worker per
+  # queue. The key, hash fields and RETA must match `upfd -steer` and
+  # `upfd -steer-workers` (docs/datapath.md). The RETA has 128 entries; adjust
+  # it and `-steer index-bits=7` together if the NIC's reta_size differs.
+  - name: n3
+    driver: PMDPort
+    arg:
+      port_id: 0
+      rss_key: "bVpW2iVbDsJBZyU9Q6OPsNDKK8uuezC0d8sto4Aw8gxqQrc7vqwB+g=="
+      rss_hf: 8388608
+      rss_reta: [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
+    num_rx_queues: 2
+  - name: n6
+    driver: PMDPort
+    arg:
+      port_id: 1
+      rss_key: "bVpW2iVbDsJBZyU9Q6OPsNDKK8uuezC0d8sto4Aw8gxqQrc7vqwB+g=="
+      rss_hf: 4620693217682129156
+      rss_reta: [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
+    num_rx_queues: 2
+  # End Markers enter with a transport-domain tag and use the same outer Router
+  # as session traffic. The controller selects the socket from the old tunnel's
+  # transport route domain (base path plus "." and the domain number).
+  - name: cp_marker_n3
+    driver: UnixSocketPort
+    arg: {path: /tmp/upf-end-marker.sock.1, confirm_connect: true}
+  - name: cp_marker_n9
+    driver: UnixSocketPort
+    arg: {path: /tmp/upf-end-marker.sock.2, confirm_connect: true}
+
+modules:
+  # Decap metadata writers precede readers so all attributes receive storage.
+  - name: decap0
+    mclass: GtpuDecap
+  - name: mt_ul_read
+    mclass: MetadataTest
+    arg: {read: {endpoint_id: 4, fteid_context: 4, qfi: 1}}
+  - name: vif_n3n9
+    mclass: Vif
+    arg:
+      default_gate: 0
+      interfaces:
+        - {id: 1, vlan: 0, mac_addr: "02:00:00:00:03:01", ip_addr: "192.0.2.1", ipv6_addr: "2001:db8:1::1", route_domain: 0, gate: 1}
+        - {id: 2, vlan: 0, mac_addr: "02:00:00:00:09:01", ip_addr: "192.0.2.3", ipv6_addr: "2001:db8:9::1", route_domain: 0, gate: 2}
+  - name: tag_n3
+    mclass: SetMetadata
+    arg:
+      attrs:
+        - {name: endpoint_id, size: 4, value_int: 1}
+        - {name: transport_route_domain, size: 4, value_int: 1}
+        - {name: tunnel_id, size: 4, value_int: 0}
+  - name: tag_n9
+    mclass: SetMetadata
+    arg:
+      attrs:
+        - {name: endpoint_id, size: 4, value_int: 2}
+        - {name: transport_route_domain, size: 4, value_int: 2}
+        - {name: tunnel_id, size: 4, value_int: 0}
+
+  # Two receive queues per PMD: each QueueInc has one explicit worker task.
+  - name: n3_in0
+    mclass: QueueInc
+    arg: {port: n3, qid: 0}
+  - name: n3_in1
+    mclass: QueueInc
+    arg: {port: n3, qid: 1}
+  - name: n6_in0
+    mclass: QueueInc
+    arg: {port: n6, qid: 0}
+  - name: n6_in1
+    mclass: QueueInc
+    arg: {port: n6, qid: 1}
+  # The N6 ingress tag, before the ARP split. vif_id names the Router
+  # interface ARP/ND replies arrive on (the Router's default ingress attribute,
+  # the one Vif writes on its own branches). A plain N6 packet
+  # carries no tunnel: fteid_context 0 and qfi 0xff (no PDU Session Container)
+  # match the N6 rules, which wildcard both, and never an F-TEID rule. Domain 0
+  # is vif_n6's own (the Vif rewrites it on the IP branch). action_id and
+  # next_hop_id 0 cover the ARP branch, which reaches rt (and so enc and the
+  # rt -> pdr_dl re-injection) without a PDR result; rt hands ARP to its
+  # resolver before reading them, and pdr_dl overwrites both on a match.
+  - name: tag_n6
+    mclass: SetMetadata
+    arg:
+      attrs:
+        - {name: vif_id, size: 4, value_int: 1}
+        - {name: route_domain, size: 4, value_int: 0}
+        - {name: fteid_context, size: 4, value_int: 0}
+        - {name: qfi, size: 1, value_int: 255}
+        - {name: action_id, size: 4, value_int: 0}
+        - {name: next_hop_id, size: 4, value_int: 0}
+
+  # The 5G VN re-injection's tag (rt gate 4 -> pdr_dl): a re-injected packet
+  # is classified again only by the 5G VN Internal PDRs (TS 23.501
+  # 5.8.2.13.0's second step), which name no F-TEID. Clearing the admission
+  # context keeps the PDR that took it off the N19 tunnel -- keyed by that
+  # tunnel's context alone -- from taking it again.
+  - name: tag_vn
+    mclass: SetMetadata
+    arg:
+      attrs:
+        - {name: fteid_context, size: 4, value_int: 0}
+
+  # The N6 ingress' first stop: every frame's EtherType, so the ARP branch is
+  # taken before any interface sees the frame. An ARP request names the
+  # broadcast MAC, which no Vif matches -- without this rule the request would
+  # be dropped before arp_n6 (the deployment's ARP proxy, and the only answer
+  # for the subscriber addresses) could read it.
+  - name: l2_sort
+    mclass: ExactMatch
+    arg:
+      fields:
+        # The frame's EtherType: Eth (12).
+        - {offset: 12, num_bytes: 2}
+      # Everything that is not ARP: the interface's IP frames.
+      default_gate: 1
+  # ARP requests are copied to the Router's neighbor resolver and the
+  # subscriber/interface ARP responder. Resolver replies are consumed by the
+  # Router; unanswered subscriber addresses still fail closed in arp_n6.
+  - name: replicate_n6_arp
+    mclass: Replicate
+    arg: {gates: [0, 1]}
+  # The resolver branches' MAR tunnel id: ARP and ND frames reach rt (and so,
+  # in the graph, enc) without passing atsss; rt consumes them, but enc's
+  # required tunnel_id read needs a writer on every path into it.
+  - name: tag_nbr_n6
+    mclass: SetMetadata
+    arg:
+      attrs:
+        - {name: tunnel_id, size: 4, value_int: 0}
+  # The ARP responder: it answers for the addresses its "entries" resource
+  # holds -- the interface's own (below) and one entry per session per UE
+  # address (upfd writes those with the session). It rewrites the request in
+  # place into the reply and emits it on gate 0, toward the port; a request it
+  # holds no entry for, and every packet that is not an ARP request, is
+  # dropped. Nothing but the l2_sort rule above may send it traffic.
+  - name: arp_n6
+    mclass: UpfArpResponder
+    arg: {max_entries: 65536}
+  # The N6 port's interface. The Vif matches a frame by (VLAN, destination MAC)
+  # and sends what it matched out of the interface's gate; its own ARP answer
+  # is unused here, because l2_sort diverts ARP before it (arp_n6 answers for
+  # the interface's address too). The interface's IP frames (the interface
+  # gate) enter the downlink table. A frame that names no interface is
+  # dropped, and sink_other is where that shows.
+  - name: vif_n6
+    mclass: Vif
+    arg:
+      default_gate: 0
+      interfaces:
+        # The N6 identity: hop 1's source MAC, the pool gateway, and domain 0.
+        - {id: 1, vlan: 0, mac_addr: "02:00:00:00:06:01", ip_addr: "192.0.2.2", ipv6_addr: "2001:db8:6::1", route_domain: 0, gate: 1}
+  - name: sink_other
+    mclass: Sink
+  - name: n6_ipv6_sort
+    mclass: ExactMatch
+    arg:
+      fields:
+        - {offset: 12, num_bytes: 2}
+      default_gate: 1
+  - name: n6_nd_type
+    mclass: ExactMatch
+    arg:
+      fields:
+        - {offset: 20, num_bytes: 1}
+        - {offset: 54, num_bytes: 1}
+      default_gate: 2
+  - name: n6_nd_sender_sort
+    mclass: ExactMatch
+    arg:
+      fields:
+        # The IPv6 source address, as two 8-byte fields (ExactMatch's limit).
+        - {offset: 22, num_bytes: 8}
+        - {offset: 30, num_bytes: 8}
+      default_gate: 1
+
+  # Vif handles local ARP/ND requests. The exactmatch classifiers send its own
+  # replies to N3 and peer replies to the corresponding Router resolver.
+  - name: n3_eth_sort
+    mclass: ExactMatch
+    arg:
+      fields:
+        - {offset: 12, num_bytes: 2}
+      default_gate: 1
+  - name: n3_arp_opcode
+    mclass: ExactMatch
+    arg:
+      fields:
+        - {offset: 20, num_bytes: 2}
+      default_gate: 0
+  - name: n3_arp_sender_sort
+    mclass: ExactMatch
+    arg:
+      fields:
+        - {offset: 28, num_bytes: 4}
+      default_gate: 1
+  - name: n3_ipv6_sort
+    mclass: ExactMatch
+    arg:
+      fields:
+        - {offset: 12, num_bytes: 2}
+      default_gate: 1
+  - name: n3_nd_type
+    mclass: ExactMatch
+    arg:
+      fields:
+        - {offset: 20, num_bytes: 1}
+        - {offset: 54, num_bytes: 1}
+      default_gate: 2
+  - name: n3_nd_sender_sort
+    mclass: ExactMatch
+    arg:
+      fields:
+        - {offset: 22, num_bytes: 8}
+        - {offset: 30, num_bytes: 8}
+      default_gate: 1
+
+  # End Markers carry their transport domain and the Router interface of that
+  # domain (rt_transport reads both on every input path).
+  - name: set_marker_domain_n3
+    mclass: SetMetadata
+    arg:
+      attrs:
+        - {name: transport_route_domain, size: 4, value_int: 1}
+        - {name: vif_id, size: 4, value_int: 1}
+  - name: set_marker_domain_n9
+    mclass: SetMetadata
+    arg:
+      attrs:
+        - {name: transport_route_domain, size: 4, value_int: 2}
+        - {name: vif_id, size: 4, value_int: 2}
+  - name: cp_in_n3
+    mclass: PortInc
+    arg: {port: cp_marker_n3}
+  - name: cp_in_n9
+    mclass: PortInc
+    arg: {port: cp_marker_n9}
+
+
+  # Raw GTP-U enters decap; it classifies known UL/DL and unknown/control traffic.
+
+  - name: echo0
+    mclass: GtpuResponder
+    arg: {track_errors: true, track_end_markers: true, track_echo_responses: true}
+    # No port argument: the standard GTP-U port 2152. track_end_markers reads
+    # the endpoint_id the tags above write: the End Markers it records are what
+    # upfd drains for REEMR reports when the report tick runs. track_echo_responses
+    # feeds upfd's GTP-U path monitor (-gtpu-path-monitor, on by default).
+
+  # A received End Marker on an F-TEID whose PDR forwards into a tunnel leaves
+  # decap0 gate 3 once per tunnel, rewritten to it, with its transport domain
+  # (TS 29.244 Table 8.2.64-1 NOTE 2). The queue holds the relays for the
+  # worker's next round, so a relay leaves behind the G-PDUs its burst carried
+  # ahead of the End Marker: those reach rt_transport through enc in this round.
+  # This two-worker manifest splits decap0 gate 3 by worker and pins one relay
+  # Queue to each worker, so no worker drains another worker's relays
+  # (ci/multiworker.py relay_per_worker).
+  - {name: em_split, mclass: WorkerSplit}
+  - {name: em_relay_0, mclass: Queue}
+  - {name: em_relay_1, mclass: Queue}
+
+  # -- the two PDR tables ------------------------------------------------------
+  # Each direction has its own WildcardMatch table and result schema. A match
+  # writes its ActionId, meter IDs, next hop and route domain into metadata;
+  # the direction's chain consumes those result fields directly.
+  # Normalize the inner IP tuple, including IPv6 extensions and IPv4 options,
+  # before looking up PFCP rules. upfd's -pdr-fields flags mirror these fields.
+  - {name: parse_ul, mclass: UpfPdrParse}
+  - {name: parse_dl, mclass: UpfPdrParse}
+  - name: pdr_ul
+    mclass: WildcardMatch
+    arg:
+      fields:
+        - {attr_name: pdr_src_hi, num_bytes: 8}
+        - {attr_name: pdr_src_lo, num_bytes: 8}
+        - {attr_name: pdr_dst_hi, num_bytes: 8}
+        - {attr_name: pdr_dst_lo, num_bytes: 8}
+        - {attr_name: pdr_sport, num_bytes: 2}
+        - {attr_name: pdr_dport, num_bytes: 2}
+        - {attr_name: pdr_flow, num_bytes: 8}  # family, proto, port-valid, QFI, context
+      # Budget distinct masks, not subscribers. Mixed prefix lengths, SDFs
+      # and QFIs on a deployment can require more shapes than IPv4 alone.
+      max_tuples: 32
+      result_fields:
+        - {attr_name: action_id, value_offset: 0, num_bytes: 4}
+        - {attr_name: meter_id, value_offset: 4, num_bytes: 8, reference: mt_ul/meters, reference_key: BE32, reference_count: 2}
+        - {attr_name: next_hop_id, value_offset: 12, num_bytes: 4, reference: rt/next_hops, reference_key: BE32}
+        - {attr_name: route_domain, value_offset: 16, num_bytes: 4}
+        # The QER's packet-rate quota id (0 without a Packet Rate); pr_ul below
+        # reads it and drops a packet the quota does not allow.
+        - {attr_name: packet_rate_id, value_offset: 20, num_bytes: 4, reference: pr_ul/rates, reference_key: BE32}
+  - name: pdr_dl
+    mclass: WildcardMatch
+    arg:
+      fields:
+        - {attr_name: pdr_src_hi, num_bytes: 8}
+        - {attr_name: pdr_src_lo, num_bytes: 8}
+        - {attr_name: pdr_dst_hi, num_bytes: 8}
+        - {attr_name: pdr_dst_lo, num_bytes: 8}
+        - {attr_name: pdr_sport, num_bytes: 2}
+        - {attr_name: pdr_dport, num_bytes: 2}
+        - {attr_name: pdr_flow, num_bytes: 8}
+        - {attr_name: route_domain, num_bytes: 4}
+      max_tuples: 32
+      result_fields:
+        - {attr_name: action_id, value_offset: 0, num_bytes: 4}
+        - {attr_name: meter_id, value_offset: 4, num_bytes: 8, reference: mt_dl/meters, reference_key: BE32, reference_count: 2}
+        - {attr_name: next_hop_id, value_offset: 12, num_bytes: 4, reference: rt/next_hops, reference_key: BE32}
+        - {attr_name: route_domain, value_offset: 16, num_bytes: 4}
+        # The QER's packet-rate quota id (0 without a Packet Rate); pr_dl below
+        # reads it and drops a packet the quota does not allow.
+        - {attr_name: packet_rate_id, value_offset: 20, num_bytes: 4, reference: pr_dl/rates, reference_key: BE32}
+        # The real AtsssSteer module reads this field after cnt_dl. Policy 0
+        # passes the FAR's next hop through unchanged when a PDR has no MAR.
+        - {attr_name: steering_policy_id, value_offset: 24, num_bytes: 4}
+
+  # -- the two chains ----------------------------------------------------------
+  # Both directions' rule results name the next hop of their FAR's
+  # destination interface, and the one Router below resolves it: uplink
+  # toward N6, downlink to the encap, which writes the tunnel. A result with
+  # no next hop would be dropped wholesale by the Router, so the downlink does
+  # not go straight from the classifier to the encap. Meters are per-chain for
+  # the same reason the tables are.
+  # upfd uses these Meter capacities and the packet-rate table capacities
+  # to bound its shared meter ID pool. A Meter's default capacity is 1024.
+  - name: mt_ul
+    mclass: Meter
+    arg: {capacity: 65536, levels: 2}
+  - name: cnt_ul
+    mclass: UrrCount
+    arg: {capacity: 65536}
+  # A QER's Packet Rate (8.2.63) and the CP's seeded status (8.2.139): each
+  # direction's module reads the rule result's packet_rate_id and enforces the
+  # quota; upfd includes these capacities in the shared meter ID bound.
+  - name: pr_ul
+    mclass: PacketRate
+    arg: {capacity: 65536}
+  - name: pr_dl
+    mclass: PacketRate
+    arg: {capacity: 65536}
+  # The hop count is the Router's in both modes now (BESS D-155/D-167): it
+  # decrements the inner packet's TTL and fixes the checksum, so no UpdateTTL
+  # is in the chain. The uplink's decrement is the UE's own (RFC 791; RFC 1122
+  # 3.2.1.7: decrement, and drop at 1); the Router has no ICMP Time Exceeded
+  # and keeps outcome counters, so that drop is silent -- docs/datapath.md.
+  - name: mt_dl
+    mclass: Meter
+    arg: {capacity: 65536, levels: 2}
+  - name: cnt_dl
+    mclass: UrrCount
+    arg: {capacity: 65536}
+  - name: atsss
+    mclass: AtsssSteer
+    arg: {policy_attr: steering_policy_id, next_hop_attr: next_hop_id, tunnel_attr: tunnel_id}
+  - name: rt
+    mclass: Router
+    arg:
+      interfaces:
+        - {id: 1, egress_gate: 0, mac_addr: "02:00:00:00:06:01", addresses: ["192.0.2.2/24", "2001:db8:6::1/64"]}
+  - name: enc
+    mclass: GtpuEncap
+    arg: {max_tunnels: 65536, tunnel_attr: tunnel_id}
+  # Outer headers from both logical reference points use destination routing,
+  # dual-stack in each transport domain.
+  - name: rt_transport
+    mclass: Router
+    arg:
+      mode: ROUTE_MODE_DESTINATION
+      max_domains: 3
+      max_ipv4_routes: 64
+      max_ipv6_routes: 64
+      domain_attr: transport_route_domain
+      interfaces:
+        - {id: 1, egress_gate: 0, mac_addr: "02:00:00:00:03:01", addresses: ["192.0.2.1/24", "2001:db8:1::1/64"]}
+        - {id: 2, egress_gate: 1, mac_addr: "02:00:00:00:09:01", addresses: ["192.0.2.3/24", "2001:db8:9::1/64"]}
+  # Outer IPv6 source fragmentation sits after the transport Router: the
+  # Router resolves the neighbor on the unfragmented packet, while non-initial
+  # fragments carry no L4 ports for its destination lookup. The path MTU is
+  # the deployment's value (1280..65535; default 1500); IPv4 is not fragmented.
+  - name: frag_v6
+    mclass: Ipv6Fragment
+    arg: {outer_mtu: 1500}
+
+  # -- egress ------------------------------------------------------------------
+  - name: n6_out
+    mclass: PortOut
+    arg: {port: n6}
+  - name: n3_out
+    mclass: PortOut
+    arg: {port: n3}
+
+connections:
+  - {upstream: n3_in0, downstream: vif_n3n9}
+  - {upstream: n3_in1, downstream: vif_n3n9}
+  - {upstream: vif_n3n9, downstream: sink_other}
+  - {upstream: vif_n3n9, downstream: tag_n3, ogate: 1}
+  - {upstream: vif_n3n9, downstream: tag_n9, ogate: 2}
+  - {upstream: tag_n3, downstream: n3_eth_sort}
+  - {upstream: tag_n9, downstream: n3_eth_sort}
+  - {upstream: n3_eth_sort, downstream: n3_arp_opcode}
+  - {upstream: n3_eth_sort, downstream: n3_ipv6_sort, ogate: 1}
+  - {upstream: n3_arp_opcode, downstream: sink_other}
+  - {upstream: n3_arp_opcode, downstream: n3_arp_sender_sort, ogate: 1}
+  - {upstream: n3_arp_sender_sort, downstream: n3_out}
+  - {upstream: n3_arp_sender_sort, downstream: rt_transport, ogate: 1}
+  - {upstream: n3_ipv6_sort, downstream: n3_nd_type}
+  - {upstream: n3_ipv6_sort, downstream: decap0, ogate: 1}
+  - {upstream: n3_nd_type, downstream: sink_other}
+  - {upstream: n3_nd_type, downstream: n3_nd_sender_sort, ogate: 1}
+  - {upstream: n3_nd_type, downstream: decap0, ogate: 2}
+  - {upstream: n3_nd_sender_sort, downstream: n3_out}
+  - {upstream: n3_nd_sender_sort, downstream: rt_transport, ogate: 1}
+  - {upstream: decap0, downstream: mt_ul_read, ogate: 0}
+  - {upstream: mt_ul_read, downstream: parse_ul}
+  - {upstream: parse_ul, downstream: pdr_ul}
+  - {upstream: decap0, downstream: parse_dl, ogate: 1}
+  - {upstream: parse_dl, downstream: pdr_dl}
+  - {upstream: decap0, downstream: echo0, ogate: 2}
+  - {upstream: decap0, downstream: em_split, ogate: 3}
+  - {upstream: em_split, downstream: em_relay_0, ogate: 0}
+  - {upstream: em_split, downstream: em_relay_1, ogate: 1}
+  - {upstream: em_relay_0, downstream: rt_transport}
+  - {upstream: em_relay_1, downstream: rt_transport}
+  - {upstream: echo0, downstream: rt_transport}
+  - {upstream: pdr_ul, downstream: mt_ul}
+  # The meter's yellow gate (its ogate 1) is the band between a QER's GBR and
+  # its MBR (8.2.7, 8.2.8): forwarded beside green, and the policy a deployment
+  # changes when that band should be marked or shed rather than passed. The
+  # packet rate is QoS enforcement too (a QER's), so it runs before the
+  # counter: usage is measured after any QoS enforcement (TS 29.244 5.2.2.3.1).
+  - {upstream: mt_ul, downstream: pr_ul}
+  - {upstream: mt_ul, downstream: pr_ul, ogate: 1}
+  - {upstream: pr_ul, downstream: cnt_ul}
+  - {upstream: cnt_ul, downstream: rt}
+  - {upstream: rt, downstream: n6_out}
+
+  - {upstream: n6_in0, downstream: tag_n6}
+  - {upstream: n6_in1, downstream: tag_n6}
+  - {upstream: tag_n6, downstream: l2_sort}
+  - {upstream: l2_sort, downstream: replicate_n6_arp}
+  - {upstream: replicate_n6_arp, downstream: tag_nbr_n6}
+  - {upstream: tag_nbr_n6, downstream: rt}
+  - {upstream: replicate_n6_arp, downstream: arp_n6, ogate: 1}
+  - {upstream: arp_n6, downstream: n6_out}
+  - {upstream: l2_sort, downstream: vif_n6, ogate: 1}
+  - {upstream: vif_n6, downstream: sink_other}
+  - {upstream: vif_n6, downstream: n6_ipv6_sort, ogate: 1}
+  - {upstream: n6_ipv6_sort, downstream: n6_nd_type}
+  - {upstream: n6_ipv6_sort, downstream: parse_dl, ogate: 1}
+  - {upstream: n6_nd_type, downstream: sink_other}
+  - {upstream: n6_nd_type, downstream: n6_nd_sender_sort, ogate: 1}
+  - {upstream: n6_nd_type, downstream: parse_dl, ogate: 2}
+  - {upstream: n6_nd_sender_sort, downstream: n6_out}
+  - {upstream: n6_nd_sender_sort, downstream: tag_nbr_n6, ogate: 1}
+
+  - {upstream: pdr_dl, downstream: mt_dl}
+  - {upstream: mt_dl, downstream: pr_dl}
+  - {upstream: mt_dl, downstream: pr_dl, ogate: 1}
+  - {upstream: pr_dl, downstream: cnt_dl}
+  - {upstream: cnt_dl, downstream: atsss}
+  - {upstream: atsss, downstream: rt}
+  - {upstream: rt, downstream: enc, ogate: 1}
+  - {upstream: rt, downstream: enc, ogate: 2}
+  - {upstream: rt, downstream: tag_vn, ogate: 4}
+  - {upstream: tag_vn, downstream: parse_dl}
+  - {upstream: enc, downstream: rt_transport}
+  - {upstream: rt_transport, downstream: frag_v6}
+  - {upstream: rt_transport, downstream: frag_v6, ogate: 1}
+  - {upstream: frag_v6, downstream: n3_out}
+  - {upstream: cp_in_n3, downstream: set_marker_domain_n3}
+  - {upstream: set_marker_domain_n3, downstream: rt_transport}
+  - {upstream: cp_in_n9, downstream: set_marker_domain_n9}
+  - {upstream: set_marker_domain_n9, downstream: rt_transport}
+
+workers:
+  - {wid: 0}
+  - {wid: 1}
+tasks:
+  - {module: n3_in0, wid: 0}
+  - {module: n3_in1, wid: 1}
+  - {module: n6_in0, wid: 0}
+  - {module: n6_in1, wid: 1}
+  - {module: em_relay_0, wid: 0}
+  - {module: em_relay_1, wid: 1}
+
+resources:
+  # Hop 1 is the resolver-owned N6 next hop (rt/neighbors below); only static
+  # egress ids are listed here. The PDR results' next_hop_id column references
+  # rt/next_hops and names both kinds: BESS counts a bound id against
+  # rt/neighbors, its holder (D-187). ci/veth-layouts.sh runs this shape.
+  # Route the UE IPv6 prefixes on the DN router via this UPF's N6 address;
+  # they are not on-link and the UPF does not proxy NS for subscribers.
+  # Hop 1 is one L2 adjacency for both families. Use the DN router's IPv6
+  # address here (ND) instead of its IPv4 address (ARP) on an IPv6-only link.
+  rt/next_hops:
+    - key: {id: 2}
+      value: {egress_gate: 1}
+    - key: {id: 3}
+      value: {egress_gate: 2}
+    - key: {id: 5}
+      value: {egress_gate: 4}
+  rt/neighbors:
+    - key: {id: 1}
+      value: {interface_id: 1, ipv4: "192.0.2.1"}
+  # rt_transport's next hops are all resolved: N3 and N9 gateways per family.
+  rt_transport/neighbors:
+    - key: {id: 1}
+      value: {interface_id: 1, ipv4: "192.0.2.2"}
+    - key: {id: 2}
+      value: {interface_id: 1, ipv6: "2001:db8:1::2"}
+    - key: {id: 3}
+      value: {interface_id: 2, ipv4: "192.0.2.4"}
+    - key: {id: 4}
+      value: {interface_id: 2, ipv6: "2001:db8:9::2"}
+  # Each transport domain has an independent dual-stack default route. The
+  # resolver-owned next hops select the N3 or N9 attachment and its gateway.
+  rt_transport/routes:
+    - key: {ipv4: "0.0.0.0", prefix_length: 0, domain: 1}
+      value: {next_hop_id: 1}
+    - key: {ipv6: "::", prefix_length: 0, domain: 1}
+      value: {next_hop_id: 2}
+    - key: {ipv4: "0.0.0.0", prefix_length: 0, domain: 2}
+      value: {next_hop_id: 3}
+    - key: {ipv6: "::", prefix_length: 0, domain: 2}
+      value: {next_hop_id: 4}
+
+  n3_eth_sort/rules:
+    - key: {fields: [{value_bin: "CAY="}]}
+      value: {gate: 0}
+  n3_arp_opcode/rules:
+    - key: {fields: [{value_bin: "AAE="}]}
+      value: {gate: 0}
+    - key: {fields: [{value_bin: "AAI="}]}
+      value: {gate: 1}
+  n3_arp_sender_sort/rules:
+    - key: {fields: [{value_bin: "wAACAQ=="}]}
+      value: {gate: 0}
+    - key: {fields: [{value_bin: "wAACAw=="}]}
+      value: {gate: 0}
+  n3_ipv6_sort/rules:
+    - key: {fields: [{value_bin: "ht0="}]}
+      value: {gate: 0}
+  n3_nd_type/rules:
+    - key: {fields: [{value_bin: "Og=="}, {value_bin: "hw=="}]}
+      value: {gate: 0}
+    - key: {fields: [{value_bin: "Og=="}, {value_bin: "iA=="}]}
+      value: {gate: 1}
+  n3_nd_sender_sort/rules:
+    - key: {fields: [{value_bin: "IAENuAABAAA="}, {value_bin: "AAAAAAAAAAE="}]}
+      value: {gate: 0}
+    - key: {fields: [{value_bin: "IAENuAAJAAA="}, {value_bin: "AAAAAAAAAAE="}]}
+      value: {gate: 0}
+  n6_ipv6_sort/rules:
+    - key: {fields: [{value_bin: "ht0="}]}
+      value: {gate: 0}
+  n6_nd_type/rules:
+    - key: {fields: [{value_bin: "Og=="}, {value_bin: "hw=="}]}
+      value: {gate: 0}
+    - key: {fields: [{value_bin: "Og=="}, {value_bin: "iA=="}]}
+      value: {gate: 1}
+  n6_nd_sender_sort/rules:
+    - key: {fields: [{value_bin: "IAENuAAGAAA="}, {value_bin: "AAAAAAAAAAE="}]}
+      value: {gate: 0}
+
+  l2_sort/rules:
+    - key: {fields: [{value_bin: "CAY="}]}
+      value: {gate: 0}
+
+  # The ARP proxy's own entry: the interface's address, so the data network can
+  # resolve the link's gateway even before a session exists. The subscriber
+  # entries are upfd's, one per session per UE address, and they are claimed
+  # and erased with the session; this one is the deployment's and stays.
+  arp_n6/entries:
+    - key: {ip: "192.0.2.2"}
+      value: {mac_addr: "02:00:00:00:06:01"}

@@ -129,7 +129,7 @@ COPY --from=runtime-base /oci-packages.tsv /
 COPY ci/release-sbom.py /release-sbom.py
 COPY LICENSE /payload/LICENSE
 COPY .github/bess.sha /payload/bess.sha
-COPY deploy/upf.yaml deploy/appliance.yaml deploy/session-major.yaml deploy/session-live.yaml /payload/deploy/
+COPY deploy/upf.yaml deploy/upf-steer.yaml deploy/appliance.yaml deploy/session-major.yaml deploy/session-live.yaml /payload/deploy/
 ARG VERSION
 ARG REVISION
 RUN python3 /release-sbom.py --version "$VERSION" --revision "$REVISION" \

@@ -25,6 +25,7 @@ on:
       - deploy/session-live.yaml
       - deploy/session-major.yaml
       - deploy/upf.yaml
+      - deploy/upf-steer.yaml
       - internal/**
       - go.mod
       - go.sum
