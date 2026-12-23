@@ -314,12 +314,12 @@ modules:
   # (TS 29.244 Table 8.2.64-1 NOTE 2). The queue holds the relays for the
   # worker's next round, so a relay leaves behind the G-PDUs its burst carried
   # ahead of the End Marker: those reach rt_transport through enc in this round.
-  # On more than one worker each worker needs its own: decap0 gate 3 into a
-  # WorkerSplit, one Queue per worker, each Queue's task on its worker. A Queue
-  # another worker drains sends the relays while the relaying worker still
-  # carries the G-PDUs (ci/multiworker.py relay_per_worker).
-  - name: em_relay
-    mclass: Queue
+  # This two-worker manifest splits decap0 gate 3 by worker and pins one relay
+  # Queue to each worker, so no worker drains another worker's relays
+  # (ci/multiworker.py relay_per_worker).
+  - {name: em_split, mclass: WorkerSplit}
+  - {name: em_relay_0, mclass: Queue}
+  - {name: em_relay_1, mclass: Queue}
 
   # -- the two PDR tables ------------------------------------------------------
   # Each direction has its own WildcardMatch table and result schema. A match
@@ -478,8 +478,11 @@ connections:
   - {upstream: decap0, downstream: parse_dl, ogate: 1}
   - {upstream: parse_dl, downstream: pdr_dl}
   - {upstream: decap0, downstream: echo0, ogate: 2}
-  - {upstream: decap0, downstream: em_relay, ogate: 3}
-  - {upstream: em_relay, downstream: rt_transport}
+  - {upstream: decap0, downstream: em_split, ogate: 3}
+  - {upstream: em_split, downstream: em_relay_0, ogate: 0}
+  - {upstream: em_split, downstream: em_relay_1, ogate: 1}
+  - {upstream: em_relay_0, downstream: rt_transport}
+  - {upstream: em_relay_1, downstream: rt_transport}
   - {upstream: echo0, downstream: rt_transport}
   - {upstream: pdr_ul, downstream: mt_ul}
   # The meter's yellow gate (its ogate 1) is the band between a QER's GBR and
@@ -539,6 +542,8 @@ tasks:
   - {module: n3_in1, wid: 1}
   - {module: n6_in0, wid: 0}
   - {module: n6_in1, wid: 1}
+  - {module: em_relay_0, wid: 0}
+  - {module: em_relay_1, wid: 1}
 
 resources:
   # Hop 1 is the resolver-owned N6 next hop (rt/neighbors below); only static
