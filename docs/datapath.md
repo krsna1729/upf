@@ -1131,11 +1131,11 @@ datapath steering work lands.
 With `-steer`, upfd checks the applied graph before it serves N4. The `n3` and
 `n6` PMDPort arguments must carry a multi-queue receive layout, an `rss_key`
 equal to the `-steer` key, a non-zero `rss_hf`, and one `QueueInc` per receive
-queue with an explicit task worker placement. With `-steer-workers`, each
-port's `rss_reta` must have `1<<index-bits` entries, name a queue below the
-receive-queue count, and map every index to the worker that `-steer-workers`
-names. A mismatch stops upfd instead of letting the allocator and the NIC
-disagree.
+queue with an explicit task worker placement. Each port's `rss_reta` must
+have `1<<index-bits` entries and name a queue below the receive-queue count;
+with `-steer-workers`, it must also map every index to the worker that
+`-steer-workers` names. A mismatch stops upfd instead of letting the
+allocator and the NIC disagree.
 `index-bits` leaves `32-index-bits` TEID bits for pool slots, so upfd refuses
 a graph whose F-TEID capacity exceeds that slot space.
 

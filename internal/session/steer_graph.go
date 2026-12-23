@@ -42,12 +42,7 @@ func ValidateSteerGraph(g bess.Graph, s *Steer) error {
 		if p.RSSHF == 0 {
 			return fmt.Errorf("steer: port %q needs a non-zero rss_hf in the manifest", name)
 		}
-		if len(s.Workers) != 0 {
-			if len(p.RSSRETA) != 1<<uint(s.Hash.IndexBits) {
-				return fmt.Errorf("steer: port %q rss_reta has %d entries; want %d for -steer index-bits=%d",
-					name, len(p.RSSRETA), 1<<uint(s.Hash.IndexBits), s.Hash.IndexBits)
-			}
-		} else if len(p.RSSRETA) != 0 && len(p.RSSRETA) != 1<<uint(s.Hash.IndexBits) {
+		if len(p.RSSRETA) != 1<<uint(s.Hash.IndexBits) {
 			return fmt.Errorf("steer: port %q rss_reta has %d entries; want %d for -steer index-bits=%d",
 				name, len(p.RSSRETA), 1<<uint(s.Hash.IndexBits), s.Hash.IndexBits)
 		}

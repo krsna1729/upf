@@ -112,6 +112,13 @@ func TestValidateSteerGraphRefusesMismatches(t *testing.T) {
 			},
 		},
 		{
+			name: "missing RETA",
+			want: "rss_reta has 0 entries",
+			edit: func(g *bess.Graph) {
+				g.Ports[0].RSSRETA = nil
+			},
+		},
+		{
 			name: "RETA length",
 			want: "rss_reta has 1 entries",
 			edit: func(g *bess.Graph) {
