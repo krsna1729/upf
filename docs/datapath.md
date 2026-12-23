@@ -476,6 +476,7 @@ attachment); synthetic graphs dump it for byte checks.
 | graph | used by | what differs |
 |---|---|---|
 | `deploy/upf.yaml` | the deployment | N3/N6 PMD ports; N3/N9 Vif on the N3 port and N6 Vif on N6; endpoint-scoped decap; N6 ARP responder; inner and post-encap Routers; outer IPv6 fragmentation (`frag_v6`); dynamic ARP/ND; domain-specific End Marker sockets; no buffering branch |
+| `deploy/upf-steer.yaml` | `docs/datapath.md`, `ci/graph-bindings.sh` | `deploy/upf.yaml` with two receive queues per PMD and explicit RSS key, hash-field masks and a 128-entry RETA, for NIC-qualified steering prediction |
 | `deploy/session-path.yaml` | `ci/session-path.sh`, `ci/n4-path.sh`, `ci/session-report.sh`, `ci/pdu-session-type.sh` | packet and control-plane fixture with decap admission, PDR chains, N6 ARP/Vif, Dumps, and End Marker byte checks; `ci/session-path.sh` renders in the N3 relay tap and `em_relay` (`ci/relay-tap-graph.py`) for the End Marker relay test and the PDU Session Container lane |
 | `deploy/session-live.yaml` | `ci/session-live.sh` | session resources and transactions only, no packet sources; the appliance layouts use their session-path fixtures |
 | `deploy/session-instances.yaml` | `ci/session-instances.sh` | multiple network instances in one compiler and graph |
@@ -1137,7 +1138,14 @@ traffic class chain pinned to a worker. Each port's `rss_reta` must have
 `-steer-workers`, it must also map every index to the worker that
 `-steer-workers` names, and without the layout the `n3` and `n6` tables must
 reach the same worker for every index. A mismatch stops upfd instead of
-letting the allocator and the NIC disagree.
+letting the allocator and the NIC disagree. `deploy/upf-steer.yaml` is the
+two-queue, two-worker example: its `rss_key`, `rss_hf` and 128-entry `rss_reta`
+match `upfd -steer "key=6d5a56da255b0ec24167253d43a38fb0d0ca2bcbae7b30b477cb2da38030f20c6a42b73bbeac01fa,index-bits=7,v4-offset=4,v6-offset=16,v6-prefix=64,teid-offset=8" -steer-workers "worker=0,weight=1,indices=0-63;worker=1,weight=1,indices=64-127"`.
+In the manifest, `rss_hf` is `RTE_ETH_RSS_GTPU` on N3 and
+`RTE_ETH_RSS_IPV4 | RTE_ETH_RSS_IPV6 | RTE_ETH_RSS_L3_PRE64 |
+RTE_ETH_RSS_L3_DST_ONLY` on N6; the offsets and masks are NIC qualifications.
+Update the manifest and flags together if a driver reports another RETA size or
+needs another layout (mlx5 reports a queue-dependent RETA size after start).
 `index-bits` leaves `32-index-bits` TEID bits for pool slots, so upfd refuses
 a graph whose F-TEID capacity exceeds that slot space.
 

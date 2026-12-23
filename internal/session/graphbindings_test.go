@@ -65,6 +65,7 @@ func TestGraphBindings(t *testing.T) {
 		"subscriber-ipv6-graph":           {TargetGraph, errorsAndMarkers, 1, 0, 0},
 		"subscriber-ipv6-session-major":   {TargetSessionMajor, "appliance=upf packet_rates=upf", 1, 0, 0},
 		"upf":                             {TargetGraph, production, 2, 0, 0},
+		"upf-steer":                       {TargetGraph, production, 2, 0, 0},
 		"veth-port":                       {TargetGraph, graph, 0, 0, 0},
 		"veth-transport":                  {TargetGraph, graph, 1, 0, 0},
 		"vethlayout-four-fanin":           {TargetGraph, layout, 0, 0, 0},
