@@ -202,5 +202,51 @@ grep -q "a REINJECT_DL next-hop class needs locked meters" "$WORK/refused/reinje
 "$BESSCTL" -s "$SERVER" get -o yaml 2>/dev/null | diff "$WORK/refused/before.yaml" - ||
   refused "the active graph changed"
 echo "graph-bindings: ok: exclusive meters on two workers refuse a REINJECT_DL class"
+
+# Owner dispatch is a real packet path, not only a schema check: two Sources
+# set steer_owner 0 and 1 on workers 0 and 1, UpfOwnerDispatch sends local
+# packets on gate 0 and wrong-worker packets through the owner's Queue, and
+# TestLiveOwnerDispatch moves owner 0 live through the settings singleton.
+cat >"$WORK/owner-dispatch.yaml" <<'EOF'
+workers:
+  - {wid: 0}
+  - {wid: 1}
+modules:
+  - {name: src0, mclass: Source, arg: {pkt_size: 64, burst: 32}}
+  - {name: src1, mclass: Source, arg: {pkt_size: 64, burst: 32}}
+  - name: set0
+    mclass: SetMetadata
+    arg: {attrs: [{name: steer_owner, size: 4, value_int: 0}]}
+  - name: set1
+    mclass: SetMetadata
+    arg: {attrs: [{name: steer_owner, size: 4, value_int: 1}]}
+  - name: own
+    mclass: UpfOwnerDispatch
+    arg: {owner_attr: steer_owner, worker_of: [0, 1]}
+  - {name: q0, mclass: Queue, arg: {size: 1024}}
+  - {name: q1, mclass: Queue, arg: {size: 1024}}
+  - {name: sink, mclass: Sink}
+connections:
+  - {upstream: src0, downstream: set0}
+  - {upstream: set0, downstream: own}
+  - {upstream: src1, downstream: set1}
+  - {upstream: set1, downstream: own}
+  - {upstream: own, downstream: sink}
+  - {upstream: own, downstream: q0, ogate: 1}
+  - {upstream: own, downstream: q1, ogate: 2}
+  - {upstream: q0, downstream: sink}
+  - {upstream: q1, downstream: sink}
+traffic_classes:
+  - {name: rl_src0, policy: rate_limit, resource: packet, wid: 0, limit: {packet: "5000"}}
+  - {name: rl_src1, policy: rate_limit, resource: packet, wid: 1, limit: {packet: "5000"}}
+tasks:
+  - {module: src0, task: 0, parent: rl_src0}
+  - {module: src1, task: 0, parent: rl_src1}
+  - {module: q0, wid: 0}
+  - {module: q1, wid: 1}
+EOF
+bessd_apply "$WORK/owner-dispatch.yaml" || refused "the owner dispatch graph did not apply"
+UPF_BESS_TARGET=$SERVER "$GO" test "${GO_TEST_EXEC[@]}" ./internal/session -run '^TestLiveOwnerDispatch$' -count=1 -v
+echo "graph-bindings: ok: owner dispatch local bypass, Queue handoff and live owner move"
 check_clean_shutdown "$BESSD_PID"
 BESSD_PID=

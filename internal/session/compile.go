@@ -3827,9 +3827,10 @@ func (c *Compiler) compileModel(s *Session, before *modelSnapshot, wantCreated b
 			}
 			var result []byte
 			if r.write {
-				result = make([]byte, p.resultSize())
+				owner, hasOwner := c.resultOwner(s, p)
+				result = make([]byte, pdrResultSize(p.downlink(), c.direction(p).ResultOwnerAttr != ""))
 				if action != 0 {
-					result = pdrResult(p)
+					result = pdrResult(p, owner, hasOwner)
 				}
 			}
 			if r.write {
@@ -3914,7 +3915,8 @@ func (c *Compiler) compileModel(s *Session, before *modelSnapshot, wantCreated b
 		// NOTE 4: several of either match any -- all with this PDR's
 		// Precedence and its one action.
 		if r.write {
-			result := pdrResult(p)
+			owner, hasOwner := c.resultOwner(s, p)
+			result := pdrResult(p, owner, hasOwner)
 			for _, key := range keys {
 				changes = append(changes, bess.Change{
 					Resource: c.res(pdrTable(p.downlink())),

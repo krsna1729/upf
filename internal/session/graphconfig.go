@@ -194,6 +194,13 @@ func bindGraph(g bess.Graph, modules map[string]bess.GraphModule) (Config, Bindi
 		if d.dir.PDRFields, err = pdrFields(pdr); err != nil {
 			return Config{}, b, err
 		}
+		base := resultSize
+		if d.pdr == rolePDRDown {
+			base += 4
+		}
+		if d.dir.ResultOwnerAttr, d.dir.ResultOwnerOffset, err = pdrResultOwner(pdr, base); err != nil {
+			return Config{}, b, err
+		}
 		d.dir.PDRTable = d.pdr
 		if _, err := required(d.mt, "Meter"); err != nil {
 			return Config{}, b, err
@@ -462,6 +469,32 @@ var pdrFieldNames = map[string]Field{
 	"attr:pdr_sport/2":     SrcPort,
 	"attr:pdr_dport/2":     DstPort,
 	"attr:pdr_flow/8":      FlowKey,
+}
+
+// pdrResultOwner finds the optional steer_owner result field. The owner is a
+// 4-byte RETA index written after the base result record; a graph that does
+// not declare it keeps the legacy result width.
+func pdrResultOwner(m bess.GraphModule, base int) (string, int, error) {
+	list := argList(m.Arg, "result_fields")
+	if list == nil {
+		return "", 0, nil
+	}
+	for i := range list.Len() {
+		f := list.Get(i).Message()
+		if argString(f, "attr_name") != "steer_owner" {
+			continue
+		}
+		if argUint(f, "num_bytes") != 4 {
+			return "", 0, fmt.Errorf("graph: %s result field steer_owner must be 4 bytes", m.Name)
+		}
+		off := int(argUint(f, "value_offset"))
+		if off != base {
+			return "", 0, fmt.Errorf("graph: %s result field steer_owner at offset %d; want %d after the base result",
+				m.Name, off, base)
+		}
+		return "steer_owner", off, nil
+	}
+	return "", 0, nil
 }
 
 func pdrFields(m bess.GraphModule) ([]Field, error) {

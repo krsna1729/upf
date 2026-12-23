@@ -30,9 +30,13 @@ func steerGraphTestConfig() *Steer {
 func steerGraphTestManifest(t *testing.T, key []byte) bess.Graph {
 	t.Helper()
 	port := func(name string) bess.GraphPort {
+		hf := uint64(1 << 23) // RTE_ETH_RSS_GTPU
+		if name == "n6" {
+			hf = 1<<2 | 1<<8 | 1<<53 | 1<<62 // IPv4|IPv6|L3_PRE64|L3_DST_ONLY
+		}
 		return bess.GraphPort{
 			Name: name, Driver: "PMDPort", NumRxQueues: 2,
-			RSSKey: append([]byte(nil), key...), RSSHF: 0x10,
+			RSSKey: append([]byte(nil), key...), RSSHF: hf,
 			RSSRETA: []uint32{0, 1},
 		}
 	}
@@ -124,8 +128,18 @@ func TestValidateSteerGraphRefusesMismatches(t *testing.T) {
 		},
 		{
 			name: "missing rss_hf",
-			want: "non-zero rss_hf",
+			want: "rss_hf 0x0 must be destination-only",
 			edit: func(g *bess.Graph) { g.Ports[1].RSSHF = 0 },
+		},
+		{
+			name: "n3 outer tuple rss",
+			want: "must be RTE_ETH_RSS_GTPU",
+			edit: func(g *bess.Graph) { g.Ports[0].RSSHF = 1 << 2 },
+		},
+		{
+			name: "n6 source rss",
+			want: "destination-only IPv4/IPv6",
+			edit: func(g *bess.Graph) { g.Ports[1].RSSHF |= 1 << 63 },
 		},
 		{
 			name: "single receive queue",
@@ -196,6 +210,32 @@ func TestValidateSteerGraphRefusesMismatches(t *testing.T) {
 				t.Fatalf("ValidateSteerGraph = %v, want error containing %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestValidateSteerGraphRefusesExclusiveMeterWithoutOwnerDispatch(t *testing.T) {
+	s := steerGraphTestConfig()
+	g := steerGraphTestManifest(t, s.Hash.Key)
+	g.Modules = append(g.Modules, bess.GraphModule{
+		Name: "mt_ul", Class: "Meter",
+		Arg: testArg(t, `{"worker_exclusive":true}`),
+	})
+	err := ValidateSteerGraph(g, s)
+	if err == nil || !strings.Contains(err.Error(), "has no UpfOwnerDispatch module") {
+		t.Fatalf("ValidateSteerGraph = %v, want the missing owner dispatch refusal", err)
+	}
+}
+
+func TestValidateSteerGraphChecksOwnerDispatchMapping(t *testing.T) {
+	s := steerGraphTestConfig()
+	g := steerGraphTestManifest(t, s.Hash.Key)
+	g.Modules = append(g.Modules, bess.GraphModule{
+		Name: "own_ul", Class: "UpfOwnerDispatch",
+		Arg: testArg(t, `{"owner_attr":"steer_owner","worker_of":[1,0]}`),
+	})
+	err := ValidateSteerGraph(g, s)
+	if err == nil || !strings.Contains(err.Error(), "worker_of[0] = worker 1") {
+		t.Fatalf("ValidateSteerGraph = %v, want the owner table mismatch", err)
 	}
 }
 

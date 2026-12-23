@@ -345,6 +345,11 @@ type Direction struct {
 	// session's PDRs that a URR measures get one entry there, keyed by the
 	// ActionId the rule names, and the module counts what the chain forwards.
 	Counters string
+	// ResultOwnerAttr and ResultOwnerOffset name the PDR result field that
+	// carries the session's owner RETA index to UpfOwnerDispatch. Empty means
+	// the graph has no datapath owner field; the result keeps its base width.
+	ResultOwnerAttr   string
+	ResultOwnerOffset int
 }
 
 // FTEIDEndpoint is a configured local GTP-U endpoint. Slice order is the
@@ -2407,8 +2412,9 @@ func (k fteidKey) entry() bess.Payload {
 // action_id (4), meter_id for the meter stack (8: the PDR's own QER, then the
 // session's, big-endian), next_hop_id (4), route_domain (4), the packet-rate
 // quota id (4), and -- on the downlink -- steering_policy_id (4, 0 without a
-// MAR). BESS writes the record into metadata (`result_fields`); no action table
-// is in the chain.
+// MAR). A graph with owner dispatch adds steer_owner (4, the session's RETA
+// index) after the base record. BESS writes the record into metadata
+// (`result_fields`); no action table is in the chain.
 const (
 	resultActionID    = 0
 	resultMeterID     = 4
@@ -2425,8 +2431,8 @@ const (
 // route_domain after the classifier; on a downlink MAR PDR, AtsssSteer reads
 // the final policy id and selects the access. The packet-rate quota id is 0
 // when the PDR's QERs name no rate.
-func pdrResult(p *pdr) []byte {
-	b := make([]byte, p.resultSize())
+func pdrResult(p *pdr, owner uint32, hasOwner bool) []byte {
+	b := make([]byte, pdrResultSize(p.downlink(), hasOwner))
 	binary.BigEndian.PutUint32(b[resultActionID:], p.actionID)
 	own, shared := meterSlots(p)
 	binary.BigEndian.PutUint32(b[resultMeterID:], own)
@@ -2441,16 +2447,37 @@ func pdrResult(p *pdr) []byte {
 		}
 		binary.BigEndian.PutUint32(b[resultSteeringID:], steering)
 	}
+	if hasOwner {
+		binary.BigEndian.PutUint32(b[len(b)-4:], owner)
+	}
 	return b
 }
 
-// resultSize is the base record width (action, meters, next hop, domain and
-// packet rate), plus the downlink's optional steering-policy id.
-func (p *pdr) resultSize() int {
-	if p.downlink() {
-		return resultSize + 4
+// pdrResultSize is the base record width (action, meters, next hop, domain and
+// packet rate), plus the downlink's optional steering-policy id, plus the
+// optional owner field when the graph's PDR result declares it.
+func pdrResultSize(down, hasOwner bool) int {
+	size := resultSize
+	if down {
+		size += 4
 	}
-	return resultSize
+	if hasOwner {
+		size += 4
+	}
+	return size
+}
+
+// resultOwner returns the session's steering owner when this direction's PDR
+// result declares steer_owner. The owner is fixed at establishment; the
+// result layout comes from the applied graph.
+func (c *Compiler) resultOwner(s *Session, p *pdr) (uint32, bool) {
+	if c.direction(p).ResultOwnerAttr == "" {
+		return 0, false
+	}
+	if !c.steerEnabled() {
+		return 0, true
+	}
+	return c.steerOwner(s), true
 }
 
 // meterSlots is the two-level meter stack a PDR carries: its own rate-bearing

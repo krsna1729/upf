@@ -283,8 +283,9 @@ handoff upstream), the lock is pure cost, and the operator can drop it: the grap
 `Meter` takes `worker_exclusive: true` (BESS D-221) and the appliances take
 `meter.worker_exclusive` (both layouts; with one worker plane their meters are
 lock-free already). Both then declare per-worker state with required flow affinity,
-so `ValidatePipeline` shows that the graph depends on steering; upfd does not set
-either, because only the deployment knows that its steering holds. Two workers
+so `ValidatePipeline` shows that the graph depends on steering; the deployment
+manifest sets either, because only the operator knows that its steering holds,
+and `upfd` validates the graph's owner dispatch before using it. Two workers
 checking one exclusive meter corrupt its buckets (the refill clamp races too), so the
 promise covers every path to the meter. Direction is such a path: a meter that both
 an uplink and a downlink action name needs both directions on one worker. upfd never
@@ -299,8 +300,12 @@ uplink packet (the appliances' `REINJECT_DL` next-hop class; the graph's `rt` ga
 into `tag_vn` and `pdr_dl`). While their meters are exclusive on several workers,
 the appliances therefore refuse a PDR that buffers and refuse a `REINJECT_DL`
 next-hop class at Init, and the session layout keeps its cross-session
-`<module>/meters` locked; a graph with exclusive `mt_dl` must neither buffer nor
-re-inject, which BESS cannot check for it.
+`<module>/meters` locked. The graph's `UpfOwnerDispatch` puts the matched PDR's
+owner index through `worker_of` and hands a non-owner packet to the owner's
+`Queue` before the meter; `upfd` checks that an exclusive meter has that path
+and its handoff queues, so the shipped steering graph can re-inject safely.
+Buffering still releases on the releasing worker and is not routed through owner
+dispatch, so a graph with exclusive `mt_dl` must not buffer.
 
 The counterpoint is NAT, where a shared table is the multi-worker mode by *decision*
 rather than by default: a binding cannot be partitioned at all -- the rewrite changes

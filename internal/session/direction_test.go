@@ -79,6 +79,29 @@ func TestCoreUplinkPDRMatchesUEAsSourceAndSelectsUplinkChain(t *testing.T) {
 // resolve chose for it -- the PDI's own, or, for a forward back into
 // classification over 5G VN Internal, the 5G VN group's -- and not the domain
 // the rule's key was built from.
+func TestPDRResultCarriesSteeringOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		down   bool
+		offset int
+		size   int
+	}{
+		{name: "uplink", down: false, offset: 24, size: 28},
+		{name: "downlink", down: true, offset: 28, size: 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &pdr{down: tc.down}
+			got := pdrResult(p, 77, true)
+			if len(got) != tc.size {
+				t.Fatalf("result size = %d, want %d", len(got), tc.size)
+			}
+			if owner := binary.BigEndian.Uint32(got[tc.offset:]); owner != 77 {
+				t.Errorf("result steer_owner = %d, want 77", owner)
+			}
+		})
+	}
+}
+
 func TestPDRResultCarriesResolvedRouteDomain(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -90,7 +113,7 @@ func TestPDRResultCarriesResolvedRouteDomain(t *testing.T) {
 		{name: "5G VN forward", p: &pdr{domain: 3, resultDomain: 11}, size: 24},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := pdrResult(tc.p)
+			got := pdrResult(tc.p, 0, false)
 			if len(got) != tc.size {
 				t.Fatalf("result size = %d, want %d", len(got), tc.size)
 			}

@@ -476,7 +476,7 @@ attachment); synthetic graphs dump it for byte checks.
 | graph | used by | what differs |
 |---|---|---|
 | `deploy/upf.yaml` | the deployment | N3/N6 PMD ports; N3/N9 Vif on the N3 port and N6 Vif on N6; endpoint-scoped decap; N6 ARP responder; inner and post-encap Routers; outer IPv6 fragmentation (`frag_v6`); dynamic ARP/ND; domain-specific End Marker sockets; no buffering branch |
-| `deploy/upf-steer.yaml` | `docs/datapath.md`, `ci/graph-bindings.sh` | `deploy/upf.yaml` with two receive queues per PMD and explicit RSS key, hash-field masks and a 128-entry RETA, for NIC-qualified steering prediction |
+| `deploy/upf-steer.yaml` | `docs/datapath.md`, `ci/graph-bindings.sh` | `deploy/upf.yaml` with two receive queues per PMD, explicit RSS key/hash-field masks and a 128-entry RETA, `worker_exclusive` meters, and `UpfOwnerDispatch` with one handoff `Queue` per worker for NIC-qualified steering and the software fallback |
 | `deploy/session-path.yaml` | `ci/session-path.sh`, `ci/n4-path.sh`, `ci/session-report.sh`, `ci/pdu-session-type.sh` | packet and control-plane fixture with decap admission, PDR chains, N6 ARP/Vif, Dumps, and End Marker byte checks; `ci/session-path.sh` renders in the N3 relay tap and `em_relay` (`ci/relay-tap-graph.py`) for the End Marker relay test and the PDU Session Container lane |
 | `deploy/session-live.yaml` | `ci/session-live.sh` | session resources and transactions only, no packet sources; the appliance layouts use their session-path fixtures |
 | `deploy/session-instances.yaml` | `ci/session-instances.sh` | multiple network instances in one compiler and graph |
@@ -524,6 +524,7 @@ The plugin's modules, one `.so` (`BESS_PLUGIN` + `ADD_MODULE`,
 | `urr_count.{h,cc}` | `UrrCount` | `<module>/counters` (`CounterKey{action_id}`) | per-worker cell planes, per-rule stamps | all |
 | `arp_responder.{h,cc}` | `UpfArpResponder` | `<module>/entries` (subscriber IPv4 address) | slot table and live count | all |
 | `atsss_steer.{h,cc}` | `AtsssSteer` | `<module>/policies` (global policy ID), `<module>/health` (access) | policy and next-hop/tunnel/accounting attributes | all |
+| `owner_dispatch.{h,cc}` | `UpfOwnerDispatch` | `<module>/settings` (`UpfOwnerDispatchSettings{worker_of}`) | owner RETA index to worker map, owner metadata attribute | all |
 
 Session programming writes exact F-TEID admission entries, tunnel records,
 counters, subscriber ARP entries, and any steering policies/health. F-TEID and
@@ -1125,15 +1126,26 @@ layout, a deployment sums `upf_steer_index_sessions` over each worker's RETA
 entries, counting an index with no series as zero. A Tier 1 session's
 identifiers hash to its owner index, so when the deployment maps that index to
 a queue on one worker, both directions of the session go to that worker. Tier 2
-and Tier 3 sessions can reach more than one worker. This changes only the
-identifiers upfd allocates; the packet path does not read the owner until the
-datapath steering work lands.
+and Tier 3 sessions can reach more than one worker. With the graph target, the
+PDR result can carry the session's `steer_owner` index; `UpfOwnerDispatch` maps
+it through `worker_of` and emits a packet already on its owner worker on gate
+0, or on gate `worker+1` to that worker's handoff `Queue`. The Queue task is
+pinned to the owner worker and continues to the meter, so the owner is the only
+worker that touches an exclusive meter. `deploy/upf-steer.yaml` wires this
+chain for both directions and sets `worker_exclusive: true` on `mt_ul` and
+`mt_dl`; a direct-NIC-steered packet therefore takes no Queue handoff, while a
+packet on the wrong worker is handed off before metering. Shared meters omit
+owner dispatch and keep the locked meter path. The appliance targets do not
+consume the owner yet; their existing shared-meter path is unchanged.
 
 With `-steer`, upfd checks the applied graph before it serves N4. The `n3` and
 `n6` PMDPort arguments must carry a multi-queue receive layout, an `rss_key`
-equal to the `-steer` key, a non-zero `rss_hf`, and one `QueueInc` per receive
-queue with an explicit task worker placement, either directly or through a
-traffic class chain pinned to a worker. Each port's `rss_reta` must have
+equal to the `-steer` key, and one `QueueInc` per receive queue with an
+explicit task worker placement, either directly or through a traffic class
+chain pinned to a worker. The hash fields are also checked per direction:
+`n3` must be exactly `RTE_ETH_RSS_GTPU` (TEID affinity), and `n6` must be
+destination-only IPv4/IPv6 with the `RTE_ETH_RSS_L3_PREn` matching
+`v6-prefix` (or no PRE bit for 128). Each port's `rss_reta` must have
 `1<<index-bits` entries and name a queue below the receive-queue count; with
 `-steer-workers`, it must also map every index to the worker that
 `-steer-workers` names, and without the layout the `n3` and `n6` tables must
@@ -1147,7 +1159,12 @@ RTE_ETH_RSS_L3_DST_ONLY` on N6; the offsets and masks are NIC qualifications.
 Update the manifest and flags together if a driver reports another RETA size or
 needs another layout (mlx5 reports a queue-dependent RETA size after start).
 `index-bits` leaves `32-index-bits` TEID bits for pool slots, so upfd refuses
-a graph whose F-TEID capacity exceeds that slot space.
+a graph whose F-TEID capacity exceeds that slot space. When a meter is
+`worker_exclusive`, the graph must also declare `steer_owner` in that
+direction's PDR result, wire `UpfOwnerDispatch` on the PDR output, give it a
+`worker_of` table matching the RETA layout, and connect each handoff gate to a
+`Queue` whose task is on that worker. `upfd` refuses a graph missing any of
+those pieces.
 
 ### One port, three interfaces
 

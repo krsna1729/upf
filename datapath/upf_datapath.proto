@@ -212,6 +212,28 @@ message AtsssSteerArg {
   string accounting_attr = 5;
 }
 
+// UpfOwnerDispatchArg routes a PDR-classified packet to the worker that owns
+// its steering RETA index when meters are worker-exclusive. The PDR result
+// writes the session's owner index (4 bytes, network order); the worker_of
+// table maps each owner index to a worker id. Output gate 0 continues locally
+// on the current worker; gate worker+1 goes to that worker's handoff Queue.
+message UpfOwnerDispatchArg {
+  // Metadata attribute carrying the owner RETA index. Empty means
+  // "steer_owner".
+  string owner_attr = 1;
+  // One worker id per owner index. Required and non-empty; every worker id
+  // must be below Worker::kMaxWorkers. The graph wires gate worker+1 to a Queue
+  // whose task runs on that worker.
+  repeated uint32 worker_of = 2;
+}
+
+// UpfOwnerDispatchSettings is the live "<module>/settings" singleton, written
+// when an index moves to another worker. It is the worker_of table alone;
+// owner_attr is fixed at module initialization.
+message UpfOwnerDispatchSettings {
+  repeated uint32 worker_of = 1;
+}
+
 enum AtsssSteeringMode {
   ATSSS_ACTIVE_STANDBY = 0;
 }
