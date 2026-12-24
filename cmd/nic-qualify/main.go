@@ -398,7 +398,7 @@ func parseSteer(spec string) (steer.Hash, error) {
 			return h, fmt.Errorf("%s is required", k)
 		}
 	}
-	if err := h.Validate(); err != nil {
+	if _, err := steer.NewTEIDCodec(h); err != nil {
 		return h, err
 	}
 	return h, nil
@@ -447,14 +447,22 @@ func buildFlows(cfg Config) ([]Flow, error) {
 	if cfg.Direction == "n3" {
 		flows := make([]Flow, cfg.Flows)
 		for i := range flows {
+			// Keep two flows on one TEID with different inner packets: a NIC
+			// that hashed the inner tuple would send them to different queues,
+			// while a TEID-only RSS configuration keeps both on one queue.
 			teid := uint32(0x10000000 + i)
+			if i == 1 {
+				teid = 0x10000000
+			} else if i > 1 {
+				teid = 0x10000000 + uint32(i-1)
+			}
 			pkt, err := buildN3Packet(cfg.Family, teid, i)
 			if err != nil {
 				return nil, err
 			}
 			index := cfg.Hash.TEIDIndex(teid)
 			flows[i] = Flow{
-				Name: fmt.Sprintf("teid-%08x", teid), Key: fmt.Sprintf("teid=%08x", teid),
+				Name: fmt.Sprintf("teid-%08x-%d", teid, i), Key: fmt.Sprintf("teid=%08x", teid),
 				Packet: pkt, Index: index, Queue: int(index) % cfg.Queues, TEID: teid,
 			}
 		}

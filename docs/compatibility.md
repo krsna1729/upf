@@ -124,11 +124,13 @@ behaviour; only the live run does.
 
 ## TRex profiles
 
-`ci/hardware/trex/packets.py` builds the same N3 GTP-U and N6 downlink frames
-with the Python standard library. `gtpu_ul.py` and `n6_dl.py` are TRex
-stateless profiles with `register()` and configurable `flows`, `pps`, `teid_base`
-and `family` arguments. Use them for line-rate, p99 and packet-capture tests
-that need more than the runner's one-flow-at-a-time queue checks.
+`ci/hardware/trex/packets.py` builds N3 GTP-U and N6 downlink frames with the
+Python standard library. `gtpu_ul.py` and `n6_dl.py` are TRex stateless
+profiles with `register()` and configurable `flows`, `pps`, `teid_base` and
+`family` arguments. The TRex corpus is not byte-identical to the runner's
+packets: it uses its own addresses, ports, payloads and IPv6 prefix. Use it for
+line-rate, p99 and packet-capture tests that need more than the runner's
+one-flow-at-a-time queue checks.
 
 ## Acceptance and recording
 

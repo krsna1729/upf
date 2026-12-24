@@ -49,6 +49,13 @@ func runLive(ctx context.Context, cfg Config, client *upfbess.Client, flows []Fl
 		txName, rxName = "port0", "port0"
 	}
 	r := &runner{cfg: cfg, client: client, sdk: client.SDK()}
+	// The runner replaces the daemon's pipeline; leave its workers paused
+	// even when a timeout or a failed apply ends the run early.
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = r.sdk.PauseWorkers(cleanupCtx)
+	}()
 	base, err := r.pipeline(ctx, false, txName, rxName, nil)
 	if err != nil {
 		return report, err

@@ -79,6 +79,35 @@ func TestCorpusPredictsItsQueues(t *testing.T) {
 	}
 }
 
+func TestN3CorpusIncludesSameTEIDFlows(t *testing.T) {
+	cfg := testConfig(t, "n3", "v4")
+	cfg.Flows = 4
+	flows, err := buildFlows(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flows[0].TEID != flows[1].TEID {
+		t.Fatalf("first two N3 flows use TEIDs %#x and %#x, want one repeated TEID", flows[0].TEID, flows[1].TEID)
+	}
+	if bytes.Equal(flows[0].Packet, flows[1].Packet) {
+		t.Fatal("same-TEID flows carry identical inner packets")
+	}
+	if flows[0].Queue != flows[1].Queue {
+		t.Fatalf("same-TEID flows predict queues %d and %d, want one queue", flows[0].Queue, flows[1].Queue)
+	}
+}
+
+func TestParseSteerRejectsKeyWithoutFullTEIDRank(t *testing.T) {
+	// A zero key passes Hash.Validate (all offsets and lengths are valid) but
+	// cannot reach every index from a TEID; upfd -steer rejects it through
+	// NewTEIDCodec, and the qualification runner must use the same rule.
+	key := strings.Repeat("00", 64)
+	spec := "key=" + key + ",index-bits=2,v4-offset=4,v6-offset=16,v6-prefix=64"
+	if _, err := parseSteer(spec); err == nil {
+		t.Fatal("parseSteer accepted a key whose TEID hash cannot reach every index")
+	}
+}
+
 func TestIPv6FlowsVaryOnlyInsideHashedPrefix(t *testing.T) {
 	cfg := testConfig(t, "n6", "v6")
 	cfg.Hash.V6PrefixBits = 64
