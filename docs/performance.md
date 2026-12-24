@@ -4669,8 +4669,9 @@ backing allocations for the `fteids` and `rules` change slices.
 
 **Change.** QERs are collected into their final slice and sorted in place;
 their position is found by binary search instead of `qerAt`. Action positions
-are found by scanning the bounded action list (at most 16 actions) instead of
-the `at` map, and the policy-tunnel position lookup scans the same list.
+are found by scanning the action list instead of the `at` map, and the
+policy-tunnel position lookup scans the same list; both scans run before the
+layout check, so the list is bounded by `MaxPDRs` plus the session's tunnels.
 Tunnel-only actions are collected and sorted only when an orphan tunnel
 exists. FTEID and rule changes share one exact-capacity backing allocation,
 and `SessionEntry.FTEIDs` is sized directly instead of appended.
