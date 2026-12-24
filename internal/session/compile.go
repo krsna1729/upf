@@ -4620,7 +4620,8 @@ func (c *Compiler) createdPDRs(s *Session) []*ie.IE {
 // UP-chosen F-TEID when one exists, and the UE IP address or prefix when the
 // SMF asked the UP function to allocate it (CHV4/CHV6, 8.2.62).
 func (c *Compiler) createdPDR(p *pdr) *ie.IE {
-	children := []*ie.IE{ie.NewPDRID(p.id)}
+	children := make([]*ie.IE, 0, 4)
+	children = append(children, ie.NewPDRID(p.id))
 	if p.teid != 0 {
 		children = append(children, c.createdFTEID(p))
 	}
@@ -6343,7 +6344,11 @@ func (p *pdr) oriented(sdf *sdfFilter) *sdfFilter {
 // two: which shapes the deployment's table can carry is a question about the
 // table, and the WildcardMatch key answers it where the key is built.
 func parseFlowDescription(fd string) (*sdfFilter, error) {
-	fields := strings.Fields(fd)
+	var fieldBuf [12]string
+	fields := fieldBuf[:0]
+	for word := range strings.FieldsSeq(fd) {
+		fields = append(fields, word)
+	}
 	if len(fields) < 4 {
 		return nil, fmt.Errorf("flow description %q is too short", fd)
 	}
