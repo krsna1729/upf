@@ -5469,7 +5469,7 @@ func parsePDI(p *pdrReq, children []*ie.IE) error {
 				// filter without them is a rule wider than the SMF asked.
 				return fmt.Errorf("%w: the SDF filter carries a ToS/Traffic Class, SPI or flow label, which no matcher here constrains", errNotExpressible)
 			}
-			var filter *sdfFilter
+			var filter sdfFilter
 			switch {
 			case fields.HasFD():
 				if filter, err = parseFlowDescription(fields.FlowDescription); err != nil {
@@ -5479,14 +5479,14 @@ func parsePDI(p *pdrReq, children []*ie.IE) error {
 				// A bidirectional SDF filter's later PDRs name the ID alone
 				// (TS 29.244 5.2.1A.3); resolveSDFIDs fills the filter in once
 				// the whole session is read.
-				filter = &sdfFilter{bare: true}
+				filter = sdfFilter{bare: true}
 			default:
 				return fmt.Errorf("%w: the SDF filter carries neither a flow description nor an SDF Filter ID", errNotExpressible)
 			}
 			if fields.HasBID() {
 				filter.id, filter.hasID = fields.SDFFilterID, true
 			}
-			p.sdfs = append(p.sdfs, *filter)
+			p.sdfs = append(p.sdfs, filter)
 		case ie.ApplicationID, ie.TrafficEndpointID, ie.EthernetPacketFilter,
 			ie.EthernetPDUSessionInformation, ie.FramedRoute, ie.FramedRouting,
 			ie.FramedIPv6Route, ie.IPMulticastAddressingInfo:
@@ -6343,17 +6343,17 @@ func (p *pdr) oriented(sdf *sdfFilter) *sdfFilter {
 // A port the filter names is kept as a range here, whether it is one value or
 // two: which shapes the deployment's table can carry is a question about the
 // table, and the WildcardMatch key answers it where the key is built.
-func parseFlowDescription(fd string) (*sdfFilter, error) {
+func parseFlowDescription(fd string) (sdfFilter, error) {
 	var fieldBuf [12]string
 	fields := fieldBuf[:0]
 	for word := range strings.FieldsSeq(fd) {
 		fields = append(fields, word)
 	}
 	if len(fields) < 4 {
-		return nil, fmt.Errorf("flow description %q is too short", fd)
+		return sdfFilter{}, fmt.Errorf("flow description %q is too short", fd)
 	}
 	if fields[0] != "permit" {
-		return nil, fmt.Errorf("flow description %q: only 'permit' rules can be a PDR", fd)
+		return sdfFilter{}, fmt.Errorf("flow description %q: only 'permit' rules can be a PDR", fd)
 	}
 	// permit [in|out] <proto> from <src> [port] to <dst> [port]
 	i := 1
@@ -6361,10 +6361,10 @@ func parseFlowDescription(fd string) (*sdfFilter, error) {
 		i++
 	}
 	if len(fields) < i+4 {
-		return nil, fmt.Errorf("flow description %q is too short", fd)
+		return sdfFilter{}, fmt.Errorf("flow description %q is too short", fd)
 	}
 
-	f := &sdfFilter{}
+	var f sdfFilter
 	switch strings.ToLower(fields[i]) {
 	case "ip", "any":
 		// nothing to constrain
@@ -6379,52 +6379,52 @@ func parseFlowDescription(fd string) (*sdfFilter, error) {
 	default:
 		n, err := strconv.ParseUint(fields[i], 10, 8)
 		if err != nil {
-			return nil, fmt.Errorf("flow description %q: unknown protocol %q", fd, fields[i])
+			return sdfFilter{}, fmt.Errorf("flow description %q: unknown protocol %q", fd, fields[i])
 		}
 		f.proto, f.protoOK = uint8(n), true
 	}
 	i++
 	if fields[i] != "from" {
-		return nil, fmt.Errorf("flow description %q: expected 'from'", fd)
+		return sdfFilter{}, fmt.Errorf("flow description %q: expected 'from'", fd)
 	}
 	i++
 	addr, assigned, next, err := parseFilterAddr(fields[i])
 	if err != nil {
-		return nil, fmt.Errorf("flow description %q: %w", fd, err)
+		return sdfFilter{}, fmt.Errorf("flow description %q: %w", fd, err)
 	}
 	f.src, f.srcOK, f.srcAssigned = prefixOf(addr), addr.IsValid(), assigned
 	i += next
 	if i < len(fields) && fields[i] != "to" {
 		port, err := parseFilterPort(fields[i])
 		if err != nil {
-			return nil, fmt.Errorf("flow description %q: %w", fd, err)
+			return sdfFilter{}, fmt.Errorf("flow description %q: %w", fd, err)
 		}
 		f.sportLo, f.sportHi, f.sportOK = port.lo, port.hi, true
 		i++
 	}
 	if i >= len(fields) || fields[i] != "to" {
-		return nil, fmt.Errorf("flow description %q: expected 'to'", fd)
+		return sdfFilter{}, fmt.Errorf("flow description %q: expected 'to'", fd)
 	}
 	i++
 	if i >= len(fields) {
-		return nil, fmt.Errorf("flow description %q: no destination", fd)
+		return sdfFilter{}, fmt.Errorf("flow description %q: no destination", fd)
 	}
 	addr, assigned, next, err = parseFilterAddr(fields[i])
 	if err != nil {
-		return nil, fmt.Errorf("flow description %q: %w", fd, err)
+		return sdfFilter{}, fmt.Errorf("flow description %q: %w", fd, err)
 	}
 	f.dst, f.dstOK, f.dstAssigned = prefixOf(addr), addr.IsValid(), assigned
 	i += next
 	if i < len(fields) {
 		port, err := parseFilterPort(fields[i])
 		if err != nil {
-			return nil, fmt.Errorf("flow description %q: %w", fd, err)
+			return sdfFilter{}, fmt.Errorf("flow description %q: %w", fd, err)
 		}
 		f.dportLo, f.dportHi, f.dportOK = port.lo, port.hi, true
 		i++
 	}
 	if i != len(fields) {
-		return nil, fmt.Errorf("flow description %q: trailing %q", fd, strings.Join(fields[i:], " "))
+		return sdfFilter{}, fmt.Errorf("flow description %q: trailing %q", fd, strings.Join(fields[i:], " "))
 	}
 	return f, nil
 }
