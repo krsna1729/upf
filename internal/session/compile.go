@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"log/slog"
 	"math"
 	"net"
 	"net/netip"
@@ -796,8 +797,9 @@ func (c *Compiler) publishEstablishment(s *Session, req *message.SessionEstablis
 	c.mu.Unlock()
 	c.stats.established.Add(1)
 	c.checkpoint(kindEstablish, s.LocalSEID, req, c.checkpointAllocs(s))
-	c.log.Info("session: established", "cp_seid", s.CPSEID, "seid", s.LocalSEID,
-		"ue_ip", ue.String(), "pdrs", pdrCount)
+	c.log.LogAttrs(context.Background(), slog.LevelInfo, "session: established",
+		slog.Uint64("cp_seid", s.CPSEID), slog.Uint64("seid", s.LocalSEID),
+		slog.String("ue_ip", ue.String()), slog.Int("pdrs", pdrCount))
 }
 
 // Modify implements n4.SessionHandler. The merged model is resolved and
@@ -1085,7 +1087,8 @@ func (c *Compiler) modify(req *message.SessionModificationRequest) message.Messa
 		}
 	}
 
-	c.log.Info("session: modified", "seid", seid, "pdrs", pdrCount, "changes", len(changes.resources))
+	c.log.LogAttrs(context.Background(), slog.LevelInfo, "session: modified",
+		slog.Uint64("seid", seid), slog.Int("pdrs", pdrCount), slog.Int("changes", len(changes.resources)))
 	c.checkpoint(kindModify, s.LocalSEID, req, c.checkpointAllocs(s))
 	// The queried URRs' next window opens now that the SMF has what this one
 	// held; a request that failed above leaves it open, so the usage is
@@ -1206,7 +1209,7 @@ func (c *Compiler) delete(req *message.SessionDeletionRequest) message.Message {
 	if !c.restoring {
 		c.dropFlows(context.Background(), seid, held)
 	}
-	c.log.Info("session: deleted", "seid", seid)
+	c.log.LogAttrs(context.Background(), slog.LevelInfo, "session: deleted", slog.Uint64("seid", seid))
 	c.checkpoint(kindDelete, seid, req, nil)
 	return deleteResponse(req, hdr, ie.CauseRequestAccepted, append(usage, rateReports...)...)
 }

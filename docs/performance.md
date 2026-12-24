@@ -4606,3 +4606,32 @@ counts were identical in all three runs):
 
 The allocation counts are exact; ns/op moved with host load and is not a
 timing claim. No retained layout, wire field or memory row changes.
+
+## 2026-12-24: success-path log attributes
+
+**Observed cost.** The profile after the key/action cuts still showed
+`publishEstablishment` at 65,536 sampled objects for the establishment log
+call: the variadic `slog.Info(msg, args...)` boxes every key and value. The
+success paths also log each modification and deletion.
+
+**Change.** The established, modified and deleted success logs use
+`LogAttrs` with `slog.Uint64`, `slog.String` and `slog.Int` attributes.
+Log levels, messages, keys and values are unchanged; only the argument
+representation does not box each value.
+
+**Before/after.** Same host, `GOWORK=off GOMAXPROCS=2`, Go 1.27.2,
+`go test ./internal/session -run '^$' -bench '^Benchmark(Establish|Delete|ChangeLifecycle)$'
+-benchmem -benchtime=2000x -count=3`; before is the median of three runs on
+`78adce1` and after is the median of three runs on the change (allocation
+counts were identical in all three runs):
+
+| Benchmark | Before B/op | After B/op | Before allocs/op | After allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchmarkEstablish` | 10,021 | 9,991 | 223 | 221 |
+| `BenchmarkDelete` | 2,697 | 2,683 | 20 | 20 |
+| `ChangeLifecycle/graph` | 12,635 | 12,561 | 144 | 138 |
+| `ChangeLifecycle/appliance` | 13,275 | 13,216 | 144 | 138 |
+| `ChangeLifecycle/session-major` | 19,173 | 19,112 | 243 | 237 |
+
+The allocation counts are exact; ns/op moved with host load and is not a
+timing claim. No retained layout, wire field or log format changes.
