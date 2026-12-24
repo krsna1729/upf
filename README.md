@@ -62,7 +62,11 @@ instructions and the [CI staging example](.github/workflows/ci.yml): stage
 DPDK build there too. On an older CPU, choose a compatible target for both
 BESS and DPDK instead of copying CI's `x86-64-v3` setting. Use an absolute
 BESS checkout path at least as long as the vendored destination; the vendor
-script rewrites the embedded DPDK paths in place.
+script rewrites the embedded DPDK paths in place. For benchmark work, configure
+BESS with `--buildtype=release` (or another optimization of 2, 3 or s):
+`ci/vendor-bess.sh` refuses a plain fast or stage tree. CI builds BESS plain
+for its correctness lanes and passes `--allow-plain`; do not use that stage for
+performance measurements.
 
 From the UPF checkout, after building and staging pinned BESS:
 
