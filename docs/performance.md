@@ -4659,3 +4659,35 @@ counts were identical in all three runs):
 
 The allocation counts are exact; ns/op moved with host load and is not a
 timing claim. No retained layout, wire field or log format changes.
+
+## 2026-12-24: sessionValue map and ordering allocations
+
+**Observed cost.** The session-major allocation profile after the slice
+preallocation still showed per-compile `slices.Sorted(maps.Keys(...))`
+allocations for QERs and tunnels, the `qerAt` and `at` maps, and two separate
+backing allocations for the `fteids` and `rules` change slices.
+
+**Change.** QERs are collected into their final slice and sorted in place;
+their position is found by binary search instead of `qerAt`. Action positions
+are found by scanning the bounded action list (at most 16 actions) instead of
+the `at` map, and the policy-tunnel position lookup scans the same list.
+Tunnel-only actions are collected and sorted only when an orphan tunnel
+exists. FTEID and rule changes share one exact-capacity backing allocation,
+and `SessionEntry.FTEIDs` is sized directly instead of appended.
+
+**Before/after.** Same host, `GOWORK=off GOMAXPROCS=2`, Go 1.27.2,
+`go test ./internal/session -run '^$' -bench '^BenchmarkChangeLifecycle$/session-major$'
+-benchmem -benchtime=2000x -count=3`; before is the median of three runs on
+`0764127` and after is the median of three runs on the change (allocation
+counts were identical in all three runs):
+
+| Benchmark | Before B/op | After B/op | Before allocs/op | After allocs/op |
+|---|---:|---:|---:|---:|
+| `ChangeLifecycle/session-major` | 18,969 | 17,952 | 234 | 201 |
+| `Establish` | 9,991 | 9,991 | 221 | 221 |
+| `Delete` | 2,683 | 2,683 | 20 | 20 |
+| `ChangeLifecycle/graph` | 12,576 | 12,576 | 138 | 138 |
+| `ChangeLifecycle/appliance` | 13,216 | 13,216 | 138 | 138 |
+
+The allocation counts are exact; ns/op moved with host load and is not a
+timing claim. No retained layout, wire field or log format changes.

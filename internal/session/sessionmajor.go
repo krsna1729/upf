@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
-	"maps"
 	"slices"
 
 	"github.com/krsna1729/upf/internal/bess"
@@ -159,7 +158,7 @@ func (c *Compiler) foldSessionLocked(s *Session, changes []bess.Change, mode ses
 	if mode == keepSessionEntry {
 		return out, nil
 	}
-	value, positions, err := c.sessionValue(s, changes, mine)
+	value, err := c.sessionValue(s, changes, mine)
 	if err != nil {
 		return nil, err
 	}
@@ -184,8 +183,14 @@ func (c *Compiler) foldSessionLocked(s *Session, changes []bess.Change, mode ses
 		v.Access = slices.Clone(v.Access)
 		for j, a := range v.Access {
 			if id := a.TunnelID; id != 0 {
-				pos, ok := positions[id]
-				if !ok {
+				pos := 0
+				for k := range value.Actions {
+					if value.Actions[k].ActionID == id {
+						pos = k + 1
+						break
+					}
+				}
+				if pos == 0 {
 					return nil, fmt.Errorf("%w: an ATSSS access names tunnel %d, which the session does not hold", errNotExpressible, id)
 				}
 				v.Access[j].TunnelID = uint32(pos)
@@ -198,9 +203,9 @@ func (c *Compiler) foldSessionLocked(s *Session, changes []bess.Change, mode ses
 	return out, nil
 }
 
-// sessionValue is the UpfSession the session's appliance writes make, and the
-// 1-based position of each action id in it. The caller holds the lock.
-func (c *Compiler) sessionValue(s *Session, writes []bess.Change, mine map[string]Table) (SessionEntry, map[uint32]int, error) {
+// sessionValue is the UpfSession the session's appliance writes make. The
+// caller holds the lock.
+func (c *Compiler) sessionValue(s *Session, writes []bess.Change, mine map[string]Table) (SessionEntry, error) {
 	fteidCount, ruleCount, numeric := 0, 0, 0
 	for _, ch := range writes {
 		t, ok := mine[ch.Resource]
@@ -223,8 +228,12 @@ func (c *Compiler) sessionValue(s *Session, writes []bess.Change, mine map[strin
 			}
 		}
 	}
-	fteids := make([]bess.Change, 0, fteidCount)
-	rules := make([]bess.Change, 0, ruleCount)
+	var changes []bess.Change
+	if n := fteidCount + ruleCount; n != 0 {
+		changes = make([]bess.Change, 0, n)
+	}
+	fteids := changes[:0:fteidCount]
+	rules := changes[fteidCount : fteidCount : fteidCount+ruleCount]
 	meters := map[uint32]MeterEntry{}
 	tunnels := map[uint32]TunnelEntry{}
 	counted := map[uint32]bool{}
@@ -261,7 +270,7 @@ func (c *Compiler) sessionValue(s *Session, writes []bess.Change, mine map[strin
 		}
 		keys, err := c.pdrRuleKeys(p)
 		if err != nil {
-			return SessionEntry{}, nil, fmt.Errorf("PDR %d: %w", p.id, err)
+			return SessionEntry{}, fmt.Errorf("PDR %d: %w", p.id, err)
 		}
 		for _, key := range keys {
 			owners[c.res(pdrTable(p.downlink()))+"\x00"+ruleID(key)] = p
@@ -272,25 +281,38 @@ func (c *Compiler) sessionValue(s *Session, writes []bess.Change, mine map[strin
 	// or not: a QER whose rules drop for a while keeps its buckets, as its
 	// meter entry does in the masked layout.
 	qers := make([]SessionQER, 0, len(meters))
-	qerAt := map[uint32]int{}
-	for _, id := range slices.Sorted(maps.Keys(meters)) {
-		q := SessionQER{QERID: id, TrTCM: meters[id].TrTCM}
-		qers = append(qers, q)
-		qerAt[id] = len(qers)
+	for id, m := range meters {
+		qers = append(qers, SessionQER{QERID: id, TrTCM: m.TrTCM})
 	}
+	slices.SortFunc(qers, func(a, b SessionQER) int {
+		switch {
+		case a.QERID < b.QERID:
+			return -1
+		case a.QERID > b.QERID:
+			return 1
+		}
+		return 0
+	})
 	qer := func(id uint32) (int, error) {
 		if id == 0 {
 			return 0, nil
 		}
-		pos, ok := qerAt[id]
+		i, ok := slices.BinarySearchFunc(qers, id, func(q SessionQER, id uint32) int {
+			switch {
+			case q.QERID < id:
+				return -1
+			case q.QERID > id:
+				return 1
+			}
+			return 0
+		})
 		if !ok {
 			return 0, fmt.Errorf("%w: a PDR names meter %d, which the session does not write", errNotExpressible, id)
 		}
-		return pos, nil
+		return i + 1, nil
 	}
 
 	actions := make([]SessionAction, 0, len(rules))
-	at := map[uint32]int{}
 	// SessionEntry keeps pointers into these two slices. Their caps are the
 	// exact upper bounds: numeric counts the four rule numbers plus the
 	// optional steering policy, and one TunnelEntry is appended per tunnel id,
@@ -301,9 +323,11 @@ func (c *Compiler) sessionValue(s *Session, writes []bess.Change, mine map[strin
 		numbers = append(numbers, v)
 		return &numbers[len(numbers)-1]
 	}
-	action := func(id uint32) *SessionAction {
-		if pos, ok := at[id]; ok {
-			return &actions[pos-1]
+	action := func(id uint32) int {
+		for i := range actions {
+			if actions[i].ActionID == id {
+				return i
+			}
 		}
 		a := SessionAction{ActionID: id, Count: counted[id]}
 		if t, ok := tunnels[id]; ok {
@@ -311,8 +335,7 @@ func (c *Compiler) sessionValue(s *Session, writes []bess.Change, mine map[strin
 			a.Tunnel = &tunnelEntries[len(tunnelEntries)-1]
 		}
 		actions = append(actions, a)
-		at[id] = len(actions)
-		return &actions[len(actions)-1]
+		return len(actions) - 1
 	}
 
 	pdrs := make([]SessionPDR, 0, len(rules))
@@ -322,7 +345,7 @@ func (c *Compiler) sessionValue(s *Session, writes []bess.Change, mine map[strin
 		entry, _ := bess.Get[RuleEntry](ch.Value)
 		value, mask, err := packedKey(key)
 		if err != nil {
-			return SessionEntry{}, nil, err
+			return SessionEntry{}, err
 		}
 		rule := SessionPDR{Downlink: down, Value: value, Mask: mask, Priority: entry.Priority, Gate: entry.Gate, Ranges: key.Ranges}
 		result := entry.Result
@@ -331,7 +354,8 @@ func (c *Compiler) sessionValue(s *Session, writes []bess.Change, mine map[strin
 			id = binary.BigEndian.Uint32(result[resultActionID:])
 		}
 		if id != 0 {
-			a := action(id)
+			pos := action(id)
+			a := &actions[pos]
 			a.NextHopID = number(binary.BigEndian.Uint32(result[resultNextHopID:]))
 			a.RouteDomain = number(binary.BigEndian.Uint32(result[resultRouteDomain:]))
 			a.PacketRateID = binary.BigEndian.Uint32(result[resultPacketRate:])
@@ -339,38 +363,47 @@ func (c *Compiler) sessionValue(s *Session, writes []bess.Change, mine map[strin
 				a.SteeringPolicyID = number(binary.BigEndian.Uint32(result[resultSteeringID:]))
 			}
 			for i, field := range []**uint32{&a.PDRQER, &a.SessionQER} {
-				pos, err := qer(binary.BigEndian.Uint32(result[resultMeterID+4*i:]))
+				meter, err := qer(binary.BigEndian.Uint32(result[resultMeterID+4*i:]))
 				if err != nil {
-					return SessionEntry{}, nil, err
+					return SessionEntry{}, err
 				}
-				*field = number(uint32(pos))
+				*field = number(uint32(meter))
 			}
+			rule.Action = uint32(pos + 1)
 		} else if p := owners[ch.Resource+"\x00"+ruleID(key)]; p != nil && counted[p.actionID] {
-			id = p.actionID
-			action(id)
-		}
-		if id != 0 {
-			rule.Action = uint32(at[id])
+			rule.Action = uint32(action(p.actionID) + 1)
 		}
 		pdrs = append(pdrs, rule)
 	}
 	// The ATSSS tunnels no rule names: tunnel-only actions, in id order.
-	for _, id := range slices.Sorted(maps.Keys(tunnels)) {
-		if _, ok := at[id]; !ok {
-			action(id)
+	var orphanTunnels []uint32
+	for id := range tunnels {
+		found := false
+		for i := range actions {
+			if actions[i].ActionID == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			orphanTunnels = append(orphanTunnels, id)
 		}
 	}
+	slices.Sort(orphanTunnels)
+	for _, id := range orphanTunnels {
+		action(id)
+	}
 	if layout := c.cfg.Sessions; len(actions) > layout.Actions || len(qers) > layout.QERs {
-		return SessionEntry{}, nil, fmt.Errorf("%w: the session needs %d actions and %d QER meters; the appliance's session.max_actions and session.max_qers allow %d and %d",
+		return SessionEntry{}, fmt.Errorf("%w: the session needs %d actions and %d QER meters; the appliance's session.max_actions and session.max_qers allow %d and %d",
 			errNotExpressible, len(actions), len(qers), layout.Actions, layout.QERs)
 	}
-	entries := make([]SessionFTEID, 0, len(fteids))
-	for _, ch := range fteids {
+	entries := make([]SessionFTEID, len(fteids))
+	for i, ch := range fteids {
 		key, _ := bess.Get[FTEIDKey](ch.Key)
 		entry, _ := bess.Get[FTEIDEntry](ch.Value)
-		entries = append(entries, SessionFTEID{Key: key, Entry: entry})
+		entries[i] = SessionFTEID{Key: key, Entry: entry}
 	}
-	return SessionEntry{FTEIDs: entries, QERs: qers, Actions: actions, PDRs: pdrs}, at, nil
+	return SessionEntry{FTEIDs: entries, QERs: qers, Actions: actions, PDRs: pdrs}, nil
 }
 
 // packedKey is a WildcardMatch rule key's values and masks as the session
