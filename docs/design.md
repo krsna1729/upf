@@ -152,7 +152,7 @@ endpoint, and a Destination Interface 3 FAR needs a tunnel back to the CP
 function; the one observed SMF using the path (Open5GS) also sends its
 uplink router-solicitation filter as `permit out 58 from ff02::2/128 to
 assigned`, which its own parser rewrites to `to any` before matching
-(`lib/ipfw/ogs-ipfw.c`). Under TS 29.244 8.2.2 and 5.2.1 that filter swaps to
+(`lib/ipfw/ogs-ipfw.c`). Under TS 29.244 5.2.1A.2A that filter swaps to
 a UE-address source and matches no IPv6 link-local solicitation, so accepting
 the interface value alone would still not make its RS/RA path work. free5GC
 and OAI establish and forward without the interface. Revisit when a target CP
