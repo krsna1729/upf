@@ -95,8 +95,9 @@ evidence is labelled *shimmed*.
 Open5GS publishes no usable image: `ghcr.io/open5gs/open5gs`, `…/open5gs-smf`
 and `docker.io/open5gs/open5gs` all answer *denied* to `docker manifest
 inspect` (they do not exist). Only third-party builds exist (`gradiant/open5gs:2.8.0`,
-`openverso/open5gs:2.7.0`, manifests resolve); not used. free5GC publishes one
-image per NF on Docker Hub, all pulled:
+`openverso/open5gs:2.7.0`, manifests resolve). `gradiant/open5gs:2.8.0` was used
+for one 2026-12-16 N4 probe only, recorded below; it is not an end-to-end run.
+free5GC publishes one image per NF on Docker Hub, all pulled:
 
 | image (pulled, `docker pull`) | digest |
 |---|---|
@@ -112,6 +113,26 @@ image per NF on Docker Hub, all pulled:
 | `free5gc/webui:v4.3.0` | `sha256:425e8d609ce9f34644b4382170ba5f29dbbbb252c7504004688358608c93aadb` |
 | `free5gc/ueransim:v4.3.0` (UERANSIM v3.3.0) | `sha256:93bcf5277024f204d355a2f1a902f02a2c78015f73289f2eb597bc1c8f91126a` |
 | `mongo:4.4` | `sha256:4be76f674fc4b27859816811b8baa3c51830eb1dbf4ca81a51e26b79edd662ef` |
+
+### Open5GS probe (2026-12-16)
+
+A manual `gradiant/open5gs:2.8.0` run sent six Session Establishment Requests
+and received Cause 73 (Rule creation/modification Failure, encoded `0x49`) for
+every one. Each request carried two CP-function PDRs that `upfd` refuses:
+
+- PDR 3: PDI Source Interface CP-function (3), CHOOSE F-TEID
+  `flags V4|V6|CH`, Outer Header Removal GTP-U/UDP/IP. This is Open5GS's
+  CP-to-UP Router Advertisement PDR.
+- PDR 4: PDI Source Interface Access, F-TEID, SDF filter
+  `permit out 58 from ff02::2/128 to assigned`; FAR 3 Destination Interface
+  CP-function (3) with Outer Header Creation GTP-U/UDP/IPv4. This is its
+  UP-to-CP Router Solicitation PDR.
+
+`upfd` logged `the PDI's Source Interface value 3 is not one this UP serves`
+for each request; Destination Interface 3 is refused by the same compiler.
+Open5GS v2.7.7 has the same construction in `smf_sess_create_cp_up_data_forwarding`
+(`src/smf/context.c`), so the probe is one observed instance of a design both
+versions share. No PDU session reached establishment in this probe.
 
 The SMF's PFCP stack is `github.com/wmnsk/go-pfcp` (v0.0.25 pre-release per its
 `go.mod`), the same library `upfd` uses, so a parse difference is not a library
