@@ -14,11 +14,11 @@ import (
 )
 
 // TestLiveDatapathHasNoQueueHandoffs runs at the end of ci/multiworker.sh's
-// packet lane. The lane deliberately puts Queues only in front of single-worker
-// Dump modules; the datapath itself has no Queue in any of the three targets.
-// Every Queue handoff observation must therefore name one of those fixture
-// output queues. An unexpected Queue, including an owner-handoff Queue on a
-// path that has no owner dispatch, fails the test.
+// packet lane. The appliance and session-major targets have no datapath Queue
+// other than the fixture output Queues. The graph also keeps its per-worker
+// End Marker relay Queues; each relay Queue must be fed only by its
+// same-numbered worker. An unexpected Queue, including an owner-handoff Queue
+// on a path that has no owner dispatch, fails the test.
 func TestLiveDatapathHasNoQueueHandoffs(t *testing.T) {
 	target := os.Getenv("UPF_BESS_TARGET")
 	if target == "" || os.Getenv("UPF_LANE") != "multiworker" {
@@ -61,6 +61,9 @@ func TestLiveDatapathHasNoQueueHandoffs(t *testing.T) {
 		if worker == "" {
 			t.Errorf("Queue %s handoff_packets has no worker label", module)
 			worker = "?"
+		}
+		if strings.HasPrefix(module, "em_relay_") && module != "em_relay_"+worker {
+			t.Errorf("End Marker relay Queue %s is fed by worker %s; each relay Queue must stay on its own worker", module, worker)
 		}
 		if seen[module] == nil {
 			seen[module] = make(map[string]float64)

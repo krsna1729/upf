@@ -4486,11 +4486,12 @@ enter a handoff Queue.
 - **Software targets.** `ci/multiworker.sh` runs the graph, appliance and
   session-major fixtures on two workers. `TestLiveDatapathHasNoQueueHandoffs`
   reads the same observations and fails if any Queue records a handoff except
-  the fixture's output Queues (`q_n6` and `q_n3`; `em_relay_0` and `em_relay_1`
-  are also fixture Queues on the graph). The fixture output Queues must have
-  recorded traffic, so the check cannot pass because the lane carried no
-  packets. There is no datapath Queue handoff on the appliance targets, whose
-  tables are shared across workers.
+  the fixture's output Queues (`q_n6` and `q_n3`); on the graph the per-worker
+  End Marker relay Queues (`em_relay_0`, `em_relay_1`) must each be fed only by
+  their same-numbered worker. The fixture output Queues must have recorded
+  traffic, so the check cannot pass because the lane carried no packets. There
+  is no datapath Queue handoff on the appliance targets, whose tables are
+  shared across workers.
 - **Scale and latency evidence.** The 1M-session scale gate (2026-12-22, 2057
   MiB VmHWM after load and 2125 MiB after verification, 0.78 Mpps, exact-stream
   verification) and the graph tail latency measurement (2026-12-22, p99 18.8 us

@@ -1147,8 +1147,10 @@ wrong-worker packet records a handoff only from the wrong worker, and that after
 a move the handoff and local hold Queues each name their single producer.
 `ci/multiworker.sh` runs the same observation check for the graph, appliance and
 session-major software targets: no Queue may record a handoff except the
-fixture Queues (`q_n6`, `q_n3`, and the graph's `em_relay_0`/`em_relay_1`), so
-these paths have no datapath Queue handoff.
+fixture output Queues (`q_n6`, `q_n3`), and on the graph the per-worker End
+Marker relay Queues (`em_relay_0`, `em_relay_1`) must each be fed only by their
+same-numbered worker. The appliance and session-major paths have no datapath
+Queue handoff.
 
 A live index move uses the BESS `Queue/<module>/hold` singleton, which stops
 new task runs from dequeuing while workers stay live. Set `hold` on the target
