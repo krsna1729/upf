@@ -3082,9 +3082,10 @@ Use `--upfd-gomaxprocs` to record a different runtime policy explicitly; one P
 is not a demonstrated universal speedup. N4 worker concurrency remains eight,
 not the number of available CPUs. Keep the one-P and two-P experiments separate.
 
-`campaign.json` records `bessd_build` with the stage buildtype, optimization,
-commit and build-info path plus the daemon sha256, and the runner warns when
-that metadata is missing or not optimized.
+`campaign.json` records `bessd_build` with the daemon's build metadata (beside
+`--bessd`, falling back to the stage): buildtype, optimization, commit and
+build-info path plus the daemon sha256. The runner warns when that metadata is
+missing or not optimized.
 
 After building, set `BESS_STAGE`, `UPFD`, `CHURNBENCH` and a fresh `OUT` to the
 chosen artifacts/evidence directory:

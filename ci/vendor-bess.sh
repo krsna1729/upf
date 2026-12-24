@@ -9,7 +9,8 @@
 #
 # The layout it produces is the one ci/bess-env.sh reads (README, "The BESS
 # build this repo carries"). Both the fast tree and the stage must come from
-# an optimized Meson build (optimization 2, 3 or s). A plain build is refused
+# an optimized Meson build (buildtype release, debugoptimized or minsize; the
+# fast tree's optimization must be 2, 3 or s). A plain build is refused
 # by default because the bench lanes default to build/bess/stage and an
 # unoptimized stage silently changes their throughput. --allow-plain is only
 # for correctness-only CI, which builds BESS plain on purpose.
