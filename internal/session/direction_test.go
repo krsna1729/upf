@@ -58,15 +58,16 @@ func TestCoreUplinkPDRMatchesUEAsSourceAndSelectsUplinkChain(t *testing.T) {
 		{field: SrcIP, want: []byte{10, 45, 0, 2}, match: true},
 		{field: DstIP, match: false},
 	} {
-		got, matches, err := p.matchValue(tc.field, ruleVariant{}, p.oriented(nil))
+		var value, mask [4]byte
+		_, matches, err := p.matchValue(tc.field, ruleVariant{}, p.oriented(nil), value[:], mask[:])
 		if err != nil {
 			t.Fatalf("matchValue(%s): %v", tc.field, err)
 		}
 		if matches != tc.match {
 			t.Errorf("matchValue(%s) constrained = %v, want %v", tc.field, matches, tc.match)
 		}
-		if tc.match && string(got.value) != string(tc.want) {
-			t.Errorf("matchValue(%s) value = %v, want %v", tc.field, got.value, tc.want)
+		if tc.match && string(value[:]) != string(tc.want) {
+			t.Errorf("matchValue(%s) value = %v, want %v", tc.field, value, tc.want)
 		}
 	}
 	c := &Compiler{cfg: Config{Up: Direction{PDRTable: "pdr_ul"}, Down: Direction{PDRTable: "pdr_dl"}}}

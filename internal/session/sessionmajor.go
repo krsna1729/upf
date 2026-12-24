@@ -202,6 +202,7 @@ func (c *Compiler) foldSessionLocked(s *Session, changes []bess.Change, mode ses
 // 1-based position of each action id in it. The caller holds the lock.
 func (c *Compiler) sessionValue(s *Session, writes []bess.Change, mine map[string]Table) (SessionEntry, map[uint32]int, error) {
 	var fteids, rules []bess.Change
+	numeric := 0
 	meters := map[uint32]MeterEntry{}
 	tunnels := map[uint32]TunnelEntry{}
 	counted := map[uint32]bool{}
@@ -215,6 +216,15 @@ func (c *Compiler) sessionValue(s *Session, writes []bess.Change, mine map[strin
 			fteids = append(fteids, ch)
 		case PDRUplink, PDRDownlink:
 			rules = append(rules, ch)
+			if entry, ok := bess.Get[RuleEntry](ch.Value); ok {
+				result := entry.Result
+				if len(result) >= resultSize && binary.BigEndian.Uint32(result[resultActionID:]) != 0 {
+					numeric += 4
+					if t == PDRDownlink && len(result) >= resultSteeringID+4 {
+						numeric++
+					}
+				}
+			}
 		case MetersUplink:
 			key, _ := bess.Get[IDKey](ch.Key)
 			value, _ := bess.Get[MeterEntry](ch.Value)
@@ -266,15 +276,26 @@ func (c *Compiler) sessionValue(s *Session, writes []bess.Change, mine map[strin
 		return pos, nil
 	}
 
-	actions := []SessionAction{}
+	actions := make([]SessionAction, 0, len(rules))
 	at := map[uint32]int{}
+	// SessionEntry keeps pointers into these two slices. Their caps are the
+	// exact upper bounds: numeric counts the four rule numbers plus the
+	// optional steering policy, and one TunnelEntry is appended per tunnel id,
+	// so neither append can move a pointed-to element.
+	numbers := make([]uint32, 0, numeric)
+	tunnelEntries := make([]TunnelEntry, 0, len(tunnels))
+	number := func(v uint32) *uint32 {
+		numbers = append(numbers, v)
+		return &numbers[len(numbers)-1]
+	}
 	action := func(id uint32) *SessionAction {
 		if pos, ok := at[id]; ok {
 			return &actions[pos-1]
 		}
 		a := SessionAction{ActionID: id, Count: counted[id]}
 		if t, ok := tunnels[id]; ok {
-			a.Tunnel = &t
+			tunnelEntries = append(tunnelEntries, t)
+			a.Tunnel = &tunnelEntries[len(tunnelEntries)-1]
 		}
 		actions = append(actions, a)
 		at[id] = len(actions)
@@ -298,22 +319,18 @@ func (c *Compiler) sessionValue(s *Session, writes []bess.Change, mine map[strin
 		}
 		if id != 0 {
 			a := action(id)
-			nextHop := binary.BigEndian.Uint32(result[resultNextHopID:])
-			a.NextHopID = &nextHop
-			domain := binary.BigEndian.Uint32(result[resultRouteDomain:])
-			a.RouteDomain = &domain
+			a.NextHopID = number(binary.BigEndian.Uint32(result[resultNextHopID:]))
+			a.RouteDomain = number(binary.BigEndian.Uint32(result[resultRouteDomain:]))
 			a.PacketRateID = binary.BigEndian.Uint32(result[resultPacketRate:])
 			if down && len(result) >= resultSteeringID+4 {
-				policy := binary.BigEndian.Uint32(result[resultSteeringID:])
-				a.SteeringPolicyID = &policy
+				a.SteeringPolicyID = number(binary.BigEndian.Uint32(result[resultSteeringID:]))
 			}
 			for i, field := range []**uint32{&a.PDRQER, &a.SessionQER} {
 				pos, err := qer(binary.BigEndian.Uint32(result[resultMeterID+4*i:]))
 				if err != nil {
 					return SessionEntry{}, nil, err
 				}
-				position := uint32(pos)
-				*field = &position
+				*field = number(uint32(pos))
 			}
 		} else if p := owners[ch.Resource+"\x00"+ruleID(key)]; p != nil && counted[p.actionID] {
 			id = p.actionID
@@ -350,11 +367,14 @@ func packedKey(key RuleKey) ([]byte, []byte, error) {
 	if len(values) != len(masks) {
 		return nil, nil, fmt.Errorf("a rule key with %d values and %d masks", len(values), len(masks))
 	}
-	n := 0
-	for _, v := range values {
-		n += len(v)
+	vn, mn := 0, 0
+	for i := range values {
+		vn += len(values[i])
+		mn += len(masks[i])
 	}
-	value, mask := make([]byte, 0, n), make([]byte, 0, n)
+	buf := make([]byte, vn+mn)
+	value := buf[:0:vn]
+	mask := buf[vn:vn:len(buf)]
 	for i := range values {
 		value = append(value, values[i]...)
 		mask = append(mask, masks[i]...)
