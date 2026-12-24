@@ -1140,7 +1140,14 @@ an exclusive meter and every packet passes the owner's grace check.
 therefore takes no Queue handoff, while a packet on the wrong worker is handed
 off before metering. Shared meters omit owner dispatch and keep the locked
 meter path. The appliance targets do not consume the owner yet; their existing
-shared-meter path is unchanged.
+shared-meter path is unchanged. The Queue observations `handoff_bursts` and
+`handoff_packets` are reported per producing worker. `ci/graph-bindings.sh`
+checks that a packet already on its owner worker takes no Queue, that the
+wrong-worker packet records a handoff only from the wrong worker, and that after
+a move the handoff and local hold Queues each name their single producer.
+`ci/multiworker.sh` runs the same observation check for the graph, appliance and
+session-major software targets: no Queue may record a handoff except the
+fixture's output Queues, so these paths have no datapath Queue handoff.
 
 A live index move uses the BESS `Queue/<module>/hold` singleton, which stops
 new task runs from dequeuing while workers stay live. Set `hold` on the target

@@ -168,6 +168,10 @@ if [ "${UPF_PDU_SESSION_TYPE:-0}" = 1 ]; then
 fi
 MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} UPF_BESS_TARGET=$SERVER UPF_END_MARKER_SOCK=$MARKER_SOCK UPF_RELAY_SOCK=$RELAY_SOCK UPF_ROUTE_MODE=${ROUTE_MODE:-hop} \
   $GO test "${GO_TEST_EXEC[@]}" ./internal/session/ -run 'TestLiveSessionCarriesPackets.*|TestLiveSessionCarriesNothingOutsideAPortRange|TestLiveSessionCountsTheRulesATURReasures|TestLiveQuotaEvaluationStopsTheTraffic|TestLiveSessionSendsTheEndMarkerOnSNDEM|TestLiveErrorIndicationBecomesAnERIRReport|TestLiveEndMarkerBecomesAnEMRRReport|TestLiveEndMarkerIsRelayedBehindItsGPDUs|TestLiveGBRSplitsTheMeter|TestLiveQERDirectionalMetersRemainDeletable|TestLivePacketRateStopsTheTraffic|TestLiveTwoQERsComposeOneMeterStack|TestLiveScenarioRoutingOnAppliances' -count=1 -v
+if [ "${UPF_LANE:-}" = multiworker ]; then
+  MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} UPF_BESS_TARGET=$SERVER UPF_TARGET=$TARGET \
+    "$GO" test "${GO_TEST_EXEC[@]}" ./internal/session/ -run '^TestLiveDatapathHasNoQueueHandoffs$' -count=1 -v
+fi
 
 # The packet half: the graph's Dumps in the daemon's log, per dump (the helper
 # is shared with ci/n4-path.sh; see its header for why a dump is scoped).

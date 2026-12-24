@@ -5,6 +5,7 @@ package session
 import (
 	"context"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -45,6 +46,21 @@ func TestLiveOwnerDispatch(t *testing.T) {
 			labels := s.GetLabels()
 			if s.GetName() == "bess_gate_packets_total" && labels["module"] == module &&
 				labels["direction"] == "out" && labels["gate"] == gate {
+				return s.GetValue()
+			}
+		}
+		return 0
+	}
+	handoff := func(module, observation string, worker int) float64 {
+		t.Helper()
+		samples, err := sdk.Metrics(ctx)
+		if err != nil {
+			t.Fatalf("reading metrics: %v", err)
+		}
+		for _, s := range samples {
+			labels := s.GetLabels()
+			if s.GetName() == "bess_module_observations_total" && labels["module"] == module &&
+				labels["observation"] == observation && labels["worker"] == strconv.Itoa(worker) {
 				return s.GetValue()
 			}
 		}
@@ -167,6 +183,25 @@ func TestLiveOwnerDispatch(t *testing.T) {
 	if _, h1e, _ := queueStatus("h1"); h1e != 0 {
 		t.Fatalf("initial owner0 traffic unexpectedly entered h1: enqueued=%d", h1e)
 	}
+	// srcm is the only initial source on the wrong worker, so only q0 may
+	// record Queue handoffs, and only from worker 1. The local owner0 and
+	// owner1 paths, whose sources are on their owner workers, must not touch a
+	// Queue.
+	if q0w0, q0w1 := handoff("q0", "handoff_packets", 0), handoff("q0", "handoff_packets", 1); q0w0 != 0 || q0w1 == 0 {
+		t.Fatalf("initial wrong-worker handoff metrics: q0 worker0=%.0f worker1=%.0f", q0w0, q0w1)
+	}
+	for _, module := range []string{"q0", "q1", "h0", "h1"} {
+		for worker := 0; worker < 2; worker++ {
+			if module == "q0" && worker == 1 {
+				continue
+			}
+			if got := handoff(module, "handoff_packets", worker); got != 0 {
+				t.Fatalf("initial local path handed off through %s from worker %d: %.0f packets", module, worker, got)
+			}
+		}
+	}
+	t.Logf("initial Queue handoff: q0 from worker1 %.0f packets in %.0f bursts; local owner paths zero",
+		handoff("q0", "handoff_packets", 1), handoff("q0", "handoff_bursts", 1))
 
 	// The target worker's Queues hold both handoff and local packets. Wait one
 	// grace period after setting hold so no Queue task is still past its hold
@@ -215,6 +250,29 @@ func TestLiveOwnerDispatch(t *testing.T) {
 	}, func() string {
 		return "held q1/h1 did not buffer owner0 traffic after worker 0 resumed"
 	})
+	// After the move, worker 0's owner0 traffic reaches q1 and worker 1's
+	// owner0 traffic reaches the local hold queue h1. Each Queue must name its
+	// single producing worker; h0 is never used.
+	if got := handoff("q1", "handoff_packets", 0); got == 0 {
+		t.Fatal("q1 has no handoff packets from worker 0 after the move")
+	}
+	if got := handoff("q1", "handoff_packets", 1); got != 0 {
+		t.Fatalf("q1 recorded %.0f handoff packets from worker 1 after the move", got)
+	}
+	if got := handoff("h1", "handoff_packets", 1); got == 0 {
+		t.Fatal("h1 has no local hold packets from worker 1 after the move")
+	}
+	if got := handoff("h1", "handoff_packets", 0); got != 0 {
+		t.Fatalf("h1 recorded %.0f handoff packets from worker 0 after the move", got)
+	}
+	for worker := 0; worker < 2; worker++ {
+		if got := handoff("h0", "handoff_packets", worker); got != 0 {
+			t.Fatalf("h0 recorded %.0f handoff packets from worker %d", got, worker)
+		}
+	}
+	t.Logf("post-move Queue handoff: q1 from worker0 %.0f packets in %.0f bursts; h1 from worker1 %.0f packets in %.0f bursts",
+		handoff("q1", "handoff_packets", 0), handoff("q1", "handoff_bursts", 0),
+		handoff("h1", "handoff_packets", 1), handoff("h1", "handoff_bursts", 1))
 	if !graceAction("get_grace") {
 		t.Fatal("the move grace period did not complete after worker 0 became quiescent")
 	}

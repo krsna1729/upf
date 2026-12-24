@@ -4467,3 +4467,32 @@ comparison. The host pool has 1,024 x 2 MiB pages; the hugepage run used
 1,435,648 kB and `HugePages_Free` returned to 1,024 after it exited. The
 command was the normal 1M reproduce command with `--mem-backing hugepages
 --mem-hugepage-mb 1800` in place of `--mem-backing normal`.
+
+## 2026-12-24: Queue handoff gate
+
+The steering gate reads BESS's per-producing-worker Queue observations
+(`bess_module_observations_total{module,observation,worker}`, observation
+`handoff_packets` or `handoff_bursts`) from the live daemon. There is no timing
+threshold in this gate; it proves that software and direct-owner paths do not
+enter a handoff Queue.
+
+- **Owner dispatch.** `ci/graph-bindings.sh` runs `TestLiveOwnerDispatch` on two
+  workers. Before a move, only the wrong-worker source records Queue handoffs,
+  and only on q0 from worker 1; the source on each owner worker takes gate 0 and
+  records zero Queue packets. After moving owner 0 to worker 1, q1 records
+  handoffs only from worker 0 and the local hold Queue h1 records packets only
+  from worker 1; h0 is unused. The test fails if a local source enters a Queue
+  or a Queue names an unexpected producing worker.
+- **Software targets.** `ci/multiworker.sh` runs the graph, appliance and
+  session-major fixtures on two workers. `TestLiveDatapathHasNoQueueHandoffs`
+  reads the same observations and fails if any Queue records a handoff except
+  the fixture's output Queues (`q_n6` and `q_n3`; `em_relay_0` and `em_relay_1`
+  are also fixture Queues on the graph). The fixture output Queues must have
+  recorded traffic, so the check cannot pass because the lane carried no
+  packets. There is no datapath Queue handoff on the appliance targets, whose
+  tables are shared across workers.
+- **Scale and latency evidence.** The 1M-session scale gate (2026-12-22, max
+  2057 MiB VmHWM, 0.78 Mpps, exact-stream verification) and the graph tail
+  latency measurement (2026-12-22, p99 18.8 us uplink and 21.7 us downlink) stay
+  in the sections above. Owner dispatch is opt-in in `deploy/upf-steer.yaml`
+  and does not change those default graphs or the session-major appliance.
