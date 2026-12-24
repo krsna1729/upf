@@ -208,6 +208,7 @@ jobs:
         run: |
           cd .ci/bess
           export PKG_CONFIG_PATH="$(python3 tools/bootstrap_dpdk.py --print-pkg-config-path)"
+          # Correctness lanes only: this plain build is not for benchmarks.
           CC="ccache gcc-14" CXX="ccache g++-14" \
             meson setup build/fast --buildtype=plain -Dcpu=x86-64-v3 -Daf_xdp=auto \
               -Dcpp_std=c++23 -Dpkg_config_path="$PKG_CONFIG_PATH"
@@ -225,10 +226,11 @@ jobs:
       # the replacement does not grow (the PMD path is patched in place), so it
       # must receive the checkout's absolute path, not `.ci/bess`: the relative
       # form is shorter than the destination it rewrites to and trips the
-      # assertion.
+      # assertion. These lanes are correctness-only, so the plain CI build is
+      # allowed explicitly; benchmark stages must be optimized.
       - name: Vendor BESS into this tree
         if: steps.bess-cache.outputs.cache-hit != 'true'
-        run: ci/vendor-bess.sh "$GITHUB_WORKSPACE/.ci/bess"
+        run: ci/vendor-bess.sh --allow-plain "$GITHUB_WORKSPACE/.ci/bess"
 
       - name: Reverse-check the pin
         run: |

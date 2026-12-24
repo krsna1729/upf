@@ -31,6 +31,49 @@ ROOT = Path(__file__).resolve().parent.parent
 def save(path, value):
     Path(path).write_text(json.dumps(value, indent=2) + "\n")
 
+BUILD_TYPE_OPTIMIZATION = {
+    'release': '3',
+    'minsize': 's',
+    'debugoptimized': '2',
+    'debug': '0',
+    'plain': '0',
+}
+
+def bess_build_metadata(stage, daemon):
+    """Read build metadata beside the daemon first, then beside the stage."""
+    daemon = daemon.resolve()
+    candidates = [
+        daemon.parent.parent / 'share/bess/build-info.json',
+        daemon.parent.parent / 'bess-build-info.json',
+        daemon.parent.parent / 'build-info.json',
+        stage / 'share/bess/build-info.json',
+        stage / 'bess-build-info.json',
+        stage.parent / 'bundle/bess-build-info.json',
+    ]
+    seen = set()
+    for path in candidates:
+        path = path.resolve()
+        if path in seen or not path.is_file():
+            continue
+        seen.add(path)
+        try:
+            info = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        options = info.get('options') or {}
+        buildtype = options.get('buildtype')
+        raw = options.get('optimization')
+        if raw is not None:
+            optimization = str(raw).lower()
+        else:
+            optimization = BUILD_TYPE_OPTIMIZATION.get(str(buildtype).lower())
+        if optimization == 'plain':
+            optimization = '0'
+        return {'buildtype': buildtype, 'optimization': optimization,
+                'commit': info.get('commit'), 'build_info': str(path)}
+    return {'buildtype': None, 'optimization': None,
+            'commit': None, 'build_info': None}
+
 
 def cgroup():
     entry = Path('/proc/self/cgroup').read_text().strip()
@@ -373,8 +416,20 @@ def main():
         summary.update(session_capacity=capacity, counters=counters, fteids=fteids)
         save(out / 'graph.json', graph(args, capacity, counters, fteids))
         daemon = (args.bessd or stage / 'bin/bessd').resolve()
+        summary['bessd_build'] = bess_build_metadata(stage, daemon)
         for name, binary in [('bessd', daemon), ('upfd', args.upfd), ('driver', args.driver)]:
-            summary.setdefault('sha256', {})[name] = hashlib.sha256(binary.read_bytes()).hexdigest()
+            digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+            summary.setdefault('sha256', {})[name] = digest
+            if name == 'bessd':
+                summary['bessd_build']['sha256'] = digest
+        if summary['bessd_build']['optimization'] not in ('2', '3', 's'):
+            build = summary['bessd_build']
+            print(
+                f"bench-churn: WARNING bessd buildtype={build['buildtype']} "
+                f"optimization={build['optimization']} sha256={build['sha256'][:12]}; "
+                "results are plain-build or the stage build metadata is missing",
+                flush=True,
+            )
         for binary in args.plugin.resolve().glob('*.so'):
             summary['sha256']['plugin/' + binary.name] = hashlib.sha256(binary.read_bytes()).hexdigest()
         daemon_command = [daemon, f'--mem_backing={args.bess_mem_backing}', f'--mem_limit_mb={args.bess_mib}',

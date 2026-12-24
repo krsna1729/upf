@@ -4,10 +4,18 @@
 # Refreshes build/bess, this repository's own copy of the BESS build, from a
 # BESS checkout, and makes the copy independent of it:
 #
-#   ci/vendor-bess.sh [<bess checkout>]       # default: $BESS_SRC or ~/Projects/bess
+#   ci/vendor-bess.sh [--allow-plain] [<bess checkout>]
+#                                              # default: $BESS_SRC or ~/Projects/bess
 #
 # The layout it produces is the one ci/bess-env.sh reads (README, "The BESS
-# build this repo carries"). What it copies, from the checkout's own outputs:
+# build this repo carries"). Both the fast tree and the stage must come from
+# an optimized Meson build (buildtype release, debugoptimized or minsize; the
+# fast tree's optimization must be 2, 3 or s). A plain build is refused
+# by default because the bench lanes default to build/bess/stage and an
+# unoptimized stage silently changes their throughput. --allow-plain is only
+# for correctness-only CI, which builds BESS plain on purpose.
+#
+# What it copies, from the checkout's own outputs:
 #
 #   build/stage-fast/usr/local -> build/bess/stage    installed bess-dev stage
 #   deps/dpdk-*/install        -> build/bess/dpdk/install
@@ -43,6 +51,11 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+ALLOW_PLAIN=0
+if [ "${1:-}" = "--allow-plain" ]; then
+  ALLOW_PLAIN=1
+  shift
+fi
 SRC=${1:-${BESS_SRC:-$HOME/Projects/bess}}
 STAGE_SRC=${STAGE_SRC:-$SRC/build/stage-fast/usr/local}
 FAST_SRC=${FAST_SRC:-$SRC/build/fast}
@@ -57,6 +70,74 @@ DEST=$ROOT/build/bess
 for p in "$STAGE_SRC/bin/bessd" "$DPDK_SRC/install/lib" "$FAST_SRC/core/bessd" "$SRC/sdk/go/go.mod"; do
   [ -e "$p" ] || { echo "vendor-bess: missing $p (is $SRC a built BESS checkout?)" >&2; exit 1; }
 done
+
+if [ "$ALLOW_PLAIN" = 0 ]; then
+  FAST_OPTIONS=$FAST_SRC/meson-info/intro-buildoptions.json
+  STAGE_INFO=$STAGE_SRC/share/bess/build-info.json
+  [ -f "$FAST_OPTIONS" ] || {
+    echo "vendor-bess: missing $FAST_OPTIONS (cannot verify the perf tree is optimized)" >&2
+    exit 1
+  }
+  [ -f "$STAGE_INFO" ] || {
+    echo "vendor-bess: missing $STAGE_INFO (cannot verify the stage is optimized)" >&2
+    exit 1
+  }
+  python3 - "$FAST_OPTIONS" "$STAGE_INFO" <<'PY'
+import json, sys
+
+def fail(message):
+    print(f"vendor-bess: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+fast_path, stage_path = sys.argv[1:3]
+try:
+    with open(fast_path) as f:
+        fast = json.load(f)
+except (OSError, ValueError) as error:
+    fail(f"cannot read {fast_path}: {error}")
+fast_buildtype = next(
+    (str(option.get("value", "")).lower() for option in fast
+     if option.get("name") == "buildtype"),
+    None,
+)
+fast_optimization = next(
+    (str(option.get("value", "")).lower() for option in fast
+     if option.get("name") == "optimization"),
+    None,
+)
+if (fast_buildtype not in ("release", "debugoptimized", "minsize")
+        or fast_optimization not in ("2", "3", "s")):
+    fail(
+        f"refusing unoptimized fast tree {fast_path}: "
+        f"buildtype={fast_buildtype!r} optimization={fast_optimization!r}; "
+        "build with --buildtype=release, debugoptimized or minsize"
+    )
+try:
+    with open(stage_path) as f:
+        stage = json.load(f)
+except (OSError, ValueError) as error:
+    fail(f"cannot read {stage_path}: {error}")
+options = stage.get("options") or {}
+stage_buildtype = str(options.get("buildtype", "")).lower()
+stage_optimization = str(
+    options.get("optimization")
+    or {"release": "3", "minsize": "s", "debugoptimized": "2"}.get(stage_buildtype, "")
+).lower()
+if stage_optimization not in ("2", "3", "s"):
+    fail(
+        f"refusing unoptimized stage {stage_path}: "
+        f"buildtype={stage_buildtype!r} optimization={stage_optimization or 'unknown'!r}; "
+        "install from an optimized Meson build (--buildtype=release, debugoptimized or minsize)"
+    )
+print(
+    "vendor-bess: build check: "
+    f"fast buildtype={fast_buildtype} optimization={fast_optimization}, "
+    f"stage buildtype={stage_buildtype} optimization={stage_optimization}"
+)
+PY
+else
+  echo "vendor-bess: --allow-plain: skipping the optimized-build check (correctness lanes only)" >&2
+fi
 
 echo "vendor-bess: $SRC -> $DEST"
 rm -rf "$DEST/stage" "$DEST/dpdk" "$DEST/fast" "$DEST/sdk"
