@@ -44,6 +44,20 @@ func identityKeys() []struct {
 	} {
 		add(bess.Fields(k), map[string]any{"endpoint_id": k.EndpointID, "address_family": k.AddressFamily, "local_address": k.LocalAddress, "teid": k.TEID})
 	}
+	sixteen := make([]byte, 16)
+	seventeen := make([]byte, 17)
+	for i := range sixteen {
+		sixteen[i] = byte(i + 1)
+	}
+	for i := range seventeen {
+		seventeen[i] = byte(i + 1)
+	}
+	seventeenOther := slices.Clone(seventeen)
+	seventeenOther[16] = 99
+	for _, local := range [][]byte{nil, {}, sixteen, seventeen, seventeenOther} {
+		k := FTEIDKey{EndpointID: 1, AddressFamily: 4, LocalAddress: local, TEID: 7}
+		add(bess.Fields(k), map[string]any{"endpoint_id": k.EndpointID, "address_family": k.AddressFamily, "local_address": k.LocalAddress, "teid": k.TEID})
+	}
 	for _, k := range []RuleKey{
 		{Values: [][]byte{{10, 0, 0, 1}, {0, 0}}, Masks: [][]byte{{255, 255, 255, 255}, {0, 0}}},
 		{Values: [][]byte{{10, 0, 0, 1}, {0, 0}}, Masks: [][]byte{{255, 255, 255, 255}, {0, 0}}},
@@ -94,8 +108,6 @@ func TestChangeIDSeparatesWhatFmtConflated(t *testing.T) {
 	}
 }
 
-// A rule key's identity costs its one string: a removal names several rule
-// keys per PDR, and a modification compiles them for every PDR it keeps.
 func TestChangeKeyMatchesChangeID(t *testing.T) {
 	keys := identityKeys()
 	for i, a := range keys {
@@ -119,6 +131,8 @@ func TestChangeKeyFixedShapeDoesNotAllocate(t *testing.T) {
 	}
 }
 
+// A rule key's identity costs its one string: a removal names several rule
+// keys per PDR, and a modification compiles them for every PDR it keeps.
 func TestARuleKeyIdentityAllocatesItsString(t *testing.T) {
 	p := &pdr{teid: 0x77, fteidContext: 5, ue: ipOf(netip.MustParseAddr("10.45.0.2")), wantIPv4: true}
 	v := ruleVariant{sdf: &sdfFilter{proto: 17, protoOK: true}, hasQFI: true, qfi: 9}
