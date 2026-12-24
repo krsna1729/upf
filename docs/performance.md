@@ -4692,3 +4692,30 @@ counts were identical in all three runs):
 
 The allocation counts are exact; ns/op moved with host load and is not a
 timing claim. No retained layout, wire field or log format changes.
+
+## 2026-12-24: flow words and Created PDR children
+
+**Observed cost.** `parseFlowDescription` built a `strings.Fields` slice for
+each PDR, and `createdPDR` started its children slice at capacity one, so
+each extra child reallocated it.
+
+**Change.** Split the flow description with a stack buffer over
+`strings.FieldsSeq`, which yields the same whitespace-separated words without
+the intermediate slice. Start the Created PDR children slice at capacity four.
+
+**Before/after.** Same host, `GOWORK=off GOMAXPROCS=2`, Go 1.27.2,
+`go test ./internal/session -run '^$' -bench '^Benchmark(Establish|Delete|ChangeLifecycle)$'
+-benchmem -benchtime=2000x -count=3`; before is the median of three runs on
+`6c6b91d` and after is the median of three runs on the change (allocation
+counts were identical in all three runs):
+
+| Benchmark | Before B/op | After B/op | Before allocs/op | After allocs/op |
+|---|---:|---:|---:|---:|
+| `Establish` | 9,991 | 9,846 | 221 | 219 |
+| `Delete` | 2,683 | 2,682 | 20 | 20 |
+| `ChangeLifecycle/graph` | 12,576 | 12,304 | 138 | 135 |
+| `ChangeLifecycle/appliance` | 13,216 | 12,943 | 138 | 135 |
+| `ChangeLifecycle/session-major` | 17,952 | 17,680 | 201 | 198 |
+
+The allocation counts are exact; ns/op moved with host load and is not a
+timing claim. No retained layout, wire field or log format changes.
