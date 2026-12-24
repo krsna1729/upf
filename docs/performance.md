@@ -4790,3 +4790,29 @@ reference on a non-quiet host: it does not qualify a loss-free 10K/100K point
 or replace a paired quiet-host verdict. Raw runs:
 `build/run/churn-1m-20261224` (GOGC=25) and
 `build/run/churn-1m-20261224-gogc100` (default GOGC).
+
+## 2026-12-24: SDF filter value
+
+**Observed cost.** `parseFlowDescription` returned a `*sdfFilter`, allocated
+one object per filter, and its sole caller immediately copied it into the
+session's slice.
+
+**Change.** Return `sdfFilter` by value and append it directly; the bare
+bidirectional-ID path also uses a value.
+
+**Before/after.** Same host, `GOWORK=off GOMAXPROCS=2`, Go 1.27.2,
+`go test ./internal/session -run '^$' -bench '^Benchmark(Establish|Delete|ChangeLifecycle)$'
+-benchmem -benchtime=2000x -count=3`; before is the median of three runs on
+`3850fe7` and after is the median of three runs on the change (allocation
+counts were identical in all three runs):
+
+| Benchmark | Before B/op | After B/op | Before allocs/op | After allocs/op |
+|---|---:|---:|---:|---:|
+| `Establish` | 9,846 | 9,773 | 219 | 218 |
+| `Delete` | 2,682 | 2,683 | 20 | 20 |
+| `ChangeLifecycle/graph` | 12,304 | 12,133 | 135 | 133 |
+| `ChangeLifecycle/appliance` | 12,943 | 12,790 | 135 | 133 |
+| `ChangeLifecycle/session-major` | 17,680 | 17,528 | 198 | 196 |
+
+The allocation counts are exact; ns/op moved with host load and is not a
+timing claim. No retained layout, wire field or log format changes.
