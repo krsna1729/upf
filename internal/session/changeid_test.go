@@ -96,6 +96,29 @@ func TestChangeIDSeparatesWhatFmtConflated(t *testing.T) {
 
 // A rule key's identity costs its one string: a removal names several rule
 // keys per PDR, and a modification compiles them for every PDR it keeps.
+func TestChangeKeyMatchesChangeID(t *testing.T) {
+	keys := identityKeys()
+	for i, a := range keys {
+		ka := changeKeyOf("r", a.typed)
+		if ka == changeKeyOf("s", a.typed) {
+			t.Errorf("%v is one identity in two resources", a.legacy)
+		}
+		for j, b := range keys {
+			want := changeID("r", a.typed) == changeID("r", b.typed)
+			if got := ka == changeKeyOf("r", b.typed); got != want {
+				t.Errorf("keys %d and %d: changeKey agrees %v, changeID agrees %v", i, j, got, want)
+			}
+		}
+	}
+}
+
+func TestChangeKeyFixedShapeDoesNotAllocate(t *testing.T) {
+	payload := bess.Fields(ActionKey{7})
+	if allocs := testing.AllocsPerRun(100, func() { _ = changeKeyOf("upf/action", payload) }); allocs != 0 {
+		t.Errorf("a fixed-size change key made %.0f allocations, want 0", allocs)
+	}
+}
+
 func TestARuleKeyIdentityAllocatesItsString(t *testing.T) {
 	p := &pdr{teid: 0x77, fteidContext: 5, ue: ipOf(netip.MustParseAddr("10.45.0.2")), wantIPv4: true}
 	v := ruleVariant{sdf: &sdfFilter{proto: 17, protoOK: true}, hasQFI: true, qfi: 9}
