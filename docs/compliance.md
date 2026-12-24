@@ -151,7 +151,7 @@ from the matched PDR and its procedure, not from “non-Access”.
 | 0 | Access | Access-side ingress, commonly the RAN-facing N3 path. Many ordinary Access PDRs are uplink, but Source Interface alone is not a direction selector. A tunnel PDR carries the applicable F-TEID. |
 | 1 | Core | Core-side ingress, including an N9 GTP-U path. The PDI carries CN Tunnel Info when the procedure uses a tunnel; plain N6 ingress has no F-TEID. |
 | 2 | SGi-LAN/N6-LAN | Data-network-side ingress. The FAR's Destination Interface, not this value, determines the forwarding egress. |
-| 3 | CP-function | Refused, cause 73. No user-plane packet is sent on the CP function's path. |
+| 3 | CP-function | Refused, cause 73. No user-plane packet is sent on the CP function's path. Deferred; see `docs/design.md` (CP-function path). |
 | 4 | 5G VN internal | Internal second-stage classification for 5G-VN forwarding. It is not an external port or a synonym for downlink. |
 | 5..15 | Spare | Refused, cause 73. |
 
@@ -178,7 +178,7 @@ back to the direction's own hop for the values it has always served.
 | 0 | Access | Access-side forwarding endpoint. A FAR with Outer Header Creation uses its configured tunnel record; Source Interface and packet direction do not follow from this value. For handover Mode 6, the temporary endpoints and lifecycle in TS 23.502 §4.9.1.3 are also required. | Cause 73 if the tunnel module is unset. |
 | 1 | Core | Core-side forward. Without Outer Header Creation, plain IP uses the instance's `next-hop`; with it, the configured tunnel record carries the packet toward a core peer. The FAR alone does not establish an N9 procedure. | Cause 73 if the instance declares no such egress, or the tunnel module is unset. |
 | 2 | SGi-LAN/N6-LAN | The instance's `sgi-lan-next-hop=` (plain or tunneled by the same key's `Tunnel` bit). The Forwarding Policy IE is mandatory toward this value (Table 7.5.2.3-2). | Cause 66 if the Forwarding Policy is absent; cause 73 if the deployment declares no service-LAN egress. |
-| 3 | CP-function | Not served. | Cause 73. |
+| 3 | CP-function | Not served. Deferred; see `docs/design.md` (CP-function path). | Cause 73. |
 | 4 | LI function | Not served; an X3 copy is a duplication action, not this forward. | Cause 73. |
 | 5 | 5G VN internal | Re-injection into the subscriber side; the instance's `vn-next-hop=`. An outer header is refused: this is the UPF's own chain, not a tunnel. | Cause 73 for a missing egress or an outer header. |
 | 6..15 | Spare | Not served. | Cause 73. |

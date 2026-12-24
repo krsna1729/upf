@@ -144,8 +144,19 @@ sequenceDiagram
     UPFD->>SMF: Node Report Request (User Plane Path Failure or Recovery Report)
 ```
 
-Not implemented: forwarding to the CP function (Destination Interface 3 is
-refused, cause 73; see `docs/compliance.md`). End Marker *construction* on
+Not implemented: the CP-function path (Source Interface 3 and Destination
+Interface 3 are refused, cause 73; see `docs/compliance.md`). This is a
+deliberate deferral (2026-12-24): accepting the interface values is not a
+forwarding path. A CP-function PDR needs its chosen F-TEID admitted on an
+endpoint, and a Destination Interface 3 FAR needs a tunnel back to the CP
+function; the one observed SMF using the path (Open5GS) also sends its
+uplink router-solicitation filter as `permit out 58 from ff02::2/128 to
+assigned`, which its own parser rewrites to `to any` before matching
+(`lib/ipfw/ogs-ipfw.c`). Under TS 29.244 8.2.2 and 5.2.1 that filter swaps to
+a UE-address source and matches no IPv6 link-local solicitation, so accepting
+the interface value alone would still not make its RS/RA path work. free5GC
+and OAI establish and forward without the interface. Revisit when a target CP
+needs the path and its filter semantics are settled. End Marker *construction* on
 SNDEM is implemented (`session/endmarker.go`); it is a message this node
 sends, not a report. With usable graph-bound injection sockets, `upfd`
 advertises EMPU in UP Function Features. TS 29.244 V16.9.1 Table 8.2.25-1
