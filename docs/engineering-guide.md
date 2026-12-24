@@ -316,6 +316,8 @@ The two `cmd/churnbench` rows were added on 2026-11-07, Go 1.27.2 at
 | `go-race internal/steer` | 88 | 60.9 | 68.0 |
 | `go-race internal/bess` | 64 | 34.1 | 49.7 |
 | `go cmd/upfd` | 48 | 23.3 | 36.8 |
+| `go-race cmd/nic-qualify` | 48 | 20.6 | 33.8 |
+| `go cmd/nic-qualify` | 48 | 4.6 | 33.8 |
 | `go internal/bess` | 40 | 12.3 | 27.9 |
 | `go-race cmd/n4bench` | 40 | 15.4 | 26.0 |
 | `go-race internal/n4` | 40 | 21.1 | 30.7 |

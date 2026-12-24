@@ -303,3 +303,5 @@ The register also includes the competitive matrix and its per-cell audit.
   score.
 - `docs/interop.md` — a real SMF against this UPF, including the failure record
   that got it there.
+- `docs/compatibility.md` — the hardware-day checklist, NIC qualification
+  runner and certification matrix.
