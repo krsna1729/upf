@@ -2557,14 +2557,19 @@ func (c *Compiler) endpointAddrs(id uint32) (ipv4, ipv6 netip.Addr) {
 	return netip.Addr{}, netip.Addr{}
 }
 
-func (c *Compiler) fteidKeysOf(p *pdr) []fteidKey {
+// fteidKeysOf returns the admission keys a PDR's F-TEID has, in the slab's
+// order. The families are a fixed set of one or two, so the keys stay in the
+// caller's frame rather than costing one allocation per PDR compile.
+func (c *Compiler) fteidKeysOf(p *pdr) ([2]fteidKey, int) {
 	families := p.fteidFamilies()
 	ipv4, ipv6 := c.endpointAddrs(p.endpointID)
-	keys := make([]fteidKey, 0, len(families))
+	var keys [2]fteidKey
+	n := 0
 	for _, family := range families {
-		keys = append(keys, fteidKeyOf(p.endpointID, family, p.teid, ipv4, ipv6))
+		keys[n] = fteidKeyOf(p.endpointID, family, p.teid, ipv4, ipv6)
+		n++
 	}
-	return keys
+	return keys, n
 }
 
 // fteidKeyOf is the admission key of one family of an endpoint's F-TEID.
@@ -2785,7 +2790,8 @@ func (c *Compiler) removal(s *Session) ([]bess.Change, error) {
 				add(bess.Change{Resource: c.tunnelRes(p.tunnel), Key: bess.Fields(ActionKey{ActionID: p.actionID})})
 			}
 			if p.teid != 0 {
-				for _, key := range c.fteidKeysOf(p) {
+				keys, n := c.fteidKeysOf(p)
+				for _, key := range keys[:n] {
 					add(bess.Change{Resource: c.teidRes(), Key: key.entry()})
 				}
 			}
