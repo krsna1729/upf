@@ -302,12 +302,15 @@ the appliances therefore refuse a PDR that buffers and refuse a `REINJECT_DL`
 next-hop class at Init, and the session layout keeps its cross-session
 `<module>/meters` locked. The graph's `UpfOwnerDispatch` puts the matched PDR's
 owner index through `worker_of` and hands a non-owner packet to the owner's
-`Queue` before the meter; `upfd` checks that an exclusive meter has that path
-and its handoff queues, so the shipped steering graph can re-inject safely.
-Buffering still releases on the releasing worker and is not routed through owner
-dispatch, so a graph with exclusive `mt_dl` must not buffer. Changing
-`worker_of` requires paused workers with the handoff queues drained; live moves
-await the grace-period hold protocol.
+handoff `Queue` before the meter; `upfd` checks that an exclusive meter has that
+path, its handoff queues, and its local hold queues, so the shipped steering
+graph can re-inject safely. Buffering still releases on the releasing worker
+and is not routed through owner dispatch, so a graph with exclusive `mt_dl` must
+not buffer. Changing `worker_of` uses the live move protocol: hold the target
+worker's handoff and local hold Queues for one grace period before the flip,
+hold both through the move's grace period, release handoffs before locals, then
+clear the held index. A move caller must also defer a move while any session in
+the index has an End Marker sequence in progress.
 
 The counterpoint is NAT, where a shared table is the multi-worker mode by *decision*
 rather than by default: a binding cannot be partitioned at all -- the rewrite changes

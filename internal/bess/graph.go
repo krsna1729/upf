@@ -72,11 +72,13 @@ type GraphTask struct {
 	WID    *int32
 }
 
-// GraphConnection is one edge: upstream's output gate to downstream.
+// GraphConnection is one edge: upstream's output gate to downstream's input
+// gate.
 type GraphConnection struct {
 	Upstream   string
 	OGate      uint32
 	Downstream string
+	IGate      uint32
 }
 
 // AppliedGraph is the daemon's applied pipeline and its resources' sizes.
@@ -107,7 +109,9 @@ func (c *Client) AppliedGraph(ctx context.Context) (Graph, error) {
 		})
 	}
 	for _, e := range p.GetConnections() {
-		g.Connections = append(g.Connections, GraphConnection{Upstream: e.GetUpstream(), OGate: e.GetOgate(), Downstream: e.GetDownstream()})
+		g.Connections = append(g.Connections, GraphConnection{
+			Upstream: e.GetUpstream(), OGate: e.GetOgate(), Downstream: e.GetDownstream(), IGate: e.GetIgate(),
+		})
 	}
 	for _, tc := range p.GetTrafficClasses() {
 		g.TrafficClasses = append(g.TrafficClasses, GraphTrafficClass{
@@ -166,7 +170,7 @@ type graphManifest struct {
 	}
 	Connections []struct {
 		Upstream, Downstream string
-		Ogate                uint32
+		Ogate, Igate         uint32
 	}
 	Workers []struct {
 		WID  int32  `json:"wid"`
@@ -234,7 +238,9 @@ func (c *Client) GraphFromJSON(ctx context.Context, data []byte) (Graph, error) 
 		})
 	}
 	for _, e := range manifest.Connections {
-		g.Connections = append(g.Connections, GraphConnection{Upstream: e.Upstream, OGate: e.Ogate, Downstream: e.Downstream})
+		g.Connections = append(g.Connections, GraphConnection{
+			Upstream: e.Upstream, OGate: e.Ogate, Downstream: e.Downstream, IGate: e.Igate,
+		})
 	}
 	for _, w := range manifest.Workers {
 		g.Workers = append(g.Workers, GraphWorker{WID: w.WID, Core: w.Core})

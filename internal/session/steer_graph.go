@@ -297,57 +297,85 @@ func validateOwnerDispatch(g bess.Graph, s *Steer, indexWorker map[string][]int3
 			return err
 		}
 		seen := map[uint32]bool{}
-		queues := map[string]uint32{}
+		type binding struct {
+			gate uint32
+			kind string
+		}
+		queues := map[string]binding{}
+		bindQueue := func(worker uint32, gate uint32, kind string) error {
+			queue, ok := downstreamAt(g, ownerName, gate)
+			if !ok {
+				return fmt.Errorf("steer: %s has no %s gate %d for worker %d", ownerName, kind, gate, worker)
+			}
+			q, ok := modules[queue]
+			if !ok || q.Class != "Queue" {
+				return fmt.Errorf("steer: %s gate %d leads to %q; want a %s Queue for worker %d",
+					ownerName, gate, queue, kind, worker)
+			}
+			gotWorker, ok := taskWorker(queue)
+			if !ok {
+				return fmt.Errorf("steer: %s Queue %s has no explicit worker task placement", kind, queue)
+			}
+			if int64(gotWorker) != int64(worker) {
+				return fmt.Errorf("steer: %s Queue %s runs on worker %d; want worker %d",
+					kind, queue, gotWorker, worker)
+			}
+			if _, dup := queues[queue]; dup {
+				return fmt.Errorf("steer: Queue %s is wired to more than one owner gate", queue)
+			}
+			var out *bess.GraphConnection
+			for i := range g.Connections {
+				e := &g.Connections[i]
+				if e.Upstream == queue && e.OGate == 0 {
+					out = e
+					break
+				}
+			}
+			if out == nil || out.Downstream != ownerName || out.IGate != 1 {
+				got := "nothing"
+				if out != nil {
+					got = fmt.Sprintf("%s igate %d", out.Downstream, out.IGate)
+				}
+				return fmt.Errorf("steer: %s Queue %s leads to %s; want %s igate 1",
+					kind, queue, got, ownerName)
+			}
+			queues[queue] = binding{gate: gate, kind: kind}
+			return nil
+		}
 		for _, worker := range workers {
 			if seen[worker] {
 				continue
 			}
 			seen[worker] = true
-			gate := uint32(worker + 1)
-			queue, ok := downstreamAt(g, ownerName, gate)
-			if !ok {
-				return fmt.Errorf("steer: %s has no handoff gate %d for worker %d", ownerName, gate, worker)
+			handoff := uint32(worker + 1)
+			if err := bindQueue(worker, handoff, "handoff"); err != nil {
+				return err
 			}
-			q, ok := modules[queue]
-			if !ok || q.Class != "Queue" {
-				return fmt.Errorf("steer: %s gate %d leads to %q; want a Queue for worker %d", ownerName, gate, queue, worker)
+			localHold := uint32(64 + worker + 1)
+			if err := bindQueue(worker, localHold, "local hold"); err != nil {
+				return err
 			}
-			gotWorker, ok := taskWorker(queue)
-			if !ok {
-				return fmt.Errorf("steer: handoff Queue %s has no explicit worker task placement", queue)
-			}
-			if int64(gotWorker) != int64(worker) {
-				return fmt.Errorf("steer: handoff Queue %s runs on worker %d; want worker %d", queue, gotWorker, worker)
-			}
-			if to, _ := downstreamAt(g, queue, 0); to != d.meter {
-				return fmt.Errorf("steer: handoff Queue %s leads to %q; want %s", queue, to, d.meter)
-			}
-			queues[queue] = gate
 		}
 		for _, e := range g.Connections {
-			if gate, ok := queues[e.Downstream]; ok {
-				if e.Upstream != ownerName || e.OGate != gate {
-					return fmt.Errorf("steer: handoff Queue %s has input from %s gate %d; want only %s gate %d",
-						e.Downstream, e.Upstream, e.OGate, ownerName, gate)
+			if b, ok := queues[e.Downstream]; ok {
+				if e.Upstream != ownerName || e.OGate != b.gate || e.IGate != 0 {
+					return fmt.Errorf("steer: %s Queue %s has input from %s gate %d igate %d; want only %s gate %d",
+						b.kind, e.Downstream, e.Upstream, e.OGate, e.IGate, ownerName, b.gate)
+				}
+			}
+			if e.Downstream == ownerName && e.IGate == 1 {
+				if _, ok := queues[e.Upstream]; !ok || e.OGate != 0 {
+					return fmt.Errorf("steer: %s igate 1 has input from %s gate %d; want only its handoff and local hold Queues",
+						ownerName, e.Upstream, e.OGate)
 				}
 			}
 			if e.Downstream != d.meter {
 				continue
 			}
-			if e.Upstream == ownerName {
-				if e.OGate != 0 {
-					return fmt.Errorf("steer: %s gate %d feeds %s; want gate 0", ownerName, e.OGate, d.meter)
-				}
-				continue
+			if e.Upstream != ownerName || e.OGate != 0 {
+				return fmt.Errorf("steer: %s has input from %s gate %d; an exclusive meter may only receive from %s gate 0",
+					d.meter, e.Upstream, e.OGate, ownerName)
 			}
-			if _, ok := queues[e.Upstream]; ok {
-				if e.OGate != 0 {
-					return fmt.Errorf("steer: handoff Queue %s gate %d feeds %s; want gate 0", e.Upstream, e.OGate, d.meter)
-				}
-				continue
-			}
-			return fmt.Errorf("steer: %s has input from %s gate %d; an exclusive meter may only receive from %s gate 0 or its handoff Queues",
-				d.meter, e.Upstream, e.OGate, ownerName)
 		}
 	}
 	return nil

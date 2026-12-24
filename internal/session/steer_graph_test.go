@@ -254,18 +254,26 @@ func steerGraphWithExclusiveOwner(t *testing.T) (bess.Graph, *Steer) {
 			Arg: testArg(t, `{"owner_attr":"steer_owner","worker_of":[0,1]}`)},
 		bess.GraphModule{Name: "q0", Class: "Queue"},
 		bess.GraphModule{Name: "q1", Class: "Queue"},
+		bess.GraphModule{Name: "h0", Class: "Queue"},
+		bess.GraphModule{Name: "h1", Class: "Queue"},
 	)
 	g.Tasks = append(g.Tasks,
 		bess.GraphTask{Module: "q0", WID: wid(0)},
 		bess.GraphTask{Module: "q1", WID: wid(1)},
+		bess.GraphTask{Module: "h0", WID: wid(0)},
+		bess.GraphTask{Module: "h1", WID: wid(1)},
 	)
 	g.Connections = append(g.Connections,
 		bess.GraphConnection{Upstream: "pdr_ul", Downstream: "own_ul"},
 		bess.GraphConnection{Upstream: "own_ul", Downstream: "mt_ul"},
 		bess.GraphConnection{Upstream: "own_ul", Downstream: "q0", OGate: 1},
 		bess.GraphConnection{Upstream: "own_ul", Downstream: "q1", OGate: 2},
-		bess.GraphConnection{Upstream: "q0", Downstream: "mt_ul"},
-		bess.GraphConnection{Upstream: "q1", Downstream: "mt_ul"},
+		bess.GraphConnection{Upstream: "own_ul", Downstream: "h0", OGate: 65},
+		bess.GraphConnection{Upstream: "own_ul", Downstream: "h1", OGate: 66},
+		bess.GraphConnection{Upstream: "q0", Downstream: "own_ul", IGate: 1},
+		bess.GraphConnection{Upstream: "q1", Downstream: "own_ul", IGate: 1},
+		bess.GraphConnection{Upstream: "h0", Downstream: "own_ul", IGate: 1},
+		bess.GraphConnection{Upstream: "h1", Downstream: "own_ul", IGate: 1},
 	)
 	return g, s
 }
@@ -292,8 +300,12 @@ func TestValidateSteerGraphRefusesMeterBypasses(t *testing.T) {
 					{Upstream: "own_ul", Downstream: "mt_ul"},
 					{Upstream: "own_ul", Downstream: "q0", OGate: 1},
 					{Upstream: "own_ul", Downstream: "q1", OGate: 2},
-					{Upstream: "q0", Downstream: "mt_ul"},
-					{Upstream: "q1", Downstream: "mt_ul"},
+					{Upstream: "own_ul", Downstream: "h0", OGate: 65},
+					{Upstream: "own_ul", Downstream: "h1", OGate: 66},
+					{Upstream: "q0", Downstream: "own_ul", IGate: 1},
+					{Upstream: "q1", Downstream: "own_ul", IGate: 1},
+					{Upstream: "h0", Downstream: "own_ul", IGate: 1},
+					{Upstream: "h1", Downstream: "own_ul", IGate: 1},
 				}
 			},
 		},
@@ -336,8 +348,29 @@ func TestValidateSteerGraphRefusesMeterBypasses(t *testing.T) {
 			want: "leads to",
 			edit: func(g *bess.Graph) {
 				for i := range g.Connections {
-					if g.Connections[i].Upstream == "q1" && g.Connections[i].Downstream == "mt_ul" {
-						g.Connections[i].Downstream = "own_ul"
+					if g.Connections[i].Upstream == "q1" && g.Connections[i].Downstream == "own_ul" {
+						g.Connections[i].Downstream = "mt_ul"
+						g.Connections[i].IGate = 0
+					}
+				}
+			},
+		},
+		{
+			name: "missing local hold gate",
+			want: "has no local hold gate 66",
+			edit: func(g *bess.Graph) {
+				g.Connections = slices.DeleteFunc(g.Connections, func(c bess.GraphConnection) bool {
+					return c.Upstream == "own_ul" && c.Downstream == "h1"
+				})
+			},
+		},
+		{
+			name: "queue enters owner gate zero",
+			want: "want own_ul igate 1",
+			edit: func(g *bess.Graph) {
+				for i := range g.Connections {
+					if g.Connections[i].Upstream == "h1" {
+						g.Connections[i].IGate = 0
 					}
 				}
 			},
