@@ -152,9 +152,8 @@ from the matched PDR and its procedure, not from “non-Access”.
 | 1 | Core | Core-side ingress, including an N9 GTP-U path. The PDI carries CN Tunnel Info when the procedure uses a tunnel; plain N6 ingress has no F-TEID. |
 | 2 | SGi-LAN/N6-LAN | Data-network-side ingress. The FAR's Destination Interface, not this value, determines the forwarding egress. |
 | 3 | CP-function | Refused, cause 73. No user-plane packet is sent on the CP function's path. |
-| 4 | LI function | Refused, cause 73. Interception is not implemented. |
-| 5 | 5G VN internal | Internal second-stage classification for 5G-VN forwarding. It is not an external port or a synonym for downlink. |
-| 6..15 | Spare | Refused, cause 73. |
+| 4 | 5G VN internal | Internal second-stage classification for 5G-VN forwarding. It is not an external port or a synonym for downlink. |
+| 5..15 | Spare | Refused, cause 73. |
 
 An absent Source Interface IE is read as 0 (Access). Table 8.2.2-1 makes the IE
 mandatory; this is a lenient default, not a claim of conformance. A deployment

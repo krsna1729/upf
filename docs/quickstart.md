@@ -187,6 +187,17 @@ in the earlier lab is not evidence of a wire incompatibility. Use an installed
 core from the [Open5GS quickstart](https://open5gs.org/open5gs/docs/guide/01-quickstart/)
 or a [source build](https://open5gs.org/open5gs/docs/guide/02-building-open5gs-from-sources/).
 The YAML paths below match the [v2.7.7 stock profiles](https://github.com/open5gs/open5gs/tree/v2.7.7/configs/open5gs).
+
+**Known blocker (Open5GS v2.7.7 and v2.8.0).** Open5GS creates a CP-to-UP
+Router Advertisement PDR and a UP-to-CP Router Solicitation PDR for a PDU
+session. Their PDI or FAR names the CP-function interface (TS 29.244 Table
+8.2.2-1 value 3 / Table 8.2.24-1 value 3). `upfd` refuses both with cause 73
+(Rule creation/modification Failure), so establishment fails before user
+traffic. A 2026-12-16 probe of `gradiant/open5gs:2.8.0` ended with cause 73
+for every Session Establishment Request; `upfd` logged "the PDI's Source
+Interface value 3 is not one this UP serves". Do not expect this recipe to
+complete until CP-function forwarding is implemented.
+
 The example assumes packaged binaries and the 5G SA control-plane services,
 including MongoDB and SCP/NRF, running on this same VM; it uses the stock
 PLMN `999/70`, TAC 1, slice SST 1 (no SD) and DNN `internet`. Do not run
