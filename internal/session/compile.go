@@ -4123,16 +4123,12 @@ func (p *pdr) ruleKey(fields []Field, v ruleVariant) (RuleKey, error) {
 		if f >= SrcIPHi {
 			p.packField(f, v, sd, value, mask)
 		} else {
-			m, ok, err := p.matchValue(f, v, sd)
+			m, ok, err := p.matchValue(f, v, sd, value, mask)
 			if err != nil {
 				return RuleKey{}, fmt.Errorf("the PDI's %s: %w", f, err)
 			}
-			switch {
-			case ok && m.ranged:
+			if ok && m.ranged {
 				ranges = append(ranges, RuleRange{Field: uint32(i), Low: m.low, High: m.high})
-			case ok:
-				copy(mask, m.mask)
-				copy(value, m.value)
 			}
 		}
 		values[i], masks[i] = value, mask
@@ -4333,37 +4329,31 @@ func appendRuleID(b []byte, key RuleKey) []byte {
 	return b
 }
 
-// match is one field's constraint: the bits a PDI fixes, and the mask that says
-// which of them matter. The two differ where the PDI names a prefix -- an SDF
-// filter's "to 10.10.0.0/16" is a rule about a /16, not about the address
-// 10.10.0.0 -- and the mask is what makes it so. A ranged constraint (an SDF
-// filter's "1000-2000") is the inclusive bounds instead, with no mask.
+// match is a field's ranged constraint: an SDF filter's inclusive port bounds.
+// A non-ranged constraint is written into the key's value and mask buffers by
+// matchValue, so no per-field slice is allocated.
 type match struct {
-	value     []byte
-	mask      []byte
 	ranged    bool
 	low, high uint64
 }
 
-// ones is a mask of n bytes, all bits set.
-func ones(n int) []byte {
-	b := make([]byte, n)
-	for i := range b {
-		b[i] = 0xff
+// maskOnes sets every byte of mask to 0xff.
+func maskOnes(mask []byte) {
+	for i := range mask {
+		mask[i] = 0xff
 	}
-	return b
 }
 
 // portMatch is an SDF filter's port constraint (8.2.5's "port" or
 // "port-port"): one port is a masked value, a range is a WildcardMatch range,
 // and the whole domain constrains nothing -- the form BESS reads back, since it
 // drops a range over a field's whole domain (D-186).
-func portMatch(lo, hi uint16) (match, bool, error) {
+func portMatch(lo, hi uint16, value, mask []byte) (match, bool, error) {
 	switch {
 	case lo == hi:
-		b := make([]byte, 2)
-		binary.BigEndian.PutUint16(b, lo)
-		return match{value: b, mask: ones(2)}, true, nil
+		binary.BigEndian.PutUint16(value, lo)
+		maskOnes(mask)
+		return match{}, true, nil
 	case lo == 0 && hi == math.MaxUint16:
 		return match{}, false, nil
 	default:
@@ -4390,11 +4380,11 @@ func (p *pdr) ueIPIsDestination() bool {
 // relay PDR (resolve) with none leaves the field open -- its F-TEID's exact
 // admission context is its key, so the rule matches only that tunnel's
 // packets.
-func (p *pdr) hostKey() (match, bool, error) {
+func (p *pdr) hostKey(value, mask []byte) (match, bool, error) {
 	if p.relay && !p.ue.IsValid() {
 		return match{}, false, nil
 	}
-	return host(p.ueIP())
+	return host(p.ueIP(), value, mask)
 }
 
 // host is a field constrained to one IPv4 address: the UE's, where a PDI names
@@ -4405,7 +4395,7 @@ func (p *pdr) hostKey() (match, bool, error) {
 // address in from the session's when the PDI names none, so nothing is left to
 // key the rule on, and an unconstrained uplink rule would match every session's
 // decapsulated packets at its precedence.
-func host(a netip.Addr) (match, bool, error) {
+func host(a netip.Addr, value, mask []byte) (match, bool, error) {
 	if !a.IsValid() {
 		// merge fills a PDR's address in from the session's when its own PDI
 		// names none, so this is a session with no UE address anywhere: there
@@ -4418,7 +4408,9 @@ func host(a netip.Addr) (match, bool, error) {
 		return match{}, false, fmt.Errorf("%w: address %s is not IPv4", errNotExpressible, a)
 	}
 	b := a.As4()
-	return match{value: b[:], mask: ones(4)}, true, nil
+	copy(value, b[:])
+	maskOnes(mask)
+	return match{}, true, nil
 }
 
 // pref is a field constrained to an IPv4 prefix: the value is its network
@@ -4427,25 +4419,24 @@ func host(a netip.Addr) (match, bool, error) {
 // filter whose address carries host bits ("10.10.1.5/16") means the network:
 // the Flow Description's form is address/mask, and the mask is what the table
 // carries.
-func pref(ip ipPrefix) (match, error) {
+func pref(ip ipPrefix, value, mask []byte) error {
 	p := ip.prefix()
 	a := p.Addr().Unmap()
 	if !a.Is4() {
-		return match{}, fmt.Errorf("%w: prefix %s is not IPv4", errNotExpressible, p)
+		return fmt.Errorf("%w: prefix %s is not IPv4", errNotExpressible, p)
 	}
 	bits := p.Bits()
 	if bits < 0 || bits > 32 {
-		return match{}, fmt.Errorf("%w: prefix %s has no IPv4 length", errNotExpressible, p)
+		return fmt.Errorf("%w: prefix %s has no IPv4 length", errNotExpressible, p)
 	}
 	b := a.As4()
-	m := make([]byte, 4)
 	for i := 0; i < bits; i++ {
-		m[i/8] |= 0x80 >> (i % 8)
+		mask[i/8] |= 0x80 >> (i % 8)
 	}
 	for i := range b {
-		b[i] &= m[i]
+		value[i] = b[i] & mask[i]
 	}
-	return match{value: b[:], mask: m}, nil
+	return nil
 }
 
 // matchValue is the constraint a PDR puts on one field of its table, whether it
@@ -4454,11 +4445,12 @@ func pref(ip ipPrefix) (match, error) {
 // open is masked out (an uplink PDR is chosen by its UE address, not its
 // destination); a field the PDI names is constrained; and one it names in a
 // form a 4-byte mask cannot carry is a session the SMF is told to fix, not one
-// whose rule quietly matches everything.
+// whose rule quietly matches everything. A constrained field is written
+// directly into value and mask.
 //
 // sd is the SDF as the selected packets carry it (an Access PDR's filter is
 // swapped, TS 29.244 §5.2.1A.2A).
-func (p *pdr) matchValue(f Field, v ruleVariant, sd *sdfFilter) (match, bool, error) {
+func (p *pdr) matchValue(f Field, v ruleVariant, sd *sdfFilter, value, mask []byte) (match, bool, error) {
 	switch f {
 	case SrcIP:
 		// The uplink's UE address is the source unless the (swapped) filter
@@ -4469,8 +4461,8 @@ func (p *pdr) matchValue(f Field, v ruleVariant, sd *sdfFilter) (match, bool, er
 		// no packet at all.
 		if p.srcIfc == ie.SrcInterfaceAccess {
 			if sd != nil && sd.srcOK && !sd.srcAssigned {
-				m, err := pref(sd.src)
-				return m, err == nil, err
+				err := pref(sd.src, value, mask)
+				return match{}, err == nil, err
 			}
 			if p.ueIPDst {
 				// 8.2.62's bit 3: this PDI's address is a destination, so
@@ -4478,7 +4470,7 @@ func (p *pdr) matchValue(f Field, v ruleVariant, sd *sdfFilter) (match, bool, er
 				// address belongs in the other field.
 				return match{}, false, nil
 			}
-			return p.hostKey()
+			return p.hostKey(value, mask)
 		}
 		if sd != nil && sd.srcAssigned {
 			if p.ueIPIsDestination() {
@@ -4486,14 +4478,14 @@ func (p *pdr) matchValue(f Field, v ruleVariant, sd *sdfFilter) (match, bool, er
 					"%w: the PDI's UE IP address %s is the destination and the SDF filter makes it the source",
 					errNotExpressible, p.ueIP())
 			}
-			return host(p.ueIP())
+			return host(p.ueIP(), value, mask)
 		}
 		if sd != nil && sd.srcOK {
-			m, err := pref(sd.src)
-			return m, err == nil, err
+			err := pref(sd.src, value, mask)
+			return match{}, err == nil, err
 		}
 		if !p.ueIPIsDestination() {
-			return p.hostKey()
+			return p.hostKey(value, mask)
 		}
 		return match{}, false, nil
 	case DstIP:
@@ -4511,17 +4503,17 @@ func (p *pdr) matchValue(f Field, v ruleVariant, sd *sdfFilter) (match, bool, er
 						"%w: the PDI's UE IP address %s is the destination and the SDF filter names %s",
 						errNotExpressible, p.ueIP(), sd.dst.prefix())
 				}
-				return host(p.ueIP())
+				return host(p.ueIP(), value, mask)
 			}
 			// The uplink is chosen by its UE address (the source); its
 			// destination is whatever the swapped filter names -- the peer on
 			// the data network -- or open.
 			if sd != nil && sd.dstAssigned {
-				return host(p.ueIP())
+				return host(p.ueIP(), value, mask)
 			}
 			if sd != nil && sd.dstOK {
-				m, err := pref(sd.dst)
-				return m, err == nil, err
+				err := pref(sd.dst, value, mask)
+				return match{}, err == nil, err
 			}
 			return match{}, false, nil
 		}
@@ -4531,29 +4523,31 @@ func (p *pdr) matchValue(f Field, v ruleVariant, sd *sdfFilter) (match, bool, er
 					"%w: the PDI's UE IP address %s is the source and the SDF filter makes it the destination",
 					errNotExpressible, p.ueIP())
 			}
-			return host(p.ueIP())
+			return host(p.ueIP(), value, mask)
 		}
 		if sd != nil && sd.dstOK {
-			m, err := pref(sd.dst)
-			return m, err == nil, err
+			err := pref(sd.dst, value, mask)
+			return match{}, err == nil, err
 		}
 		if p.ueIPIsDestination() {
-			return p.hostKey()
+			return p.hostKey(value, mask)
 		}
 		return match{}, false, nil
 	case Proto:
 		if sd != nil && sd.protoOK {
-			return match{value: []byte{sd.proto}, mask: ones(1)}, true, nil
+			value[0] = sd.proto
+			maskOnes(mask)
+			return match{}, true, nil
 		}
 		return match{}, false, nil
 	case SrcPort:
 		if sd != nil && sd.sportOK {
-			return portMatch(sd.sportLo, sd.sportHi)
+			return portMatch(sd.sportLo, sd.sportHi, value, mask)
 		}
 		return match{}, false, nil
 	case DstPort:
 		if sd != nil && sd.dportOK {
-			return portMatch(sd.dportLo, sd.dportHi)
+			return portMatch(sd.dportLo, sd.dportHi, value, mask)
 		}
 		return match{}, false, nil
 	case QFI:
@@ -4564,7 +4558,9 @@ func (p *pdr) matchValue(f Field, v ruleVariant, sd *sdfFilter) (match, bool, er
 		// what the masked-out byte says (its value is 0, the canonical form
 		// under a zero mask).
 		if v.hasQFI {
-			return match{value: []byte{v.qfi}, mask: ones(1)}, true, nil
+			value[0] = v.qfi
+			maskOnes(mask)
+			return match{}, true, nil
 		}
 		return match{}, false, nil
 	case RouteDomain:
@@ -4575,18 +4571,18 @@ func (p *pdr) matchValue(f Field, v ruleVariant, sd *sdfFilter) (match, bool, er
 		if p.hasFTEID {
 			return match{}, false, nil
 		}
-		b := make([]byte, 4)
-		binary.BigEndian.PutUint32(b, p.domain)
-		return match{value: b, mask: ones(4)}, true, nil
+		binary.BigEndian.PutUint32(value, p.domain)
+		maskOnes(mask)
+		return match{}, true, nil
 	case FTEIDContext:
 		// The decap's exact admission (endpoint, family, local address, TEID)
 		// already ran; its entry's context id is the whole tunnel identity.
 		if p.teid == 0 {
 			return match{}, false, nil
 		}
-		b := make([]byte, 4)
-		binary.BigEndian.PutUint32(b, p.fteidContext)
-		return match{value: b, mask: ones(4)}, true, nil
+		binary.BigEndian.PutUint32(value, p.fteidContext)
+		maskOnes(mask)
+		return match{}, true, nil
 	default:
 		return match{}, false, nil
 	}

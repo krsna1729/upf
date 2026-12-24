@@ -4568,3 +4568,41 @@ were identical in all three):
 
 The allocation counts are exact; ns/op moved with host load and is not a
 timing claim. No retained layout, wire field or memory row changes.
+
+## 2026-12-24: per-field key buffers and session action pointers
+
+**Observed cost.** Allocation profiles of `BenchmarkChangeLifecycle` showed
+`matchValue` allocating `ones` for every constrained field and a separate
+value slice before `ruleKey` copied both into its own key buffer. In
+session-major, `packedKey` made two buffers per rule, each action allocated
+several `*uint32` fields separately, and an action with a tunnel copied its
+`TunnelEntry` once.
+
+**Change.** `matchValue`, `host`, `pref` and `portMatch` write their masked
+value and mask directly into the field's slices of `ruleKey`'s existing key
+buffer; no per-field values or `ones` masks escape. `packedKey` shares one
+buffer between the packed value and mask with disjoint caps. Session-major
+allocates one numeric pool sized to the exact number of action pointers it
+will set and one tunnel pool sized to the tunnel ids, then points
+`SessionAction` at those slice elements before returning the entry; the
+`actions` slice starts with room for the rules it expects. `numeric` counts
+every rule result's four numbers (next hop, route domain and the two QER
+positions) plus the optional downlink steering policy, so neither pool
+reallocates and no pointer becomes stale.
+
+**Before/after.** Same host, `GOWORK=off GOMAXPROCS=2`, Go 1.27.2,
+`go test ./internal/session -run '^$' -bench '^Benchmark(Establish|Delete|ChangeLifecycle)$'
+-benchmem -benchtime=2000x -count=3`; before is the median of three runs on
+`53f99e4` and after is the median of three runs on the change (allocation
+counts were identical in all three runs):
+
+| Benchmark | Before B/op | After B/op | Before allocs/op | After allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchmarkEstablish` | 10,069 | 10,021 | 235 | 223 |
+| `BenchmarkDelete` | 2,696 | 2,696 | 20 | 20 |
+| `ChangeLifecycle/graph` | 12,699 | 12,635 | 164 | 144 |
+| `ChangeLifecycle/appliance` | 13,309 | 13,275 | 152 | 144 |
+| `ChangeLifecycle/session-major` | 19,660 | 19,173 | 287 | 243 |
+
+The allocation counts are exact; ns/op moved with host load and is not a
+timing claim. No retained layout, wire field or memory row changes.
