@@ -21,6 +21,16 @@ each returned all 20 echoes with `cnt_ul` and `cnt_dl` rising 0→20 and
 also passes the stock free5GC `DATAPLANE=1` lane to stage (c), with both
 daemons shutting down cleanly (evidence `runs/free5gc-full`).
 
+**Release-candidate rerun (2026-12-24):** `DATAPLANE=1 ci/interop/run.sh` with
+the v1.0.0 release-candidate bundle carrying `upfd` commit `b74eaad` and BESS
+pin `a2f2bd4` passed both stock cores to stage (c). free5GC v4.3.0 established
+both UEs (10.60.0.1 and 10.60.0.2) and OAI v2.2.2 established both (10.60.0.2
+and 10.60.0.3); each UE returned all 20 echoes with 0% loss, `cnt_ul` and
+`cnt_dl` rising 0→20 and 20→40, both PDU session releases were accepted, and
+both daemons shut down cleanly (evidence `runs/v1-free5gc`, `runs/v1-oai`).
+After the releases, UERANSIM re-established sessions as recorded above
+(free5GC seid 3 and 4; OAI seid 3); they were still established at shutdown.
+
 No test of this repository had a real 5GC SMF on the other end of N4. This
 environment puts one there (free5GC's SMF, with the rest of the core and a
 UERANSIM gNB/UE to make it create sessions) and records what it sends and what
