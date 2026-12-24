@@ -94,16 +94,22 @@ try:
         fast = json.load(f)
 except (OSError, ValueError) as error:
     fail(f"cannot read {fast_path}: {error}")
+fast_buildtype = next(
+    (str(option.get("value", "")).lower() for option in fast
+     if option.get("name") == "buildtype"),
+    None,
+)
 fast_optimization = next(
     (str(option.get("value", "")).lower() for option in fast
      if option.get("name") == "optimization"),
     None,
 )
-if fast_optimization not in ("2", "3", "s"):
+if (fast_buildtype not in ("release", "debugoptimized", "minsize")
+        or fast_optimization not in ("2", "3", "s")):
     fail(
         f"refusing unoptimized fast tree {fast_path}: "
-        f"optimization={fast_optimization!r}; build with --buildtype=release "
-        "or another optimization of 2, 3 or s"
+        f"buildtype={fast_buildtype!r} optimization={fast_optimization!r}; "
+        "build with --buildtype=release, debugoptimized or minsize"
     )
 try:
     with open(stage_path) as f:
@@ -120,11 +126,11 @@ if stage_optimization not in ("2", "3", "s"):
     fail(
         f"refusing unoptimized stage {stage_path}: "
         f"buildtype={stage_buildtype!r} optimization={stage_optimization or 'unknown'!r}; "
-        "install from an optimized Meson build"
+        "install from an optimized Meson build (--buildtype=release, debugoptimized or minsize)"
     )
 print(
     "vendor-bess: build check: "
-    f"fast optimization={fast_optimization}, "
+    f"fast buildtype={fast_buildtype} optimization={fast_optimization}, "
     f"stage buildtype={stage_buildtype} optimization={stage_optimization}"
 )
 PY

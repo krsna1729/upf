@@ -4357,11 +4357,12 @@ plugin's runtime library path.
 **Question.** Can the F-TEID admission lookup be isolated from packet parsing,
 meters, and routing to count cache and TLB misses per lookup?
 
-**Build caveat.** `lookup_bench` was built with `-Dbuildtype=release`, but
-linked the 2026-12-21 plain-build BESS static archive (`build/bess/stage`,
-`buildtype=plain`, bessd `5fa26054`), which contains the measured
-`SharedExactIndex` code. Compare these numbers only with plain-build runs
-until rebuilt against an optimized stage.
+**Build caveat.** `lookup_bench` was built with `-Dbuildtype=release`; its
+measured `SharedExactIndex::LookupBatch` loop is inline in the header, but the
+hashing step behind `hash_batch_` links the 2026-12-21 plain-build BESS
+static archive (`build/bess/stage`, `buildtype=plain`, bessd `5fa26054`).
+Compare these numbers only with plain-build runs until rebuilt against an
+optimized stage.
 
 **Method.** `datapath/bench/lookup_bench.cc` (new) drives
 `bess::flow::SharedExactIndex::LookupBatch` over 1,000,000 distinct 25-byte
@@ -4497,10 +4498,9 @@ command was the normal 1M reproduce command with `--mem-backing hugepages
 
 ## 2026-12-24: Queue handoff gate
 
-**Build caveat.** These lanes ran against the 2026-12-21 plain-build
-`build/bess/stage` (`buildtype=plain`, bessd `5fa26054`). The gate has no time
-threshold; the 2026-12-22 scale and latency sections above also used this
-plain-build stage.
+**Build note.** This gate is correctness-only and has no timing threshold.
+The 2026-12-22 scale and latency sections above used the 2026-12-21
+plain-build `build/bess/stage` (`buildtype=plain`, bessd `5fa26054`).
 
 The steering gate reads BESS's per-producing-worker Queue observations
 (`bess_module_observations_total{module,observation,worker}`, observation
@@ -4757,11 +4757,11 @@ diagnostic, not a release-stage performance reference. The optimised release
 stage and the stage ABBA comparison are in the next section.
 
 **Setup.** `ci/bench-churn.py` at UPF commit `3850fe7` (main after #221/#222),
-the plain-build staged BESS at `.github/bess.sha` `a2f2bd4c`; binary sha256
-prefixes: plugin `1480a58a`, upfd `b3573a84`, bessd `5fa26054`, driver
-`9164ba75`; 1,000,000 resident sessions, 65,536 cohort, 16 traffic/report
-probes, TCP, 30-second offers, and all seven modes at
-1,000/10,000/100,000 cycles/s.
+the locally vendored plain-build `build/bess/stage` (BESS `25c92299`,
+predating the `.github/bess.sha` `a2f2bd4c` pin); binary sha256 prefixes:
+plugin `1480a58a`, upfd `b3573a84`, bessd `5fa26054`, driver `9164ba75`;
+1,000,000 resident sessions, 65,536 cohort, 16 traffic/report probes, TCP,
+30-second offers, and all seven modes at 1,000/10,000/100,000 cycles/s.
 Operator-recorded launch conditions (not all in `campaign.json`): CPU pins
 upfd 4, BESS control 6, BESS worker 8, driver 10-11; parent and monitor
 `taskset 0-3,12-19`; AC online, `no_turbo=1`, `platform_profile=balanced`;

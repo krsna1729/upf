@@ -40,15 +40,15 @@ BUILD_TYPE_OPTIMIZATION = {
 }
 
 def bess_build_metadata(stage, daemon):
-    """Read the buildtype and optimization beside the daemon, when available."""
+    """Read build metadata beside the daemon first, then beside the stage."""
     daemon = daemon.resolve()
     candidates = [
-        stage / 'share/bess/build-info.json',
-        stage / 'bess-build-info.json',
-        stage.parent / 'bundle/bess-build-info.json',
         daemon.parent.parent / 'share/bess/build-info.json',
         daemon.parent.parent / 'bess-build-info.json',
         daemon.parent.parent / 'build-info.json',
+        stage / 'share/bess/build-info.json',
+        stage / 'bess-build-info.json',
+        stage.parent / 'bundle/bess-build-info.json',
     ]
     seen = set()
     for path in candidates:
