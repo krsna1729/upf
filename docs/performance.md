@@ -4635,3 +4635,27 @@ counts were identical in all three runs):
 
 The allocation counts are exact; ns/op moved with host load and is not a
 timing claim. No retained layout, wire field or log format changes.
+
+## 2026-12-24: sessionValue change slices
+
+**Observed cost.** The session-major profile still showed `rules` and
+`fteids` appends growing from nil in `sessionValue` once per compile, and
+the numeric action-pointer count was repeated in the same pass.
+
+**Change.** A counting pass sizes the `fteids` and `rules` slices exactly
+and counts the action numbers while scanning rule results; the second pass
+fills the maps and appends without growth. Session-major only: graph and
+appliance do not call `sessionValue`.
+
+**Before/after.** Same host, `GOWORK=off GOMAXPROCS=2`, Go 1.27.2,
+`go test ./internal/session -run '^$' -bench '^BenchmarkChangeLifecycle$/session-major$'
+-benchmem -benchtime=2000x -count=3`; before is the median of three runs on
+`a5eb33c` and after is the median of three runs on the change (allocation
+counts were identical in all three runs):
+
+| Benchmark | Before B/op | After B/op | Before allocs/op | After allocs/op |
+|---|---:|---:|---:|---:|
+| `ChangeLifecycle/session-major` | 19,112 | 18,969 | 237 | 234 |
+
+The allocation counts are exact; ns/op moved with host load and is not a
+timing claim. No retained layout, wire field or log format changes.
