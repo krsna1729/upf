@@ -4491,8 +4491,9 @@ enter a handoff Queue.
   recorded traffic, so the check cannot pass because the lane carried no
   packets. There is no datapath Queue handoff on the appliance targets, whose
   tables are shared across workers.
-- **Scale and latency evidence.** The 1M-session scale gate (2026-12-22, max
-  2057 MiB VmHWM, 0.78 Mpps, exact-stream verification) and the graph tail
-  latency measurement (2026-12-22, p99 18.8 us uplink and 21.7 us downlink) stay
-  in the sections above. Owner dispatch is opt-in in `deploy/upf-steer.yaml`
-  and does not change those default graphs or the session-major appliance.
+- **Scale and latency evidence.** The 1M-session scale gate (2026-12-22, 2057
+  MiB VmHWM after load and 2125 MiB after verification, 0.78 Mpps, exact-stream
+  verification) and the graph tail latency measurement (2026-12-22, p99 18.8 us
+  uplink and 21.7 us downlink) stay in the sections above. Owner dispatch is
+  opt-in in `deploy/upf-steer.yaml` and does not change those default graphs or
+  the session-major appliance.
