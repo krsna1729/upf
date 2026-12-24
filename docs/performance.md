@@ -4535,3 +4535,36 @@ sessions). Package tests passed (`go test ./internal/session -count=1 -skip
 '^TestTheSlabsHoldNoPointers$'`); that scan-accounting test also flakes on
 `origin/main` on this host, with negative `/gc/scan/heap` deltas, and is not
 caused by this change. No retained layout, wire field or memory row changes.
+
+## 2026-12-24: fixed-size change identities
+
+**Observed cost.** The allocation profile showed `changeID` at 48,486
+objects over the three `BenchmarkChangeLifecycle` targets and `BenchmarkDelete`
+(2,000 iterations each). Most dedupe keys are fixed-size Action, ID, Policy,
+Session, ARP or F-TEID identities; only RuleKey needs canonical bytes. Every
+call formatted and allocated a string even when the map key only needed
+equality.
+
+**Change.** `changeKeyOf` builds a comparable struct for fixed-size keys
+(and stores a 4- or 16-byte F-TEID address inline). Rule keys keep one
+canonical string, without the resource prefix. `changeID` retains the prior
+canonical bytes as a test oracle; `changeKeyOf` is used by the three
+transaction dedupe maps. Equality is checked against `changeID` over every
+key shape in `TestChangeKeyMatchesChangeID`.
+
+**Before/after.** Same host, `GOWORK=off GOMAXPROCS=2`, Go 1.27.2,
+`go test ./internal/session -run '^$' -bench '^Benchmark(Establish|Delete|ChangeLifecycle)$'
+-benchmem -benchtime=2000x -count=3`; before is the median of three runs on
+`afdbf83` and after is the median of three runs on the change (alloc counts
+were identical in all three):
+
+| Benchmark | Before B/op | After B/op | Before allocs/op | After allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchmarkEstablish` | 10,068 | 10,067 | 235 | 235 |
+| `BenchmarkDelete` | 2,877 | 2,696 | 24 | 20 |
+| `ChangeLifecycle/graph` | 12,892 | 12,699 | 168 | 164 |
+| `ChangeLifecycle/appliance` | 13,484 | 13,307 | 156 | 152 |
+| `ChangeLifecycle/session-major` | 19,660 | 19,660 | 287 | 287 |
+
+The allocation counts are exact; ns/op moved with host load and is not a
+timing claim. No retained layout, wire field or memory row changes.

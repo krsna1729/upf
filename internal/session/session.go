@@ -2740,9 +2740,9 @@ func (c *Compiler) removal(s *Session) ([]bess.Change, error) {
 	// the meter of a QER in each direction, and one F-TEID when two uplink PDRs
 	// carry it -- so erasing per PDR would name the same record several times
 	// in one transaction.
-	seen := map[string]bool{}
+	seen := map[changeKey]bool{}
 	add := func(ch bess.Change) {
-		k := changeID(ch.Resource, ch.Key)
+		k := changeKeyOf(ch.Resource, ch.Key)
 		if seen[k] {
 			return
 		}

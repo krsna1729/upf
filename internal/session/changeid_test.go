@@ -44,6 +44,20 @@ func identityKeys() []struct {
 	} {
 		add(bess.Fields(k), map[string]any{"endpoint_id": k.EndpointID, "address_family": k.AddressFamily, "local_address": k.LocalAddress, "teid": k.TEID})
 	}
+	sixteen := make([]byte, 16)
+	seventeen := make([]byte, 17)
+	for i := range sixteen {
+		sixteen[i] = byte(i + 1)
+	}
+	for i := range seventeen {
+		seventeen[i] = byte(i + 1)
+	}
+	seventeenOther := slices.Clone(seventeen)
+	seventeenOther[16] = 99
+	for _, local := range [][]byte{nil, {}, sixteen, seventeen, seventeenOther} {
+		k := FTEIDKey{EndpointID: 1, AddressFamily: 4, LocalAddress: local, TEID: 7}
+		add(bess.Fields(k), map[string]any{"endpoint_id": k.EndpointID, "address_family": k.AddressFamily, "local_address": k.LocalAddress, "teid": k.TEID})
+	}
 	for _, k := range []RuleKey{
 		{Values: [][]byte{{10, 0, 0, 1}, {0, 0}}, Masks: [][]byte{{255, 255, 255, 255}, {0, 0}}},
 		{Values: [][]byte{{10, 0, 0, 1}, {0, 0}}, Masks: [][]byte{{255, 255, 255, 255}, {0, 0}}},
@@ -91,6 +105,29 @@ func TestChangeIDSeparatesWhatFmtConflated(t *testing.T) {
 	}
 	if changeID("r", bess.Fields(a)) == changeID("r", bess.Fields(b)) {
 		t.Fatal("differently named key fields share one identity")
+	}
+}
+
+func TestChangeKeyMatchesChangeID(t *testing.T) {
+	keys := identityKeys()
+	for i, a := range keys {
+		ka := changeKeyOf("r", a.typed)
+		if ka == changeKeyOf("s", a.typed) {
+			t.Errorf("%v is one identity in two resources", a.legacy)
+		}
+		for j, b := range keys {
+			want := changeID("r", a.typed) == changeID("r", b.typed)
+			if got := ka == changeKeyOf("r", b.typed); got != want {
+				t.Errorf("keys %d and %d: changeKey agrees %v, changeID agrees %v", i, j, got, want)
+			}
+		}
+	}
+}
+
+func TestChangeKeyFixedShapeDoesNotAllocate(t *testing.T) {
+	payload := bess.Fields(ActionKey{7})
+	if allocs := testing.AllocsPerRun(100, func() { _ = changeKeyOf("upf/action", payload) }); allocs != 0 {
+		t.Errorf("a fixed-size change key made %.0f allocations, want 0", allocs)
 	}
 }
 

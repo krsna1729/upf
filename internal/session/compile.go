@@ -3494,9 +3494,9 @@ func (c *Compiler) compileModel(s *Session, before *modelSnapshot, wantCreated b
 	//     retry then erases.
 	//
 	// The action record and the tunnel keyed by it are per-PDR: those always go.
-	erased := map[string]bool{}
+	erased := map[changeKey]bool{}
 	erase := func(ch bess.Change) {
-		k := changeID(ch.Resource, ch.Key)
+		k := changeKeyOf(ch.Resource, ch.Key)
 		if erased[k] {
 			return
 		}
@@ -4000,9 +4000,9 @@ func (c *Compiler) marChanges(s *Session) ([]bess.Change, error) {
 		return nil, nil
 	}
 	changes := make([]bess.Change, 0, 2*len(s.rare().MARs)+1)
-	seen := map[string]bool{}
+	seen := map[changeKey]bool{}
 	add := func(ch bess.Change) {
-		key := changeID(ch.Resource, ch.Key)
+		key := changeKeyOf(ch.Resource, ch.Key)
 		if seen[key] {
 			return
 		}
