@@ -2467,8 +2467,9 @@ func pdrResultSize(down, hasOwner bool) int {
 }
 
 // resultOwner returns the session's steering owner when this direction's PDR
-// result declares steer_owner. The owner is fixed at establishment; the
-// result layout comes from the applied graph.
+// result declares steer_owner. The owner index is fixed at establishment; its
+// worker_of mapping can move live. The result layout comes from the applied
+// graph.
 func (c *Compiler) resultOwner(s *Session, p *pdr) (uint32, bool) {
 	if c.direction(p).ResultOwnerAttr == "" {
 		return 0, false

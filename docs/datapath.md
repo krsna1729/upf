@@ -476,7 +476,7 @@ attachment); synthetic graphs dump it for byte checks.
 | graph | used by | what differs |
 |---|---|---|
 | `deploy/upf.yaml` | the deployment | N3/N6 PMD ports; N3/N9 Vif on the N3 port and N6 Vif on N6; endpoint-scoped decap; N6 ARP responder; inner and post-encap Routers; outer IPv6 fragmentation (`frag_v6`); dynamic ARP/ND; domain-specific End Marker sockets; no buffering branch |
-| `deploy/upf-steer.yaml` | `docs/datapath.md`, `ci/graph-bindings.sh` | `deploy/upf.yaml` with two receive queues per PMD, explicit RSS key/hash-field masks and a 128-entry RETA, `worker_exclusive` meters, and `UpfOwnerDispatch` with one handoff `Queue` per worker for NIC-qualified steering and the software fallback |
+| `deploy/upf-steer.yaml` | `docs/datapath.md`, `ci/graph-bindings.sh` | `deploy/upf.yaml` with two receive queues per PMD, explicit RSS key/hash-field masks and a 128-entry RETA, `worker_exclusive` meters, and `UpfOwnerDispatch` with one handoff and one local hold `Queue` per worker for NIC-qualified steering and the software fallback |
 | `deploy/session-path.yaml` | `ci/session-path.sh`, `ci/n4-path.sh`, `ci/session-report.sh`, `ci/pdu-session-type.sh` | packet and control-plane fixture with decap admission, PDR chains, N6 ARP/Vif, Dumps, and End Marker byte checks; `ci/session-path.sh` renders in the N3 relay tap and `em_relay` (`ci/relay-tap-graph.py`) for the End Marker relay test and the PDU Session Container lane |
 | `deploy/session-live.yaml` | `ci/session-live.sh` | session resources and transactions only, no packet sources; the appliance layouts use their session-path fixtures |
 | `deploy/session-instances.yaml` | `ci/session-instances.sh` | multiple network instances in one compiler and graph |
@@ -524,7 +524,7 @@ The plugin's modules, one `.so` (`BESS_PLUGIN` + `ADD_MODULE`,
 | `urr_count.{h,cc}` | `UrrCount` | `<module>/counters` (`CounterKey{action_id}`) | per-worker cell planes, per-rule stamps | all |
 | `arp_responder.{h,cc}` | `UpfArpResponder` | `<module>/entries` (subscriber IPv4 address) | slot table and live count | all |
 | `atsss_steer.{h,cc}` | `AtsssSteer` | `<module>/policies` (global policy ID), `<module>/health` (access) | policy and next-hop/tunnel/accounting attributes | all |
-| `owner_dispatch.{h,cc}` | `UpfOwnerDispatch` | `<module>/settings` (`UpfOwnerDispatchSettings{worker_of}`) | owner RETA index to worker map, owner metadata attribute | all |
+| `owner_dispatch.{h,cc}` | `UpfOwnerDispatch` | `<module>/settings` (`UpfOwnerDispatchSettings{worker_of, held}`); actions `start_grace`, `get_grace`, debug `debug_pause` | owner RETA index to worker map, live-move grace state, owner metadata attribute | all |
 
 Session programming writes exact F-TEID admission entries, tunnel records,
 counters, subscriber ARP entries, and any steering policies/health. F-TEID and
@@ -1128,18 +1128,35 @@ identifiers hash to its owner index, so when the deployment maps that index to
 a queue on one worker, both directions of the session go to that worker. Tier 2
 and Tier 3 sessions can reach more than one worker. With the graph target, the
 PDR result can carry the session's `steer_owner` index; `UpfOwnerDispatch` maps
-it through `worker_of` and emits a packet already on its owner worker on gate
-0, or on gate `worker+1` to that worker's handoff `Queue`. The Queue task is
-pinned to the owner worker and continues to the meter, so the owner is the only
-worker that touches an exclusive meter. `deploy/upf-steer.yaml` wires this
-chain for both directions and sets `worker_exclusive: true` on `mt_ul` and
-`mt_dl`; a direct-NIC-steered packet therefore takes no Queue handoff, while a
-packet on the wrong worker is handed off before metering. Shared meters omit
-owner dispatch and keep the locked meter path. The appliance targets do not
-consume the owner yet; their existing shared-meter path is unchanged. An
-`UpfOwnerDispatch` settings write requires paused workers; drain its handoff
-`Queue`s before the write, and resume after it. A live index move needs a
-grace-period hold and is not enabled.
+it through `worker_of`. A packet already on its owner worker leaves gate 0
+directly to the meter. A packet on another worker leaves gate `worker+1` to
+that worker's handoff `Queue`; a held local packet leaves gate
+`64+worker+1` to that worker's local hold `Queue`. Both Queues have their
+task pinned to the owner worker and return to `UpfOwnerDispatch` input gate 1,
+then leave gate 0 for the meter, so the owner is the only worker that touches
+an exclusive meter and every packet passes the owner's grace check.
+`deploy/upf-steer.yaml` wires this chain for both directions and sets
+`worker_exclusive: true` on `mt_ul` and `mt_dl`; a direct-NIC-steered packet
+therefore takes no Queue handoff, while a packet on the wrong worker is handed
+off before metering. Shared meters omit owner dispatch and keep the locked
+meter path. The appliance targets do not consume the owner yet; their existing
+shared-meter path is unchanged.
+
+A live index move uses the BESS `Queue/<module>/hold` singleton, which stops
+new task runs from dequeuing while workers stay live. Set `hold` on the target
+worker's handoff and local hold Queues, call `start_grace` on `UpfOwnerDispatch`
+and poll `get_grace` until complete so no Queue task is still past its hold
+check, then write `settings` with the new `worker_of` and the moved index in
+`held`. The write starts the move's grace period. Hold the new owner's packets
+until `get_grace` reports complete, release the handoff Queue, drain it, then
+release the local hold Queue, wait for it to drain, and write `settings` again
+with `held` empty. A write is refused while the previous move's grace period
+is ongoing, and a write must keep the initialized `worker_of` length. A move
+caller must defer a move while any session in the index has an End Marker
+sequence in progress.
+Debug builds also provide `debug_pause` and abort an owner that reaches the
+meter for a held index before the grace period completes; `ci/graph-bindings.sh`
+runs both the held move and a no-hold negative that must abort.
 
 With `-steer`, upfd checks the applied graph before it serves N4. The `n3` and
 `n6` PMDPort arguments must carry a multi-queue receive layout, an `rss_key`
@@ -1166,8 +1183,9 @@ a graph whose F-TEID capacity exceeds that slot space. When a meter is
 `worker_exclusive`, the graph must also declare `steer_owner` in that
 direction's PDR result, wire `UpfOwnerDispatch` on the PDR output, give it a
 `worker_of` table matching the RETA layout, and connect each handoff gate to a
-`Queue` whose task is on that worker. `upfd` refuses a graph missing any of
-those pieces.
+`Queue` whose task is on that worker and returns to owner input gate 1. The
+same graph also needs each worker's local hold `Queue` at gate `64+worker+1`,
+returning to input gate 1; `upfd` refuses a graph missing any of those pieces.
 
 ### One port, three interfaces
 

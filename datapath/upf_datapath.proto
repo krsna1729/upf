@@ -216,7 +216,9 @@ message AtsssSteerArg {
 // its steering RETA index when meters are worker-exclusive. The PDR result
 // writes the session's owner index (4 bytes, network order); the worker_of
 // table maps each owner index to a worker id. Output gate 0 continues locally
-// on the current worker; gate worker+1 goes to that worker's handoff Queue.
+// on the current worker; gate worker+1 goes to that worker's handoff Queue,
+// and gate 64+worker+1 goes to its local hold Queue. Both Queues return to
+// input gate 1.
 message UpfOwnerDispatchArg {
   // Metadata attribute carrying the owner RETA index. Empty means
   // "steer_owner".
@@ -227,12 +229,41 @@ message UpfOwnerDispatchArg {
   repeated uint32 worker_of = 2;
 }
 
-// UpfOwnerDispatchSettings is the "<module>/settings" singleton, written when
-// an index moves to another worker. It is the worker_of table alone; owner_attr
-// is fixed at module initialization. The write requires paused workers with
-// the handoff Queues drained; a live move needs the grace-period hold.
+// UpfOwnerDispatchSettings is the "<module>/settings" singleton, written
+// when an index moves to another worker. It applies live: owner_attr is fixed
+// at module initialization. A move names the indexes to hold in `held`; the
+// new owner routes their local packets to its local hold Queue, and every
+// other worker routes them to the owner's handoff Queue. The controller holds
+// both Queues (<module>/hold) and runs start_grace/get_grace until complete
+// before this write, so no Queue task is still past its hold check. The write
+// starts the move's grace period; a second write is refused until it
+// completes, then clears `held` after the Queues drain. A move caller must
+// defer a move while any session in the index has an End Marker sequence in
+// progress. worker_of keeps the length it was initialized with.
 message UpfOwnerDispatchSettings {
   repeated uint32 worker_of = 1;
+  repeated uint32 held = 2;
+}
+
+// start_grace starts a grace period; get_grace reports whether both the
+// latest move's grace period and the latest start_grace period completed.
+message UpfOwnerDispatchCommandGraceArg {}
+message UpfOwnerDispatchCommandGraceResponse {
+  bool complete = 1;
+}
+
+// Debug-only deterministic pause hook for a live-move lane. op is "arm",
+// "status" or "release"; arm pauses the first local (input gate 0) packet of
+// worker/owner_index after it reads the owner table and before it leaves the
+// module.
+message UpfOwnerDispatchCommandDebugPauseArg {
+  string op = 1;
+  uint32 worker = 2;
+  uint32 owner_index = 3;
+}
+message UpfOwnerDispatchCommandDebugPauseResponse {
+  bool hit = 1;
+  bool released = 2;
 }
 
 enum AtsssSteeringMode {

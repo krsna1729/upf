@@ -203,10 +203,12 @@ grep -q "a REINJECT_DL next-hop class needs locked meters" "$WORK/refused/reinje
   refused "the active graph changed"
 echo "graph-bindings: ok: exclusive meters on two workers refuse a REINJECT_DL class"
 
-# Owner dispatch is a real packet path, not only a schema check: two Sources
-# set steer_owner 0 and 1 on workers 0 and 1, UpfOwnerDispatch sends local
-# packets on gate 0 and wrong-worker packets through the owner's Queue, and
-# TestLiveOwnerDispatch moves owner 0 while workers are paused.
+# Owner dispatch is a real packet path, not only a schema check: Sources set
+# steer_owner 0 on worker 0, steer_owner 1 on worker 1, and steer_owner 0 on
+# worker 1. UpfOwnerDispatch sends local packets on gate 0, wrong-worker
+# packets through the owner's handoff Queue, and held packets through the
+# local hold Queue. TestLiveOwnerDispatch moves owner 0 live under one grace
+# period, using the Queue hold resources and the debug pause hook.
 cat >"$WORK/owner-dispatch.yaml" <<'EOF'
 workers:
   - {wid: 0}
@@ -220,33 +222,81 @@ modules:
   - name: set1
     mclass: SetMetadata
     arg: {attrs: [{name: steer_owner, size: 4, value_int: 1}]}
+  - {name: srcm, mclass: Source, arg: {pkt_size: 64, burst: 32}}
+  - name: setm
+    mclass: SetMetadata
+    arg: {attrs: [{name: steer_owner, size: 4, value_int: 0}]}
   - name: own
     mclass: UpfOwnerDispatch
     arg: {owner_attr: steer_owner, worker_of: [0, 1]}
   - {name: q0, mclass: Queue, arg: {size: 1024}}
   - {name: q1, mclass: Queue, arg: {size: 1024}}
+  - {name: h0, mclass: Queue, arg: {size: 1024}}
+  - {name: h1, mclass: Queue, arg: {size: 1024}}
   - {name: sink, mclass: Sink}
 connections:
   - {upstream: src0, downstream: set0}
   - {upstream: set0, downstream: own}
   - {upstream: src1, downstream: set1}
   - {upstream: set1, downstream: own}
+  - {upstream: srcm, downstream: setm}
+  - {upstream: setm, downstream: own}
   - {upstream: own, downstream: sink}
   - {upstream: own, downstream: q0, ogate: 1}
   - {upstream: own, downstream: q1, ogate: 2}
-  - {upstream: q0, downstream: sink}
-  - {upstream: q1, downstream: sink}
+  - {upstream: own, downstream: h0, ogate: 65}
+  - {upstream: own, downstream: h1, ogate: 66}
+  - {upstream: q0, downstream: own, igate: 1}
+  - {upstream: q1, downstream: own, igate: 1}
+  - {upstream: h0, downstream: own, igate: 1}
+  - {upstream: h1, downstream: own, igate: 1}
 traffic_classes:
   - {name: rl_src0, policy: rate_limit, resource: packet, wid: 0, limit: {packet: "5000"}}
   - {name: rl_src1, policy: rate_limit, resource: packet, wid: 1, limit: {packet: "5000"}}
+  - {name: rl_srcm, policy: rate_limit, resource: packet, wid: 1, limit: {packet: "5000"}}
 tasks:
   - {module: src0, task: 0, parent: rl_src0}
   - {module: src1, task: 0, parent: rl_src1}
+  - {module: srcm, task: 0, parent: rl_srcm}
   - {module: q0, wid: 0}
   - {module: q1, wid: 1}
+  - {module: h0, wid: 0}
+  - {module: h1, wid: 1}
 EOF
 bessd_apply "$WORK/owner-dispatch.yaml" || refused "the owner dispatch graph did not apply"
 UPF_BESS_TARGET=$SERVER "$GO" test "${GO_TEST_EXEC[@]}" ./internal/session -run '^TestLiveOwnerDispatch$' -count=1 -v
-echo "graph-bindings: ok: owner dispatch local bypass, Queue handoff and paused owner move"
+echo "graph-bindings: ok: owner dispatch local bypass, Queue handoff, and live owner move with hold"
 check_clean_shutdown "$BESSD_PID"
 BESSD_PID=
+
+# The same graph on a second daemon proves the negative: a flip with a held
+# index but without the Queue holds must abort in the debug assertion, not
+# meter on both workers. Pause worker 0, flip owner 0 to worker 1, and require
+# the daemon to die with the assertion's message.
+neg_port=$(free_port)
+neg_server=127.0.0.1:$neg_port
+neg_log=$WORK/bessd-no-hold.log
+neg_pidfile=$WORK/bessd-no-hold.pid
+bessd_launcher || exit 1
+"${BESSD_LAUNCH[@]}" "$STAGE/bin/bessd" --mem_backing=normal -skip_root_check -p "$neg_port" \
+  -i "$neg_pidfile" -modules="$PLUG" -f "${BESSD_POOL[@]}" >"$neg_log" 2>&1 &
+BESSD_PID=$!
+for _ in $(seq 1 30); do
+  "$BESSCTL" -s "$neg_server" status >/dev/null 2>&1 && break
+  sleep 1
+done
+"$BESSCTL" -s "$neg_server" status >/dev/null || refused "the no-hold daemon did not start"
+"$BESSCTL" -s "$neg_server" apply "$WORK/owner-dispatch.yaml" >/dev/null
+"$BESSCTL" -s "$neg_server" resume >/dev/null
+UPF_BESS_TARGET=$neg_server "$GO" test "${GO_TEST_EXEC[@]}" ./internal/session -run '^TestLiveOwnerDispatchNoHold$' -count=1 -v
+neg_rc=0
+wait "$BESSD_PID" || neg_rc=$?
+BESSD_PID=
+if [ "$neg_rc" = 0 ]; then
+  refused "the no-hold move daemon exited cleanly"
+fi
+grep -q "before the move grace period completed" "$neg_log" || {
+  tail -n 30 "$neg_log" >&2
+  refused "the no-hold move did not hit the debug assertion"
+}
+echo "graph-bindings: ok: a move without the Queue holds aborts before the new owner meters"
