@@ -4807,20 +4807,21 @@ release stage (`build/run/rel-v1.0.0/stage`, BESS `a2f2bd4c`, bessd
 4,791, so the plain build's throughput is not a release-binary result.
 In the plain far-10K cell upfd used 0.517 cores and bessd 1.854 cores per
 wall second, so upfd was not pinned at its 1.0-core budget. The
-release-stage far-10K cell used 0.663 upfd cores and 1.636 bessd cores.
+release-stage far-10K cell used 0.666 upfd cores and 1.627 bessd cores.
 
 **Release-stage setup.** `ci/bench-churn.py`, 1,000,000 resident sessions,
 65,536 cohort, 16 traffic/report probes, TCP, 30-second offers, all seven
 modes at 1,000/10,000/100,000 cycles/s; UPF binary `b3573a84` (built at
-`3850fe7`; main `3e6ff0f` differs only by #224), release-stage BESS
-`f8cca936` (`a2f2bd4c`), release plugin `a59b4144`, driver `9164ba75`;
+`3850fe7`; main `3e6ff0f` adds only docs #223 and SDF #224), release-stage
+BESS `f8cca936` (`a2f2bd4c`), release plugin `a59b4144`, driver `9164ba75`;
 `GOGC=25`; CPU pins upfd 4, BESS control 6, worker 8, driver 10-11
 (`GOMAXPROCS=1`); AC online, `no_turbo=1`, `platform_profile=balanced`.
 Memory caps: BESS 3,000 MiB, UPFD 5,300 MiB, lane 7,872 MiB, 131,072
 buffers. `complete=true`; all 21 cells completed. cgroup peaks: lane
 5.38 GiB, bessd 2.45 GiB, upfd 2.91 GiB, driver 0.125 GiB; no OOM or max
-events. Host load average (1 min) ranged 3.07-5.51, so this is a single-arm
-reference on a non-quiet host, not a loss-free 10K/100K verdict.
+events. Host load average (1 min) in `samples.jsonl` ranged 1.69-5.96, so this
+is a single-arm reference on a non-quiet host, not a loss-free 10K/100K
+verdict.
 
 **Stage ABBA, far-10K.** A is the historical full stack (BESS `767725a6`
 release stage, plugin `342eed6`, upfd `978c9ac`, the 2026-11-21 runner);
@@ -4836,23 +4837,27 @@ one 30-second far-10K cell:
 | B | 8135.1 | 2.99 | 202.75 | 0.663 | 1.627 |
 | A | 8197.0 | 32.95 | 146.09 | 0.698 | 1.609 |
 
-Median B/A is 8128.5/8084.2 = +0.5% throughput; upfd CPU per completed
-cycle was 81.5 µs (B) against 86.5 µs (A), -5.8%. The old stack did not
-reproduce the 2026-11-21 9,262-9,316/s row on this host (median 8,084/s,
-12.7-13.2% below that row), so that residual is host/run state, not a
-current-UPF regression. The earlier 4,791/s plain-build result is
-consistent with the missing compiler optimisation; the plain run also used
-different buffer and memory caps, so the exact split is not isolated. It is
-not a UPF code regression.
+Median B/A is 8128.5/8084.2 = +0.5% throughput; total upfd CPU per
+completed cycle was 81.8 µs (B) against 86.8 µs (A), -5.8%. The old stack
+did not reproduce the 2026-11-21 9,262-9,316/s row on this host (median
+8,084/s, 12.7-13.2% below that row); the 2026-11-21 row used driver
+`8c469c8f`, so the residual comes from the producer change and/or host
+state, not from a current-UPF regression. The earlier 4,791/s plain-build
+result is consistent with the missing compiler optimisation; the plain run
+also used different buffer and memory caps, so the exact split is not
+isolated. It is not a UPF code regression.
 
 **Release-stage 1M result.** All 21 cells completed; reconciliation
 restored 1,000,000 sessions. Replace-10K left 963,760 (156,127 deletes,
 119,887 re-establishments) and Replace-100K left 993,671 (18,948 deletes,
-12,619 re-establishments); all other modes stayed at 1,000,000 before
-reconciliation. Establish/delete use the 65,536 finite cohort and their
-high-rate offers last under 30 seconds; Establish-100K completed in a
-0.72-second drain, so its 5,498.5/s is a short-window capacity number, not
-steady state. Ten-thousand-rate rows had zero transport timeouts.
+12,619 re-establishments); Far, PDR, QER and URR stayed at 1,000,000.
+Establish/delete use the 65,536 finite cohort and ended above 1,000,000
+before reconciliation: establish 1,030,000 / 1,048,269 / 1,003,945 and
+delete 1,035,536 / 1,004,316 / 1,064,516 at 1K/10K/100K. Their high-rate
+offers last under 30 seconds; Establish-100K's 0.66-second offer completed
+in a 0.72-second measured window including drain, so its 5,498.5/s is a
+short-window capacity number, not steady state. Ten-thousand-rate rows had
+zero transport timeouts.
 
 | Mode | Offered/s | Sent | Completed/s | p50 ms | p99 ms | Refused | TimedOut |
 |---|---:|---:|---:|---:|---:|---:|---:|
