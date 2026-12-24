@@ -201,8 +201,30 @@ func (c *Compiler) foldSessionLocked(s *Session, changes []bess.Change, mode ses
 // sessionValue is the UpfSession the session's appliance writes make, and the
 // 1-based position of each action id in it. The caller holds the lock.
 func (c *Compiler) sessionValue(s *Session, writes []bess.Change, mine map[string]Table) (SessionEntry, map[uint32]int, error) {
-	var fteids, rules []bess.Change
-	numeric := 0
+	fteidCount, ruleCount, numeric := 0, 0, 0
+	for _, ch := range writes {
+		t, ok := mine[ch.Resource]
+		if !ok || ch.Value == nil {
+			continue
+		}
+		switch t {
+		case FTEIDs:
+			fteidCount++
+		case PDRUplink, PDRDownlink:
+			ruleCount++
+			if entry, ok := bess.Get[RuleEntry](ch.Value); ok {
+				result := entry.Result
+				if len(result) >= resultSize && binary.BigEndian.Uint32(result[resultActionID:]) != 0 {
+					numeric += 4
+					if t == PDRDownlink && len(result) >= resultSteeringID+4 {
+						numeric++
+					}
+				}
+			}
+		}
+	}
+	fteids := make([]bess.Change, 0, fteidCount)
+	rules := make([]bess.Change, 0, ruleCount)
 	meters := map[uint32]MeterEntry{}
 	tunnels := map[uint32]TunnelEntry{}
 	counted := map[uint32]bool{}
@@ -216,15 +238,6 @@ func (c *Compiler) sessionValue(s *Session, writes []bess.Change, mine map[strin
 			fteids = append(fteids, ch)
 		case PDRUplink, PDRDownlink:
 			rules = append(rules, ch)
-			if entry, ok := bess.Get[RuleEntry](ch.Value); ok {
-				result := entry.Result
-				if len(result) >= resultSize && binary.BigEndian.Uint32(result[resultActionID:]) != 0 {
-					numeric += 4
-					if t == PDRDownlink && len(result) >= resultSteeringID+4 {
-						numeric++
-					}
-				}
-			}
 		case MetersUplink:
 			key, _ := bess.Get[IDKey](ch.Key)
 			value, _ := bess.Get[MeterEntry](ch.Value)
