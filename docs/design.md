@@ -152,17 +152,17 @@ endpoint, and a Destination Interface 3 FAR needs a tunnel back to the CP
 function; the one observed SMF using the path (Open5GS) also sends its
 uplink router-solicitation filter as `permit out 58 from ff02::2/128 to
 assigned`, which its own parser rewrites to `to any` before matching
-(`lib/ipfw/ogs-ipfw.c`). Under TS 29.244 5.2.1A.2A that filter swaps to
-a UE-address source and matches no IPv6 link-local solicitation, so accepting
-the interface value alone would still not make its RS/RA path work. free5GC
-and OAI establish and forward without the interface. Revisit when a target CP
-needs the path and its filter semantics are settled. End Marker *construction* on
-SNDEM is implemented (`session/endmarker.go`); it is a message this node
-sends, not a report. With usable graph-bound injection sockets, `upfd`
-advertises EMPU in UP Function Features. TS 29.244 V16.9.1 Table 8.2.25-1
-defines EMPU (octet 6, bit 1): “Sending of End Marker packets supported by
-the UP function.” Path monitoring's peer handling and limits are in
-`docs/ipv6-path-report-plan.md`.
+(`lib/ipfw/ogs-ipfw.c`). **`[INFERENCE]`** Under TS 29.244 5.2.1A.2A that
+filter swaps to a UE-address source and matches no IPv6 link-local
+solicitation, so accepting the interface value alone would still not make its
+RS/RA path work. free5GC and OAI establish and forward without the interface.
+Revisit when a target CP needs the path and its filter semantics are settled.
+End Marker *construction* on SNDEM is implemented (`session/endmarker.go`); it
+is a message this node sends, not a report. With usable graph-bound injection
+sockets, `upfd` advertises EMPU in UP Function Features. TS 29.244 V16.9.1
+Table 8.2.25-1 defines EMPU (octet 6, bit 1): “Sending of End Marker packets
+supported by the UP function.” Path monitoring's peer handling and limits are
+in `docs/ipv6-path-report-plan.md`.
 
 ## The packet path, and how its cost is proven
 
