@@ -4720,13 +4720,20 @@ counts were identical in all three runs):
 The allocation counts are exact; ns/op moved with host load and is not a
 timing claim. No retained layout, wire field or log format changes.
 
-## 2026-12-24: corrected-driver 1M-session reference
+## 2026-12-24: plain-build 1M-session diagnostic
+
+**Build caveat.** This run used `build/bess/stage`, installed from
+`build/bess/fast` with `buildtype=plain` and `optimization=plain`; its
+compile commands carry no `-O` flag (bessd `5fa26054`). It is a plain-build
+diagnostic, not a release-stage performance reference. The optimised release
+stage and the stage ABBA comparison are in the next section.
 
 **Setup.** `ci/bench-churn.py` at UPF commit `3850fe7` (main after #221/#222),
-the staged BESS at `.github/bess.sha` `a2f2bd4c`; binary sha256 prefixes:
-plugin `1480a58a`, upfd `b3573a84`, bessd `5fa26054`, driver `9164ba75`;
-1,000,000 resident sessions, 65,536 cohort, 16 traffic/report probes, TCP,
-30-second offers, and all seven modes at 1,000/10,000/100,000 cycles/s.
+the plain-build staged BESS at `.github/bess.sha` `a2f2bd4c`; binary sha256
+prefixes: plugin `1480a58a`, upfd `b3573a84`, bessd `5fa26054`, driver
+`9164ba75`; 1,000,000 resident sessions, 65,536 cohort, 16 traffic/report
+probes, TCP, 30-second offers, and all seven modes at
+1,000/10,000/100,000 cycles/s.
 Operator-recorded launch conditions (not all in `campaign.json`): CPU pins
 upfd 4, BESS control 6, BESS worker 8, driver 10-11; parent and monitor
 `taskset 0-3,12-19`; AC online, `no_turbo=1`, `platform_profile=balanced`;
@@ -4782,14 +4789,114 @@ Replace-100K 311,860 UncertainSkips plus 6,083 StateSkips. A skipped offer is
 producer/state-limited evidence, not UPF capacity.
 
 **Reading.** Every mode sustained the 1K offer; only URR sustained 10K
-(9,986/s). Far/PDR/QER modifications saturated around 4.5-4.9K/s at the 10K
-offer with cause-75 refusals; replace completed 1.75K cycles/s; 100K offers
-were overloaded in every mode, with the producer skips above. All outputs
-stayed bounded and the harness reconciled them, but this run is a single-arm
-reference on a non-quiet host: it does not qualify a loss-free 10K/100K point
-or replace a paired quiet-host verdict. Raw runs:
-`build/run/churn-1m-20261224` (GOGC=25) and
-`build/run/churn-1m-20261224-gogc100` (default GOGC).
+(9,986/s). On this plain build, Far/PDR/QER modifications saturated around
+4.5-4.9K/s at the 10K offer with cause-75 refusals; replace completed 1.75K
+cycles/s; 100K offers were overloaded in every mode, with the producer skips
+above. All outputs stayed bounded and the harness reconciled them; the
+release-stage result in the next section shows the effect of the missing
+compiler optimisation. Raw runs: `build/run/churn-1m-20261224` (GOGC=25)
+and `build/run/churn-1m-20261224-gogc100` (default GOGC).
+
+## 2026-12-25: optimised-stage 1M churn reference and stage ABBA
+
+**Why this section exists.** The 2026-12-24 table came from
+`build/bess/stage` built from `build/bess/fast` (`buildtype=plain`,
+`optimization=plain`; bessd `5fa26054`). On the same host, the signed
+release stage (`build/run/rel-v1.0.0/stage`, BESS `a2f2bd4c`, bessd
+`f8cca936`, plugin `a59b4144`) sustains 8,236 far-10K cycles/s instead of
+4,791, so the plain build's throughput is not a release-binary result.
+In the plain far-10K cell upfd used 0.517 cores and bessd 1.854 cores per
+wall second, so upfd was not pinned at its 1.0-core budget. The
+release-stage far-10K cell used 0.666 upfd cores and 1.627 bessd cores.
+
+**Release-stage setup.** `ci/bench-churn.py`, 1,000,000 resident sessions,
+65,536 cohort, 16 traffic/report probes, TCP, 30-second offers, all seven
+modes at 1,000/10,000/100,000 cycles/s; UPF binary `b3573a84` (built at
+`3850fe7`; main `3e6ff0f` adds only docs #223 and SDF #224), release-stage
+BESS `f8cca936` (`a2f2bd4c`), release plugin `a59b4144`, driver `9164ba75`;
+`GOGC=25`; CPU pins upfd 4, BESS control 6, worker 8, driver 10-11
+(`GOMAXPROCS=1`); AC online, `no_turbo=1`, `platform_profile=balanced`.
+Memory caps: BESS 3,000 MiB, UPFD 5,300 MiB, lane 7,872 MiB, 131,072
+buffers. `complete=true`; all 21 cells completed. cgroup peaks: lane
+5.38 GiB, bessd 2.45 GiB, upfd 2.91 GiB, driver 0.125 GiB; no OOM or max
+events. Host load average (1 min) in `samples.jsonl` ranged 1.69-5.96, so this
+is a single-arm reference on a non-quiet host, not a loss-free 10K/100K
+verdict.
+
+**Stage ABBA, far-10K.** A is the historical full stack (BESS `767725a6`
+release stage, plugin `342eed6`, upfd `978c9ac`, the 2026-11-21 runner);
+B is the current release stack above with the current runner. Both used
+the same driver, pins, caps, buffers and `GOGC=25`; A used DPDK 25.11
+libraries, B DPDK 26.11. Order A/B/B/A, each arm one 1M-session fill and
+one 30-second far-10K cell:
+
+| Arm | Completed/s | p50 ms | p99 ms | upfd cores | bessd cores |
+|---|---:|---:|---:|---:|---:|
+| A | 7971.4 | 41.52 | 156.87 | 0.701 | 1.603 |
+| B | 8122.0 | 2.42 | 221.28 | 0.662 | 1.630 |
+| B | 8135.1 | 2.99 | 202.75 | 0.663 | 1.627 |
+| A | 8197.0 | 32.95 | 146.09 | 0.698 | 1.609 |
+
+Median B/A is 8128.5/8084.2 = +0.5% throughput; total upfd CPU per
+completed cycle was 81.8 µs (B) against 86.8 µs (A), -5.8%. The old stack
+did not reproduce the 2026-11-21 9,262-9,316/s row on this host (median
+8,084/s, 12.7-13.2% below that row); the 2026-11-21 row used driver
+`8c469c8f`, so the residual comes from the producer change and/or host
+state, not from a current-UPF regression. The earlier 4,791/s plain-build
+result is consistent with the missing compiler optimisation; the plain run
+also used different buffer and memory caps, so the exact split is not
+isolated. It is not a UPF code regression.
+
+**Release-stage 1M result.** All 21 cells completed; reconciliation
+restored 1,000,000 sessions. Replace-10K left 963,760 (156,127 deletes,
+119,887 re-establishments) and Replace-100K left 993,671 (18,948 deletes,
+12,619 re-establishments); Far, PDR, QER and URR stayed at 1,000,000.
+Establish/delete use the 65,536 finite cohort and ended above 1,000,000
+before reconciliation: establish 1,030,000 / 1,048,269 / 1,003,945 and
+delete 1,035,536 / 1,004,316 / 1,064,516 at 1K/10K/100K. Their high-rate
+offers last under 30 seconds; Establish-100K's 0.66-second offer completed
+in a 0.72-second measured window including drain, so its 5,498.5/s is a
+short-window capacity number, not steady state. Ten-thousand-rate rows had
+zero transport timeouts.
+
+| Mode | Offered/s | Sent | Completed/s | p50 ms | p99 ms | Refused | TimedOut |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `far` | 1000 | 30000 | 999.3 | 0.25 | 56.01 | 0 | 0 |
+| `far` | 10000 | 300000 | 8236.1 | 5.67 | 173.86 | 52245 | 0 |
+| `far` | 100000 | 2899619 | 198.1 | 2509.77 | 3777.74 | 2002816 | 889864 |
+| `pdr` | 1000 | 30000 | 999.3 | 0.27 | 57.93 | 0 | 0 |
+| `pdr` | 10000 | 300000 | 7883.1 | 4.66 | 208.48 | 62709 | 0 |
+| `pdr` | 100000 | 2702867 | 158.4 | 3316.41 | 4035.97 | 2045324 | 652061 |
+| `qer` | 1000 | 30000 | 999.3 | 0.26 | 59.63 | 0 | 0 |
+| `qer` | 10000 | 300000 | 7981.9 | 2.64 | 170.63 | 60380 | 0 |
+| `qer` | 100000 | 2999132 | 175.2 | 2845.98 | 3581.87 | 2084421 | 908573 |
+| `urr` | 1000 | 30000 | 999.3 | 0.08 | 0.87 | 0 | 0 |
+| `urr` | 10000 | 300000 | 9993.0 | 0.32 | 13.65 | 0 | 0 |
+| `urr` | 100000 | 3000000 | 11419.6 | 129.82 | 324.85 | 1470812 | 1128909 |
+| `replace` | 1000 | 30000 | 999.3 | 0.48 | 66.62 | 0 | 0 |
+| `replace` | 10000 | 300000 | 3977.3 | 82.59 | 286.46 | 180113 | 0 |
+| `replace` | 100000 | 2655846 | 360.3 | 241.70 | 2290.69 | 2313432 | 329795 |
+| `establish` | 1000 | 30000 | 999.3 | 0.28 | 53.35 | 0 | 0 |
+| `establish` | 10000 | 65536 | 7207.7 | 8.22 | 202.22 | 17267 | 0 |
+| `establish` | 100000 | 34316 | 5498.5 | 87.11 | 163.06 | 30371 | 0 |
+| `delete` | 1000 | 30000 | 999.3 | 0.21 | 59.61 | 0 | 0 |
+| `delete` | 10000 | 65536 | 9311.5 | 0.89 | 112.02 | 4316 | 0 |
+| `delete` | 100000 | 65536 | 1464.9 | 366.09 | 655.44 | 64516 | 0 |
+
+**Producer skips.** Far-100K skipped 100,381 (PacerSkips), PDR-100K
+297,133, QER-100K 868, Establish-100K 31,220 (34,316 of 65,536 sent) and
+Replace-100K 338,163 UncertainSkips plus 5,991 StateSkips.
+
+**Reading.** Every mode sustained 1K; URR sustained 10K (9,993/s).
+Far/PDR/QER modifications reached 7.9-8.2K/s at the 10K offer with
+cause-75 refusals; replace reached 3,977 cycles/s with zero 10K timeouts;
+100K offers were overloaded in every mode. The release build improves every
+10K mode over the plain-build diagnostic (far 4,791->8,236/s, replace
+1,754->3,977/s, delete 6,233->9,312/s; far p99 235.50->173.86 ms, replace
+p99 385.28->286.46 ms), but these are single-arm reference numbers on a
+non-quiet host and do not replace a paired quiet-host verdict. Raw runs:
+`build/run/churn-1m-release-20261225`; ABBA:
+`build/run/abba-far/{1-A,2-B,3-B,4-A}`.
 
 ## 2026-12-24: SDF filter value
 
