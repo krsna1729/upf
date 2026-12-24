@@ -4719,3 +4719,61 @@ counts were identical in all three runs):
 
 The allocation counts are exact; ns/op moved with host load and is not a
 timing claim. No retained layout, wire field or log format changes.
+
+## 2026-12-24: corrected-driver 1M-session reference
+
+**Setup.** `ci/bench-churn.py` at UPF `3850fe7` (main after #221/#222), the
+staged BESS at `.github/bess.sha` `a2f2bd4c`, plugin `1480a58a`, upfd
+`b3573a84`, bessd `5fa26054`, driver `9164ba75`; 1,000,000 resident sessions,
+65,536 cohort, 16 traffic/report probes, TCP, 30-second offers, and all seven
+modes at 1,000/10,000/100,000 cycles/s. Pinned layout: upfd CPU 4, BESS
+control 6, BESS worker 8, driver 10-11; parent and monitor 0-3,12-19. AC
+online, `no_turbo=1`, `platform_profile=balanced`. Memory caps: BESS 3,200 MiB,
+UPFD 4,000 MiB, lane 7,300 MiB, 65,536 buffers. cgroup peaks were lane 4.923
+GiB, bessd 2.298 GiB, upfd 2.625 GiB and driver 0.127 GiB; no OOM or max
+events. A companion run with the same arguments and default GOGC had lane
+peak 5.875 GiB and upfd peak 3.545 GiB; it is kept separate and is not a GC
+verdict. Host load average during the GOGC=25 run ranged 2.83-7.53 (1 min),
+4.68-5.97 (5 min), and 4.65-5.28 (15 min); a resident agent and desktop
+remained, so this is a single-arm reference on a non-quiet host, not an ABBA
+change verdict.
+
+**Result.** `complete=true` and all 21 cells reconciled; every row's
+post-cell population was repaired when a refused establishment left sessions
+missing. Replace-10K left 951,329 sessions and Replace-100K left 993,855
+before that repair (GOGC=25); other modification cells stayed at 1,000,000.
+Establish/delete use the 65,536 finite cohort, so their high-rate offers last
+shorter than 30 seconds. `Refused` is the cause-75 overload count and
+`TimedOut` the transport timeout count.
+
+| Mode | Offered/s | Completed/s | p50 ms | p99 ms | Refused | TimedOut |
+|---|---:|---:|---:|---:|---:|---:|
+| `far` | 1000 | 999.3 | 0.39 | 55.33 | 0 | 0 |
+| `far` | 10000 | 4791.4 | 92.80 | 235.50 | 155475 | 0 |
+| `far` | 100000 | 137.9 | 3681.08 | 4304.90 | 2076752 | 832201 |
+| `pdr` | 1000 | 999.3 | 0.39 | 57.39 | 0 | 0 |
+| `pdr` | 10000 | 4518.0 | 98.52 | 241.41 | 163621 | 0 |
+| `pdr` | 100000 | 142.6 | 3583.70 | 4113.87 | 2053647 | 648910 |
+| `qer` | 1000 | 999.3 | 0.39 | 58.44 | 0 | 0 |
+| `qer` | 10000 | 4863.5 | 92.15 | 211.54 | 153697 | 0 |
+| `qer` | 100000 | 143.1 | 3460.00 | 4215.19 | 2136161 | 858260 |
+| `urr` | 1000 | 999.3 | 0.08 | 0.73 | 0 | 0 |
+| `urr` | 10000 | 9986.4 | 0.31 | 14.05 | 0 | 0 |
+| `urr` | 100000 | 10937.4 | 137.05 | 380.79 | 1453124 | 1163148 |
+| `replace` | 1000 | 999.3 | 0.41 | 47.34 | 0 | 0 |
+| `replace` | 10000 | 1753.6 | 89.16 | 223.26 | 246784 | 0 |
+| `replace` | 100000 | 225.8 | 240.63 | 3235.10 | 2407377 | 267614 |
+| `establish` | 1000 | 999.3 | 0.41 | 55.96 | 0 | 0 |
+| `establish` | 10000 | 4678.6 | 92.79 | 236.49 | 34391 | 0 |
+| `establish` | 100000 | 438.2 | 114.60 | 572.91 | 32469 | 352 |
+| `delete` | 1000 | 999.3 | 0.33 | 60.54 | 0 | 0 |
+| `delete` | 10000 | 6232.7 | 72.62 | 158.09 | 24182 | 0 |
+| `delete` | 100000 | 1938.5 | 277.85 | 416.76 | 64106 | 0 |
+
+**Reading.** Every mode sustained the 1K offer; only URR sustained 10K
+(9,986/s). Far/PDR/QER modifications saturated around 4.5-4.9K/s at the 10K
+offer with cause-75 refusals; replace completed 1.75K cycles/s; 100K offers
+were overloaded in every mode. All outputs stayed bounded and the harness
+reconciled them, but this run does not qualify a loss-free 10K/100K point or
+replace a paired quiet-host verdict. Raw runs: `build/run/churn-1m-20261224`
+(GOGC=25) and `build/run/churn-1m-20261224-gogc100` (default GOGC).
