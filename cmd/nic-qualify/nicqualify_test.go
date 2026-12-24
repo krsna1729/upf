@@ -101,7 +101,7 @@ func TestParseSteerRejectsKeyWithoutFullTEIDRank(t *testing.T) {
 	// A zero key passes Hash.Validate (all offsets and lengths are valid) but
 	// cannot reach every index from a TEID; upfd -steer rejects it through
 	// NewTEIDCodec, and the qualification runner must use the same rule.
-	key := strings.Repeat("00", 64)
+	key := strings.Repeat("00", 128)
 	spec := "key=" + key + ",index-bits=2,v4-offset=4,v6-offset=16,v6-prefix=64"
 	if _, err := parseSteer(spec); err == nil {
 		t.Fatal("parseSteer accepted a key whose TEID hash cannot reach every index")
