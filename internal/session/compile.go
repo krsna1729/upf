@@ -2891,7 +2891,8 @@ func (c *Compiler) fteidKeyNamed(s *Session, key fteidKey) bool {
 		if p.teid == 0 {
 			continue
 		}
-		if slices.Contains(c.fteidKeysOf(p), key) {
+		keys, n := c.fteidKeysOf(p)
+		if slices.Contains(keys[:n], key) {
 			return true
 		}
 	}
@@ -2899,8 +2900,8 @@ func (c *Compiler) fteidKeyNamed(s *Session, key fteidKey) bool {
 }
 
 func (c *Compiler) claimFTEID(s *Session, p *pdr) error {
-	keys := c.fteidKeysOf(p)
-	for _, key := range keys {
+	keys, n := c.fteidKeysOf(p)
+	for _, key := range keys[:n] {
 		if owner, ok := c.byFTEID.get(key); ok &&
 			(owner.seid != s.LocalSEID || owner.down != p.down) {
 			return fmt.Errorf("%w: F-TEID endpoint key is already owned", errNoResources)
@@ -2916,7 +2917,7 @@ func (c *Compiler) claimFTEID(s *Session, p *pdr) error {
 		}
 		ctx = id
 	}
-	for _, key := range keys {
+	for _, key := range keys[:n] {
 		if _, exists := c.byFTEID.get(key); exists {
 			continue
 		}
@@ -2946,7 +2947,8 @@ func (c *Compiler) releaseFTEIDClaim(s *Session, p *pdr, force bool) {
 		return
 	}
 	removed := false
-	for _, key := range c.fteidKeysOf(p) {
+	keys, n := c.fteidKeysOf(p)
+	for _, key := range keys[:n] {
 		if !force && c.fteidKeyNamed(s, key) {
 			continue
 		}
@@ -3596,7 +3598,8 @@ func (c *Compiler) compileModel(s *Session, before *modelSnapshot, wantCreated b
 			erase(bess.Change{Resource: c.tunnelRes(p.writtenTunnel), Key: bess.Fields(ActionKey{ActionID: p.actionID})})
 		}
 		if p.teid != 0 {
-			for _, key := range c.fteidKeysOf(p) {
+			keys, n := c.fteidKeysOf(p)
+			for _, key := range keys[:n] {
 				if !c.fteidKeyNamed(s, key) {
 					erase(bess.Change{Resource: c.teidRes(), Key: key.entry()})
 				}
@@ -3676,7 +3679,8 @@ func (c *Compiler) compileModel(s *Session, before *modelSnapshot, wantCreated b
 			erase(e.erasure())
 		}
 		if old.teid != 0 {
-			for _, key := range c.fteidKeysOf(old) {
+			keys, n := c.fteidKeysOf(old)
+			for _, key := range keys[:n] {
 				if !c.fteidKeyNamed(s, key) {
 					erase(bess.Change{Resource: c.teidRes(), Key: key.entry()})
 				}
@@ -3736,7 +3740,8 @@ func (c *Compiler) compileModel(s *Session, before *modelSnapshot, wantCreated b
 				if p.down {
 					direction = 1
 				}
-				for _, key := range c.fteidKeysOf(p) {
+				keys, n := c.fteidKeysOf(p)
+				for _, key := range keys[:n] {
 					if writtenFTEIDs[key] {
 						continue
 					}

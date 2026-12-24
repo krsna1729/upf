@@ -3508,13 +3508,14 @@ func TestFTEIDOwnershipIsEndpointScopedAndRefcounted(t *testing.T) {
 			firstPDR.fteidContext, secondPDR.fteidContext)
 	}
 
-	if len(c.fteidKeysOf(firstPDR)) != 1 || len(c.fteidKeysOf(secondPDR)) != 1 ||
-		c.fteidKeysOf(firstPDR)[0] == c.fteidKeysOf(secondPDR)[0] {
+	firstKeys, firstN := c.fteidKeysOf(firstPDR)
+	secondKeys, secondN := c.fteidKeysOf(secondPDR)
+	if firstN != 1 || secondN != 1 || firstKeys[0] == secondKeys[0] {
 		t.Fatal("distinct endpoint keys collapsed despite sharing TEID 0x77")
 	}
 	// The records go with their sessions: read what is checked after first.
 	firstContext, secondContext := firstPDR.fteidContext, secondPDR.fteidContext
-	secondKey := c.fteidKeysOf(secondPDR)[0]
+	secondKey := secondKeys[0]
 	c.releaseSession(first)
 	remaining := c.teidClaimed(0x77)
 	_, secondStillOwned := c.byFTEID.get(secondKey)

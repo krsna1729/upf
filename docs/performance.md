@@ -2424,34 +2424,38 @@ No loss-free 1K/10K/100K N4 rating or universal asynchronous-gRPC win follows.
 
 ### Next changes, in order
 
+Native idle regression gates are closed: the same-binary A/A control closed
+TCP/P c1 (2026-11-19, above) and the matched retake closed the E gate. Keep the
+original short windows and adverse long windows as historical evidence; do not
+reopen them as pending work.
+
 1. Finish the reviewed gRPC build's matched unary/stream ABBA qualification and
    bracketed acknowledgement tails. The TCP/UDS W1/2/4/8/16/32/64 sweep and buffer
    trials above are complete; default buffers stay. Qualify UPFD's bounded stream
    constructor against the identical local SDK's unary constructor, retaining
    full resident state, all offered arrivals, packets, reports and reconciliation.
    Callback/CQ, C++ ownership/overlap and native arena candidates are not defaults.
-2. Close native idle regression gates before claiming regression-free control
-   gains. Keep original short windows and adverse long windows.
-3. Resume N4 receive/shard/compile/native-wait and failed-reconciliation work.
+2. Resume N4 receive/shard/compile/native-wait and failed-reconciliation work.
    Preserve bounded memory, per-session ordering and heartbeat/report-answer
    progress; expanding a socket/queue alone is not a fix. The tested N4 Close
    fix releases enqueue/drain/report waiters on shutdown; it is not an overload
    fix or a capacity measurement.
-4. Compact Go transient/retained representation in `compile.go`,
+3. Compact Go transient/retained representation in `compile.go`,
    `sessionmajor.go` and `internal/bess/client.go`; assign current allocation,
    scan and GC CPU per accepted operation using separately corroborated profiles.
    Do not optimize the already-fixed warm resource-cache clone again.
-5. Cut measured native codec/materialization work in
+4. Cut measured native codec/materialization work in
    `core/framework/resource_codec.h` and
    `core/control/dataplane_transactions.cc` with bounded scratch/ownership.
    Preserve admitted receipts, exact replay, epochs, rollback, reference ordering
    and allocation-free publication; the typed-only floor omits some of them.
-6. Rerun N4 with packets/reports and strict reconciliation at 1K/10K/100K offers;
+5. Rerun N4 with packets/reports and strict reconciliation at 1K/10K/100K offers;
    publish the updated blocker ledger. RPC microbenchmarks do not replace these
    equipment-level gates.
-7. Only after exhausting gRPC and its acceptance gates, compare Cap'n Proto and
-   FlatBuffers in their intended efficient modes on the same complete native
-   transaction semantics. Shared memory and a language rewrite remain deferred.
+6. Cap'n Proto and FlatBuffers have a first comparison recorded on 2026-11-11
+   (above). Adoption stays deferred until the gRPC acceptance gates are exhausted
+   and both carry the complete native transaction semantics; shared memory and a
+   language rewrite remain deferred.
 
 
 
@@ -4498,3 +4502,36 @@ enter a handoff Queue.
   uplink and 21.7 us downlink) stay in the sections above. Owner dispatch is
   opt-in in `deploy/upf-steer.yaml` and does not change those default graphs or
   the session-major appliance.
+
+## 2026-12-24: transient F-TEID key slices
+
+**Observed cost.** Go allocation profiles of `BenchmarkEstablish` and
+`BenchmarkChangeLifecycle/graph` put `(*Compiler).fteidKeysOf` at 4,000 objects
+per 2,000 establishes (two per operation) and 8,000 per 2,000 graph cycles.
+Each call built a one- or two-element `[]fteidKey` for a PDR whose family set is
+already one of four fixed slices (`familiesIPv4`, `familiesIPv6`,
+`familiesIPv4IPv6`, `familiesNone`).
+
+**Change.** Return a fixed `[2]fteidKey` and count from `fteidKeysOf`; callers
+slice the valid prefix. Equality, order, family selection and all claim/release
+behavior are unchanged.
+
+**Before/after.** Same host, `GOWORK=off GOMAXPROCS=2`, Go 1.27.2,
+`go test ./internal/session -run '^$' -bench '^Benchmark(Establish|Delete|ChangeLifecycle)$'
+-benchmem -benchtime=2000x`; after is the median of three runs (alloc counts
+were identical in all three):
+
+| Benchmark | Before B/op | After B/op | Before allocs/op | After allocs/op |
+|---|---:|---:|---:|---:|
+| `BenchmarkEstablish` | 10,134 | 10,069 | 237 | 235 |
+| `BenchmarkDelete` | 2,942 | 2,878 | 26 | 24 |
+| `ChangeLifecycle/graph` | 13,020 | 12,891 | 172 | 168 |
+| `ChangeLifecycle/appliance` | 13,613 | 13,484 | 160 | 156 |
+| `ChangeLifecycle/session-major` | 19,821 | 19,660 | 292 | 287 |
+
+The count reductions are exact across the median runs; bytes are reported from
+the same runs and are not a timing claim (the host's ns/op moved between
+sessions). Package tests passed (`go test ./internal/session -count=1 -skip
+'^TestTheSlabsHoldNoPointers$'`); that scan-accounting test also flakes on
+`origin/main` on this host, with negative `/gc/scan/heap` deltas, and is not
+caused by this change. No retained layout, wire field or memory row changes.
