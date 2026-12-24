@@ -144,6 +144,13 @@ Open5GS v2.7.7 has the same construction in `smf_sess_create_cp_up_data_forwardi
 (`src/smf/context.c`), so the probe is one observed instance of a design both
 versions share. No PDU session reached establishment in this probe.
 
+On 2026-12-24 `upfd` keeps CP-function forwarding deferred (`docs/design.md`).
+The Open5GS request's PDR 3 carries F-TEID CHOOSE on the CP path and its PDR 4's
+filter is `permit out 58 from ff02::2/128 to assigned`; Open5GS rewrites `to
+assigned` to `to any` in `lib/ipfw/ogs-ipfw.c` before matching. **[INFERRED]**
+Accepting Source and Destination Interface 3 alone would therefore not make
+Open5GS RS/RA forwarding work. free5GC and OAI do not need the CP-function path.
+
 The SMF's PFCP stack is `github.com/wmnsk/go-pfcp` (v0.0.25 pre-release per its
 `go.mod`), the same library `upfd` uses, so a parse difference is not a library
 difference. Its source (`internal/pfcp/session.go`) is what the "missing
