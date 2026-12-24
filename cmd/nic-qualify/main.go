@@ -18,9 +18,9 @@
 //	  -tx pci=0000:03:00.0 -rx pci=0000:04:00.0 \
 //	  -steer "key=6d5a...,index-bits=7,v4-offset=4,v6-offset=16,v6-prefix=64"
 //
-// The runner writes one JSON report to stdout (or -out). It exits non-zero
-// when a queue differs from the prediction or the configured RSS is not the
-// applied RSS.
+// The runner writes one JSON report to stdout. It exits non-zero when a queue
+// differs from the prediction or BESS does not report the requested RSS
+// configuration.
 package main
 
 import (
@@ -71,6 +71,7 @@ type Config struct {
 	Timeout       time.Duration
 	HashFields    uint64
 	HashFieldsSet bool
+	Loopback      bool
 	NoBESS        bool
 }
 
@@ -137,23 +138,23 @@ type FlowResult struct {
 }
 
 type Report struct {
-	Direction     string       `json:"direction"`
-	Family        string       `json:"family"`
-	Queues        int          `json:"queues"`
-	IndexBits     int          `json:"index_bits"`
-	KeyBytes      int          `json:"key_bytes"`
-	V4Offset      int          `json:"v4_offset"`
-	V6Offset      int          `json:"v6_offset"`
-	V6PrefixBits  int          `json:"v6_prefix_bits"`
-	TEIDOffset    int          `json:"teid_offset"`
-	HashFields    uint64       `json:"hash_fields"`
-	ApplyRSSKey   string       `json:"applied_rss_key,omitempty"`
-	ApplyRSSHF    *uint64      `json:"applied_rss_hf,omitempty"`
-	ApplyRSSRETA  []uint32     `json:"applied_rss_reta,omitempty"`
-	DaemonVersion string       `json:"daemon_version,omitempty"`
-	Flows         []FlowResult `json:"flows,omitempty"`
-	Error         string       `json:"error,omitempty"`
-	DryRun        bool         `json:"dry_run,omitempty"`
+	Direction       string       `json:"direction"`
+	Family          string       `json:"family"`
+	Queues          int          `json:"queues"`
+	IndexBits       int          `json:"index_bits"`
+	KeyBytes        int          `json:"key_bytes"`
+	V4Offset        int          `json:"v4_offset"`
+	V6Offset        int          `json:"v6_offset"`
+	V6PrefixBits    int          `json:"v6_prefix_bits"`
+	TEIDOffset      int          `json:"teid_offset"`
+	HashFields      uint64       `json:"hash_fields"`
+	ReportedRSSKey  string       `json:"reported_rss_key,omitempty"`
+	ReportedRSSHF   *uint64      `json:"reported_rss_hf,omitempty"`
+	ReportedRSSRETA []uint32     `json:"reported_rss_reta,omitempty"`
+	DaemonVersion   string       `json:"daemon_version,omitempty"`
+	Flows           []FlowResult `json:"flows,omitempty"`
+	Error           string       `json:"error,omitempty"`
+	DryRun          bool         `json:"dry_run,omitempty"`
 }
 
 func main() {
@@ -205,12 +206,13 @@ func parseFlags(fs *flag.FlagSet, args []string) (Config, error) {
 		v6Prefix, teidOffset     int
 		rate                     int64
 		drain, settle, timeout   time.Duration
-		noBESS                   bool
+		noBESS, loopback         bool
 		hfText                   string
 		direction, family        string
 	)
 	fs.StringVar(&bessTarget, "bess", "", "bessd control target (host:port or unix path)")
 	fs.BoolVar(&noBESS, "dry-run", false, "compute packets and predicted queues without connecting")
+	fs.BoolVar(&loopback, "loopback", false, "enable PMDPort loopback (requires one port)")
 	fs.StringVar(&spec, "steer", "", "key=<hex>,index-bits=<n>,v4-offset=<n>,v6-offset=<n>,v6-prefix=<bits>[,teid-offset=<n>]")
 	fs.StringVar(&keyHex, "key", "", "RSS key in hex (overrides -steer key)")
 	fs.IntVar(&indexBits, "index-bits", 0, "log2 of RETA size")
@@ -305,6 +307,9 @@ func parseFlags(fs *flag.FlagSet, args []string) (Config, error) {
 			return Config{}, fmt.Errorf("-rx: %w", err)
 		}
 	}
+	if loopback && !txPort.equal(rxPort) {
+		return Config{}, errors.New("-loopback requires -tx and -rx to name the same port")
+	}
 	var hf uint64
 	hfSet := false
 	if hfText != "" {
@@ -323,7 +328,7 @@ func parseFlags(fs *flag.FlagSet, args []string) (Config, error) {
 	return Config{
 		BESS: bessTarget, Direction: dir, Family: family, Flows: flows, Queues: queues, Hash: h,
 		TXPort: txPort, RXPort: rxPort, Rate: rate, Drain: drain, Settle: settle, Timeout: timeout,
-		HashFields: hf, HashFieldsSet: hfSet, NoBESS: noBESS,
+		HashFields: hf, HashFieldsSet: hfSet, Loopback: loopback, NoBESS: noBESS,
 	}, nil
 }
 

@@ -30,7 +30,8 @@ func qualify(cfg Config) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	budget := 2*time.Minute + time.Duration(cfg.Flows)*(cfg.Drain+cfg.Settle+500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	client, err := upfbess.Dial(ctx, cfg.BESS)
 	if err != nil {
@@ -194,23 +195,23 @@ func (r *runner) reportApplied(ctx context.Context, report *Report, rxName strin
 			continue
 		}
 		hf := port.RSSHF
-		report.ApplyRSSKey = hex.EncodeToString(port.RSSKey)
-		report.ApplyRSSHF = &hf
-		report.ApplyRSSRETA = append([]uint32(nil), port.RSSRETA...)
+		report.ReportedRSSKey = hex.EncodeToString(port.RSSKey)
+		report.ReportedRSSHF = &hf
+		report.ReportedRSSRETA = append([]uint32(nil), port.RSSRETA...)
 		wantHF := hashFieldsFor(r.cfg)
 		wantRETA := retaFor(r.cfg.Hash.IndexBits, r.cfg.Queues)
 		if string(port.RSSKey) != string(r.cfg.Hash.Key) {
-			return fmt.Errorf("applied rss_key differs from requested: got %d bytes, want %d", len(port.RSSKey), len(r.cfg.Hash.Key))
+			return fmt.Errorf("BESS-reported rss_key differs from requested: got %d bytes, want %d", len(port.RSSKey), len(r.cfg.Hash.Key))
 		}
 		if port.RSSHF != wantHF {
-			return fmt.Errorf("applied rss_hf 0x%x differs from requested 0x%x", port.RSSHF, wantHF)
+			return fmt.Errorf("BESS-reported rss_hf 0x%x differs from requested 0x%x", port.RSSHF, wantHF)
 		}
 		if len(port.RSSRETA) != len(wantRETA) {
-			return fmt.Errorf("applied rss_reta has %d entries, want %d", len(port.RSSRETA), len(wantRETA))
+			return fmt.Errorf("BESS-reported rss_reta has %d entries, want %d", len(port.RSSRETA), len(wantRETA))
 		}
 		for i := range wantRETA {
 			if port.RSSRETA[i] != wantRETA[i] {
-				return fmt.Errorf("applied rss_reta[%d]=%d, want %d", i, port.RSSRETA[i], wantRETA[i])
+				return fmt.Errorf("BESS-reported rss_reta[%d]=%d, want %d", i, port.RSSRETA[i], wantRETA[i])
 			}
 		}
 		return nil
@@ -257,6 +258,9 @@ func (r *runner) pipeline(ctx context.Context, withFlow bool, txName, rxName str
 			arg["rss_key"] = base64.StdEncoding.EncodeToString(cfg.Hash.Key)
 			arg["rss_hf"] = hashFieldsFor(cfg)
 			arg["rss_reta"] = retaFor(cfg.Hash.IndexBits, cfg.Queues)
+		}
+		if rss && cfg.Loopback {
+			arg["loopback"] = true
 		}
 		return arg
 	}

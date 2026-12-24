@@ -12,9 +12,10 @@ and DPDK version.
 - `ci/graph-bindings.sh` validates every shipped graph and runs the
   `UpfOwnerDispatch` local-bypass, wrong-worker Queue handoff and live move
   cases on two workers.
-- `ci/multiworker.sh` runs the graph, appliance and session-major fixtures on
-  two workers, including the Queue-handoff gate that rejects any handoff Queue
-  other than the fixture Queues.
+- `ci/multiworker.sh` runs the full session-path lane on two workers for the
+  graph, appliance and session-major targets; under `UPF_LANE=multiworker` that
+  lane runs `TestLiveDatapathHasNoQueueHandoffs`, which allows handoff packets
+  only on the fixture output Queues and rejects any datapath Queue handoff.
 - `ci/veth-port.sh`, `ci/veth-transport.sh`, `ci/veth-layouts.sh`,
   `ci/subscriber-ipv6.sh`, and the mode benchmarks run against virtual PMDs and
   Sources; none claims a physical NIC result.
@@ -61,9 +62,15 @@ decision document in BESS) that points to the run.
 
 ## NIC qualification runner
 
-`cmd/nic-qualify` reads the daemon's applied RSS configuration, applies one
-flow at a time through a BESS graph, and compares the observed receive queue
-with the RETA index from `internal/steer`.
+`cmd/nic-qualify` reads the RSS configuration BESS reports for the port,
+applies one flow at a time through a BESS graph, and compares the observed
+receive queue with the RETA index from `internal/steer`. BESS answers from the
+configuration it accepted, not from a device readback; the per-queue packet
+counts are the evidence that the NIC used it.
+
+The runner replaces the daemon's whole pipeline and leaves its own workers
+paused, including after a failure. Use a dedicated `bessd` for a run; do not
+point it at a daemon serving live UPF traffic.
 
 Build it on the host:
 
@@ -81,14 +88,15 @@ build/run/nic-qualify -bess 127.0.0.1:10514 \
   -steer 'key=6d5a56da255b0ec24167253d43a38fb0d0ca2bcbae7b30b477cb2da38030f20c6a42b73bbeac01fa,index-bits=7,v4-offset=4,v6-offset=16,v6-prefix=64'
 ```
 
-Use `-rx` equal to `-tx` when the same port is in loopback mode. For N3, use
+Use `-rx` equal to `-tx` with `-loopback` when the same port is in loopback
+mode, or omit `-loopback` and connect an external loopback path. For N3, use
 `-direction n3 -family v4` and set `-teid-offset` to the NIC's TEID offset.
 For IPv6 N6, run `-family v6` and test one accepted `-v6-prefix` per run.
 
 What the report contains:
 
-- the requested steering configuration and the applied `rss_key`, `rss_hf`
-  and `rss_reta` read back from BESS;
+- the requested steering configuration and the `rss_key`, `rss_hf` and
+  `rss_reta` BESS reports back (`reported_rss_*`);
 - each flow's `predicted_index`, `predicted_queue`, and per-Queue packet
   deltas (`q0`..`qN`);
 - `pass` for a flow only when the predicted queue received packets and every
@@ -129,11 +137,12 @@ For each NIC and firmware:
 1. Run the full software baseline first: `ci/verify.sh`, the veth lanes, and
    the quiet-host baseline in `docs/performance.md`.
 2. Apply the explicit key, hash fields and RETA from `deploy/upf-steer.yaml`;
-   verify the applied values through `GetCapabilities`/`AppliedGraph`.
+   verify the values BESS reports through `GetCapabilities`/`AppliedGraph`.
 3. Run `cmd/nic-qualify` for N6 IPv4, N6 IPv6, and N3 TEID with enough flows
    to exercise every RETA entry. All flows must pass.
-4. Rerun with a different RETA mapping, including an update while packets
-   run, and verify the old and new queue counts match the updated table.
+4. Rerun with a different RETA mapping. The runner uses a round-robin RETA and
+   has no live RETA-update mode: test an update while packets run separately
+   through the BESS control API and record the old and new queue counts.
 5. Run one-flow-at-a-time or TRex line-rate tests for p99 and handoff ratio.
    Direct-steered traffic must show zero Queue handoff observations; fallback
    traffic must report `handoff_bursts` and `handoff_packets` with the producing

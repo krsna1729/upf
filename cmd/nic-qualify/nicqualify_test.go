@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"net/netip"
 	"strings"
 	"testing"
@@ -219,6 +220,25 @@ func TestIPv4FlowCorpusRefusesWrap(t *testing.T) {
 	}
 	if _, err := flowAddresses(h, "v4", 65025); err == nil {
 		t.Fatal("IPv4 corpus accepted more addresses than the 10.45.0.0/16 range holds")
+	}
+}
+
+func TestLoopbackRequiresOnePort(t *testing.T) {
+	spec := "key=6d5a56da255b0ec24167253d43a38fb0d0ca2bcbae7b30b477cb2da38030f20c6a42b73bbeac01fa,index-bits=7,v4-offset=4,v6-offset=16,v6-prefix=64"
+	parse := func(extra ...string) (Config, error) {
+		args := []string{"-dry-run", "-steer", spec, "-loopback"}
+		args = append(args, extra...)
+		return parseFlags(flag.NewFlagSet("test", flag.ContinueOnError), args)
+	}
+	if _, err := parse("-tx", "pci=0000:03:00.0", "-rx", "pci=0000:04:00.0"); err == nil {
+		t.Fatal("loopback accepted two different ports")
+	}
+	cfg, err := parse("-tx", "pci=0000:03:00.0", "-rx", "pci=0000:03:00.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Loopback {
+		t.Fatal("loopback flag was not recorded")
 	}
 }
 
