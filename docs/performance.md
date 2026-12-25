@@ -2417,10 +2417,12 @@ floor: 69.5 server mallocs and 14.8 us at 8 stages batched). Raw:
 earlier client-CPU-only `three-way-uds-plain`, consistent);
 `sources.sha256` lists the schema, server, client and build-script hashes.
 
-Still required: persistent-stream acknowledgement tails and current profiles
-with plain controls, offered-arrival queue tails, loaded packets/reporting,
-cancellation/lock contention, UPFD integration and native idle regression gates.
-No loss-free 1K/10K/100K N4 rating or universal asynchronous-gRPC win follows.
+Still required: current profiles with plain controls, offered-arrival queue
+tails and cancellation/lock contention. The 2026-12-25 entry below records the
+closed-loop bracketed acknowledgement tails and the UPFD unary/stream ABBA with
+loaded packets, reporting and reconciliation; native idle regression gates are
+closed above. No loss-free 1K/10K/100K N4 rating or universal asynchronous-gRPC
+win follows.
 
 ### Next changes, in order
 
@@ -2429,11 +2431,12 @@ TCP/P c1 (2026-11-19, above) and the matched retake closed the E gate. Keep the
 original short windows and adverse long windows as historical evidence; do not
 reopen them as pending work.
 
-1. Finish the reviewed gRPC build's matched unary/stream ABBA qualification and
-   bracketed acknowledgement tails. The TCP/UDS W1/2/4/8/16/32/64 sweep and buffer
-   trials above are complete; default buffers stay. Qualify UPFD's bounded stream
-   constructor against the identical local SDK's unary constructor, retaining
-   full resident state, all offered arrivals, packets, reports and reconciliation.
+1. The reviewed gRPC build's matched unary/stream UPFD ABBA and bracketed
+   acknowledgement tails are recorded in the 2026-12-25 entry below; persistent
+   streams stay UPFD's constructor and unary is not adopted. The TCP/UDS
+   W1/2/4/8/16/32/64 sweep and buffer trials above are complete; default buffers
+   stay. Still open from this item: current profiles with plain controls,
+   offered-arrival queue tails and cancellation/lock contention.
    Callback/CQ, C++ ownership/overlap and native arena candidates are not defaults.
 2. Resume N4 receive/shard/compile/native-wait and failed-reconciliation work.
    Preserve bounded memory, per-session ordering and heartbeat/report-answer
@@ -4952,3 +4955,123 @@ counts were identical in all three runs):
 
 The allocation counts are exact; ns/op moved with host load and is not a
 timing claim. No retained layout, wire field or log format changes.
+
+## 2026-12-25: vendored release stage, bracketed acknowledgement tails and UPFD unary/stream ABBA
+
+**Build.** The benchmark stage was rebuilt from BESS pin
+`a2f2bd4c14de4961123c2a33f5683cdfc7d59243` in a detached worktree with Meson
+`--buildtype=release -Dcpu=x86-64-v3 -Daf_xdp=auto -Dcpp_std=c++23`, GCC
+16.2.1 and DPDK 26.11 with the local FIB patches, installed and vendored with
+`ci/vendor-bess.sh` (fast optimization 3, stage buildtype release; the
+checkout-path check passed). bessd sha256 `1d91e976`; plugin
+`datapath/build/libupf_datapath.so` sha256 `03d667ed`, built against that
+stage. This locally built stage differs from the release bundle used in the
+section above (bessd `f8cca936`); do not mix the two builds' absolute numbers.
+
+### Bracketed acknowledgement tails (Go SDK stage fixture)
+
+**Method.** `bessbench` sha256 `85ac3e7f` was built from the pinned BESS Go
+SDK with Go 1.27.2. Each arm starts a fresh, worker-free bessd; `bessbench`
+installs all eight ExactMatch modules, seeds 1,024 entries per table, and
+runs spread keys in encoded mode over stage prefixes 1, 2, 3, 4 and 8, with
+5,000 transactions per block. Persistent stream leases equal the bounded
+callers (1 or 8). Each transport/window cell runs fresh-daemon
+plain-before, observed (`-stage-measure-acks`), and plain-after arms; the
+observed arm alone adds per-Commit clocks. The p50/p99 values include SDK
+retries and individual-receipt validation; combined build work is outside
+the acknowledgement clocks. Client CPU 4 (`GOMAXPROCS=1`, `GOGC=100`,
+`GOMEMLIMIT=448MiB`), daemon CPU 6; 512 MiB client and 600 MiB daemon scopes
+with no swap. All 12 arms exited 0; every measured block accepted 5,000 fresh
+applied receipts, and observed `commit_ack_latency.samples` is 5,000 in all
+20 cells. AC online, turbo disabled, balanced platform profile.
+
+| Transport | Window | Stages | Plain before µs | Plain after µs | Observed µs | Observer vs bracket | Commit p50 µs | Commit p99 µs | Combined p99 µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| TCP | 1 | 1 | 68.7 | 68.8 | 66.3 | -3.57% | 57.4 | 167.6 | 193.9 |
+| TCP | 1 | 2 | 69.6 | 67.1 | 68.7 | +0.44% | 60.2 | 143.5 | 297.9 |
+| TCP | 1 | 3 | 71.4 | 71.4 | 71.4 | -0.01% | 62.3 | 181.0 | 214.2 |
+| TCP | 1 | 4 | 77.9 | 73.2 | 73.7 | -2.41% | 64.5 | 156.9 | 247.3 |
+| TCP | 1 | 8 | 83.9 | 86.2 | 89.4 | +5.03% | 77.3 | 248.5 | 262.2 |
+| TCP | 8 | 1 | 34.0 | 45.2 | 34.2 | -13.71% | 222.8 | 908.1 | 959.3 |
+| TCP | 8 | 2 | 35.4 | 36.8 | 36.2 | +0.37% | 246.2 | 851.5 | 985.7 |
+| TCP | 8 | 3 | 38.9 | 39.3 | 38.6 | -1.32% | 261.8 | 1015.0 | 1003.8 |
+| TCP | 8 | 4 | 40.6 | 41.7 | 39.9 | -3.02% | 273.4 | 931.4 | 1355.8 |
+| TCP | 8 | 8 | 53.0 | 54.7 | 54.5 | +1.11% | 391.7 | 1562.3 | 1156.3 |
+| UDS | 1 | 1 | 60.2 | 59.2 | 59.8 | +0.03% | 53.5 | 133.7 | 166.6 |
+| UDS | 1 | 2 | 67.3 | 61.8 | 60.2 | -6.76% | 55.3 | 107.7 | 186.9 |
+| UDS | 1 | 3 | 63.3 | 69.7 | 62.6 | -5.85% | 56.6 | 131.2 | 742.8 |
+| UDS | 1 | 4 | 67.3 | 66.9 | 70.7 | +5.32% | 59.6 | 279.2 | 207.0 |
+| UDS | 1 | 8 | 78.0 | 76.4 | 76.0 | -1.53% | 68.1 | 146.6 | 252.4 |
+| UDS | 8 | 1 | 33.1 | 32.6 | 32.1 | -2.40% | 213.0 | 888.3 | 948.2 |
+| UDS | 8 | 2 | 33.6 | 39.5 | 34.6 | -5.40% | 234.5 | 938.3 | 931.9 |
+| UDS | 8 | 3 | 36.0 | 37.5 | 36.7 | -0.21% | 250.3 | 1128.5 | 905.7 |
+| UDS | 8 | 4 | 38.1 | 38.4 | 40.0 | +4.63% | 265.5 | 1110.2 | 973.4 |
+| UDS | 8 | 8 | 49.5 | 48.2 | 48.6 | -0.40% | 354.0 | 968.1 | 1219.2 |
+
+**Reading.** Observer wall/op versus the mean of its two surrounding plain
+arms has median -0.86%, range -13.71% to +5.32%, and 7 of 20 cells positive.
+Plain-before/plain-after spread reaches 11.2 µs in one cell (TCP W8 1 stage:
+34.0 vs 45.2 µs) and the single bracket does not isolate clock cost from
+run/phase variability. Keep the p50/p99 values as diagnostic closed-loop
+caller latency; do not subtract an assumed observer constant, and do not
+read them as offered-arrival queue tails. Raw:
+`build/run/grpc-ack-brackets-20261225` (`method.json`, `summary.json`,
+and per-arm `record.json`).
+
+### UPFD unary vs persistent-stream 1M-session ABBA
+
+**Binaries.** Stream `bench-upfd-stream` sha256 `0cdba0f8` was built from UPF
+main `cd8e9d0` with SDK v1.0.0's persistent stream constructor; unary
+`bench-upfd-unary` sha256 `28632921` was built from the same tree with the
+one-line `sdk.NewClient` constructor patch (raw
+`unary-constructor.patch`). Both use Go 1.27.2, the stage/plugin build above,
+and `churnbench` sha256 `9164ba75`. Order: stream, unary, unary, stream over
+TCP.
+
+**Method.** `ci/bench-churn.py`: 1,000,000 resident sessions, 65,536 finite
+cohort, 16 traffic/report probes, 30-second offers, all seven modes at 1,000,
+10,000 and 100,000 cycles/s. UPFD CPU 4, BESS control CPU 6, worker CPU 8,
+driver CPUs 10-11; `GOMAXPROCS=1`, `GOGC=25`; caps 3,000/5,300/7,872 MiB and
+131,072 buffers. Host load average (1 min) ranged 3.04-7.71 across cells; AC
+online, turbo disabled, balanced profile. All four campaigns have
+`complete=true` and 21 rows; bessd and upfd exited 0 (driver 143 is the
+harness stopping the driver). Every cell reconciled to 1,000,000 sessions
+with zero pending or uncertain; each arm acknowledged every report it logged
+(5,308 / 5,190 / 5,252 / 5,433 reports and acknowledgements) and carried
+22.1-23.2M report packets. No OOM or max events; cgroup peaks: bessd
+2.50-2.53 GiB, upfd 2.37-2.79 GiB, driver 0.12-0.13 GiB. All 1K cells held
+the offer; all 10K cells had zero transport timeouts; all 100K cells were
+overloaded in every arm.
+
+| Phase | Stream median/s | Unary median/s | Unary vs stream | Stream p99 ms | Unary p99 ms |
+|---|---:|---:|---:|---:|---:|
+| `far-1000` | 1000 | 999 | -0.0% | 11.23 | 34.39 |
+| `far-10000` | 8064 | 7518 | -6.8% | 161.46 | 174.51 |
+| `far-100000` | 149 | 158 | +6.1% | 4143.64 | 3840.81 |
+| `pdr-1000` | 999 | 999 | +0.0% | 9.72 | 33.16 |
+| `pdr-10000` | 6987 | 6493 | -7.1% | 172.70 | 189.21 |
+| `pdr-100000` | 188 | 153 | -18.5% | 4033.13 | 3960.61 |
+| `qer-1000` | 999 | 999 | -0.0% | 8.82 | 42.53 |
+| `qer-10000` | 7966 | 6076 | -23.7% | 152.25 | 219.73 |
+| `qer-100000` | 163 | 173 | +5.6% | 3886.76 | 4095.45 |
+| `urr-1000` | 999 | 1000 | +0.0% | 0.96 | 0.78 |
+| `urr-10000` | 9993 | 9993 | +0.0% | 11.50 | 13.65 |
+| `urr-100000` | 11520 | 11111 | -3.6% | 286.75 | 317.37 |
+| `replace-1000` | 999 | 999 | -0.0% | 12.73 | 52.09 |
+| `replace-10000` | 3587 | 2333 | -35.0% | 254.94 | 326.03 |
+| `replace-100000` | 338 | 255 | -24.5% | 2871.07 | 3042.79 |
+| `establish-1000` | 999 | 999 | -0.0% | 7.85 | 36.87 |
+| `establish-10000` | 8150 | 6120 | -24.9% | 146.91 | 180.71 |
+| `establish-100000` | 4773 | 4110 | -13.9% | 294.35 | 206.51 |
+| `delete-1000` | 999 | 999 | +0.0% | 6.68 | 42.49 |
+| `delete-10000` | 9671 | 8728 | -9.8% | 79.65 | 151.79 |
+| `delete-100000` | 2971 | 1586 | -46.6% | 387.73 | 603.77 |
+
+**Reading.** Persistent streams stay UPFD's constructor. At 10K, unary is
+6.8-35.0% slower in six of seven modes (URR is equal), and at 1K both hold
+the offer. The 100K cells are overloaded and mixed (-46.6% to +6.1%), so they
+give no capacity claim. Across all 21 cells, median unary-vs-stream is
+-3.6% and 6 of 21 cells favor unary. p99 values are medians of each arm's
+two runs. Raw: `build/run/abba-unary-20261225` (`summary.json`, per-arm
+`campaign.json`); unary patch:
+`build/run/abba-unary-20261225/unary-constructor.patch`.
