@@ -5010,7 +5010,7 @@ applied receipts, and observed `commit_ack_latency.samples` is 5,000 in all
 
 **Reading.** Observer wall/op versus the mean of its two surrounding plain
 arms has median -0.86%, range -13.71% to +5.32%, and 7 of 20 cells positive.
-Plain-before/plain-after spread reaches 11.2 µs in one cell (TCP W8 1 stage:
+Plain-before/plain-after spread reaches 11.1 µs in one cell (TCP W8 1 stage:
 34.0 vs 45.2 µs) and the single bracket does not isolate clock cost from
 run/phase variability. Keep the p50/p99 values as diagnostic closed-loop
 caller latency; do not subtract an assumed observer constant, and do not
@@ -5029,7 +5029,8 @@ and `churnbench` sha256 `9164ba75`. Order: stream, unary, unary, stream over
 TCP.
 
 **Method.** `ci/bench-churn.py`: 1,000,000 resident sessions, 65,536 finite
-cohort, 16 traffic/report probes, 30-second offers, all seven modes at 1,000,
+cohort, 16 traffic/report probes, 30-second offers (establish/delete at
+10K/100K are cohort-bounded: 6.55 s and 0.66 s), all seven modes at 1,000,
 10,000 and 100,000 cycles/s. UPFD CPU 4, BESS control CPU 6, worker CPU 8,
 driver CPUs 10-11; `GOMAXPROCS=1`, `GOGC=25`; caps 3,000/5,300/7,872 MiB and
 131,072 buffers. Host load average (1 min) ranged 3.04-7.71 across cells; AC
@@ -5039,7 +5040,7 @@ harness stopping the driver). Every cell reconciled to 1,000,000 sessions
 with zero pending or uncertain; each arm acknowledged every report it logged
 (5,308 / 5,190 / 5,252 / 5,433 reports and acknowledgements) and carried
 22.1-23.2M report packets. No OOM or max events; cgroup peaks: bessd
-2.50-2.53 GiB, upfd 2.37-2.79 GiB, driver 0.12-0.13 GiB. All 1K cells held
+2.44-2.47 GiB, upfd 2.31-2.72 GiB, driver 0.11-0.13 GiB. All 1K cells held
 the offer; all 10K cells had zero transport timeouts; all 100K cells were
 overloaded in every arm.
 
@@ -5068,10 +5069,12 @@ overloaded in every arm.
 | `delete-100000` | 2971 | 1586 | -46.6% | 387.73 | 603.77 |
 
 **Reading.** Persistent streams stay UPFD's constructor. At 10K, unary is
-6.8-35.0% slower in six of seven modes (URR is equal), and at 1K both hold
-the offer. The 100K cells are overloaded and mixed (-46.6% to +6.1%), so they
-give no capacity claim. Across all 21 cells, median unary-vs-stream is
--3.6% and 6 of 21 cells favor unary. p99 values are medians of each arm's
-two runs. Raw: `build/run/abba-unary-20261225` (`summary.json`, per-arm
-`campaign.json`); unary patch:
-`build/run/abba-unary-20261225/unary-constructor.patch`.
+6.8-35.0% slower in six of seven modes (URR is equal); the establish and
+delete cells in that range are cohort-bounded 6.55-second windows, and the
+1K cells hold the offer. The 100K cells are overloaded and mixed (-46.6% to
++6.1%), and establish/delete are short 0.70-0.90 s windows including drain, so
+they give no capacity claim. Across all 21 cells, median unary-vs-stream is
+-3.6%; 6 of 21 favor unary, four of them within +0.03% (ties). p99 values
+are medians of each arm's two runs. Raw:
+`build/run/abba-unary-20261225` (`summary.json`, per-arm `campaign.json`);
+unary patch: `build/run/abba-unary-20261225/unary-constructor.patch`.
