@@ -2417,9 +2417,9 @@ floor: 69.5 server mallocs and 14.8 us at 8 stages batched). Raw:
 earlier client-CPU-only `three-way-uds-plain`, consistent);
 `sources.sha256` lists the schema, server, client and build-script hashes.
 
-Still required: offered-arrival queue tails, bounded windows 2/4 and
-cancellation/lock contention. The 2026-12-25 entries below record the current
-plain-controlled gRPC profiles, the closed-loop bracketed acknowledgement tails
+Still required: offered-arrival queue tails and cancellation/lock contention.
+The 2026-12-25 entries below record the current plain-controlled gRPC
+profiles, bounded windows 1/2/4/8 plain and bracketed acknowledgement tails,
 and the UPFD unary/stream ABBA with loaded packets, reporting and
 reconciliation; native idle regression gates are closed above. No loss-free
 1K/10K/100K N4 rating or universal asynchronous-gRPC win follows.
@@ -2435,8 +2435,9 @@ reopen them as pending work.
    acknowledgement tails are recorded in the 2026-12-25 entry below; persistent
    streams stay UPFD's constructor and unary is not adopted. The TCP/UDS
    W1/2/4/8/16/32/64 sweep and buffer trials above are complete; default buffers
-   stay. Still open from this item: offered-arrival queue tails,
-   cancellation/lock contention and bounded windows 2/4. The current profile
+   stay. Still open from this item: offered-arrival queue tails and
+   cancellation/lock contention. Bounded windows 1/2/4/8 plain and bracketed
+   tails are recorded in the 2026-12-25 entries below. The current profile
    exposed per-transaction C++ request-ID construction/formatting; BESS #221
    (merged 5628b904) removed it, with evidence in the 2026-12-25 request-ID
    entry below.
@@ -5017,9 +5018,88 @@ Plain-before/plain-after spread reaches 11.1 µs in one cell (TCP W8 1 stage:
 34.0 vs 45.2 µs) and the single bracket does not isolate clock cost from
 run/phase variability. Keep the p50/p99 values as diagnostic closed-loop
 caller latency; do not subtract an assumed observer constant, and do not
-read them as offered-arrival queue tails. Raw:
-`build/run/grpc-ack-brackets-20261225` (`method.json`, `summary.json`,
+read them as offered-arrival queue tails. Raw: `build/run/grpc-ack-brackets-20261225` (`method.json`, `summary.json`,
 and per-arm `record.json`).
+
+### Bounded windows 2/4 and plain unary/stream comparison (Go SDK stage fixture)
+
+**Method.** Same vendored stage and `bessbench` as above (bessd `1d91e976`,
+`bessbench` `85ac3e7f`). Each arm starts a fresh, worker-free bessd, installs
+all eight ExactMatch modules, seeds 1,024 entries per table, and runs spread
+keys in encoded mode over stage prefixes 1, 2, 3, 4 and 8 with 5,000
+transactions per block. Two sequential campaigns ran on the same host:
+
+- **Plain unary/stream.** Three unary/stream/stream/unary ABBA brackets per
+  transport and window (TCP and UDS, W2 and W4), with persistent leases equal
+  to the bounded callers for the stream arms; 48 fresh-daemon arms. Each cell
+  has six paired Commit wall/op ratios (two adjacent pairs per bracket).
+- **Bracketed acknowledgement tails.** Fresh-daemon plain-before, observed
+  (`-stage-measure-acks`) and plain-after arms for TCP and UDS at W2 and W4;
+  12 arms, with the observed arm alone adding per-Commit clocks.
+
+Client CPU 4 (`GOMAXPROCS=1`, `GOGC=100`, `GOMEMLIMIT=448MiB`), daemon CPU 6;
+512 MiB client and 600 MiB daemon scopes with no swap. AC connected and turbo
+disabled throughout. Host load (1-minute) ranged 3.4-5.52 and CPU pressure
+`some avg10` 4.09-29.7% during the plain campaign, and 1.36-4.57 and 0.0-26.9%
+during the bracketed campaign. The host was not quiet; this is one campaign,
+not an isolated rating. All 60 arms exited 0; every Commit and combined block
+recorded 5,000 transactions and passed per-transaction receipt checks, and all
+20 observed cells have 5,000 samples.
+
+**Plain unary/stream.** Median paired Commit wall/op reduction; positive means
+persistent streams are faster. Every one of the 20 cells favored streams in
+all 6 of 6 pairs.
+
+| Stages | TCP W2 | TCP W4 | UDS W2 | UDS W4 |
+|---|---:|---:|---:|---:|
+| 1 | 32.1% | 36.7% | 36.1% | 37.0% |
+| 2 | 32.4% | 38.3% | 34.5% | 39.0% |
+| 3 | 37.7% | 38.1% | 34.8% | 40.4% |
+| 4 | 35.5% | 38.4% | 35.1% | 39.9% |
+| 8 | 31.9% | 34.6% | 34.6% | 35.7% |
+
+Absolute median Commit wall/op was 65.3-108.8 us for unary and 41.1-73.8 us
+for streams across these cells; client CPU reductions were 21.6-40.3% (6/6
+pairs in every cell). These are inverse-throughput figures, not acknowledgement
+latency.
+
+**Bracketed acknowledgement tails.**
+
+| Transport | Window | Stages | Plain before µs | Plain after µs | Observed µs | Observer vs bracket | Commit p50 µs | Commit p99 µs | Combined p99 µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| TCP | 2 | 1 | 57.5 | 56.3 | 53.3 | -6.26% | 87.4 | 568.4 | 444.0 |
+| TCP | 2 | 2 | 56.3 | 56.3 | 56.7 | +0.75% | 94.3 | 528.1 | 513.5 |
+| TCP | 2 | 3 | 58.3 | 56.2 | 58.6 | +2.42% | 100.0 | 473.8 | 518.4 |
+| TCP | 2 | 4 | 60.0 | 59.1 | 63.4 | +6.47% | 103.7 | 673.9 | 634.4 |
+| TCP | 2 | 8 | 80.8 | 76.3 | 79.5 | +1.19% | 133.3 | 968.6 | 1095.3 |
+| TCP | 4 | 1 | 46.8 | 44.0 | 45.1 | -0.64% | 137.2 | 968.1 | 1010.5 |
+| TCP | 4 | 2 | 44.6 | 45.7 | 51.6 | +14.35% | 151.3 | 1152.0 | 571.3 |
+| TCP | 4 | 3 | 50.8 | 49.3 | 48.2 | -3.74% | 157.0 | 847.4 | 1269.9 |
+| TCP | 4 | 4 | 48.2 | 50.8 | 50.5 | +2.03% | 169.1 | 740.3 | 1120.0 |
+| TCP | 4 | 8 | 61.6 | 61.9 | 64.1 | +3.84% | 225.3 | 1027.7 | 695.8 |
+| UDS | 2 | 1 | 50.9 | 50.6 | 54.6 | +7.60% | 84.5 | 756.0 | 301.1 |
+| UDS | 2 | 2 | 58.8 | 52.3 | 58.1 | +4.72% | 89.5 | 910.4 | 463.9 |
+| UDS | 2 | 3 | 52.5 | 53.5 | 54.9 | +3.57% | 93.5 | 558.8 | 811.6 |
+| UDS | 2 | 4 | 56.1 | 62.8 | 56.4 | -5.13% | 99.2 | 415.7 | 689.7 |
+| UDS | 2 | 8 | 64.3 | 67.3 | 63.4 | -3.64% | 113.5 | 443.9 | 454.4 |
+| UDS | 4 | 1 | 39.8 | 42.4 | 42.2 | +2.76% | 132.7 | 851.4 | 834.9 |
+| UDS | 4 | 2 | 42.4 | 41.7 | 44.2 | +5.04% | 142.8 | 933.2 | 661.6 |
+| UDS | 4 | 3 | 43.8 | 52.0 | 46.8 | -2.34% | 148.2 | 1023.6 | 681.4 |
+| UDS | 4 | 4 | 51.8 | 58.3 | 49.5 | -9.98% | 160.2 | 839.4 | 1268.8 |
+| UDS | 4 | 8 | 60.2 | 57.3 | 57.1 | -2.76% | 200.4 | 935.8 | 904.8 |
+
+**Reading.** Observer wall/op versus the mean of its two surrounding plain
+arms has median +1.61%, range -9.98% to +14.35%, and 12 of 20 cells positive;
+plain-before/plain-after spread reaches 8.14 µs (median 2.35 µs). The single
+bracket does not isolate clock cost from run/phase variability. Keep p50/p99
+as diagnostic closed-loop caller latency; they include SDK retries and
+individual-receipt validation, exclude combined build work from the clocks,
+and do not measure an offered-arrival N4 queue. W2/W4 complete the bounded set
+next to W1/W8 above; offered-arrival queue tails and cancellation/control-lock
+contention remain open. Raw: `build/run/grpc-unary-stream-w24-20261225-r2`
+(`method.json`, `summary.json`, per-arm `record.json`) and
+`build/run/grpc-ack-brackets-w24-20261225` (`method.json`, `summary.json`,
+per-arm `record.json`).
 
 ### UPFD unary vs persistent-stream 1M-session ABBA
 
@@ -5141,8 +5221,8 @@ sum them as exclusive buckets. Unresolved libc/native frames remain.
   `Mutex::lock` 6.82%, `Mutex::unlock` 3.23%, `malloc` 3.35%.
 
 The plain controls close the current-profile gate for these two configurations.
-They do not measure offered-arrival queue tails, bounded windows 2/4, or
-cancellation/control-lock contention. Portable record:
+They do not measure offered-arrival queue tails or cancellation/control-lock
+contention; bounded windows 1/2/4/8 are recorded above. Portable record:
 [performance-grpc-profiles-20261225.json](performance-grpc-profiles-20261225.json).
 Raw: `build/run/grpc-current-profiles-20261225` (`method.json`, per-arm
 `record.json`, `host.jsonl`, perf data and inclusive/flat reports).
