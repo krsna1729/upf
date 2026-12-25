@@ -5279,16 +5279,22 @@ cycles/s (`far`), UPFD CPU 4 (`GOMAXPROCS=1`), BESS control CPU 6, worker CPU
 `ci/trace-transactions.py` joined 4,482 requests of 4,498 sender frames (16
 skipped duplicate or incomplete client attempts), with zero perf loss, zero
 out-of-order records, one clock anchor, zero clock drift, and one-transaction
-frames. The cell completed: 300,000 scheduled/sent, 223,014 accepted, 76,986
-refused (cause 75), zero timeouts; all 288 reports were acknowledged.
-Population was 1,000,000 before and after. Host 1-minute load was 5.16-5.35;
-the lane peak was 4.09 GiB with no OOM.
+frames. These are diagnostic-build timings with the recorder on; the traced
+second completed 4,489 commits/s
+against a 7,404/s cell average. The cell completed: 300,000 scheduled/sent,
+223,014 accepted, 76,986 refused (cause 75), zero timeouts; all 288 reports
+were acknowledged. Population was 1,000,000 before and after. Host 1-minute
+load was 5.16-5.52 during the traced cell; the lane peak was 4.09 GiB with no
+OOM.
 
 | Phase | p50 µs | p90 µs | p99 µs | max µs |
 |---|---:|---:|---:|---:|
 | `wait_for_control_lock` | 1.11 | 261.39 | 577.05 | 7331.69 |
 | `apply` | 32.72 | 119.72 | 257.72 | 7188.80 |
 | `frame_read -> lock_request` | 1.09 | 1.54 | 49.50 | 317.85 |
+
+Percentiles are nearest-rank over the 4,482 joined rows; `quality.json` reports
+upper medians (`apply` p50 32.73 µs).
 
 **Reading.** Lock wait is short at the median but tailed: 1,223 of 4,482
 requests (27.3%) waited more than 100 µs, 39 (0.87%) more than 1 ms, and none
