@@ -1,0 +1,345 @@
+{
+  "schema": "upf-performance-grpc-current-profiles-v1",
+  "date": "2026-12-25",
+  "build": {
+    "bess_commit": "a2f2bd4c14de4961123c2a33f5683cdfc7d59243",
+    "bessd_sha256": "1d91e976d86a3fc02313eeb2ceab3dc2683df972033ff9f1a7ff469adbd13545",
+    "go_bench_sha256": "85ac3e7f8b0b2c333d204bc6b8c304b21720b40446a43966a7fb58a72214fb4c",
+    "cpp_bench_sha256": "ffbd83ee05f0bc86e11695e7cc30b6cb87f808aa6dd130c7b2ce74d3e355e349",
+    "library_sha256": "2c67def1c4caa670b867b72c32b58b8278e2507af3dbf4b753ffae49a9babf65"
+  },
+  "method": {
+    "shape": "8 distinct modified of 8 resident stages, 1024 keys/table, spread, encoded, 65536 accepted/block; Go W8/8 leases, C++ W1/1 lease; UDS",
+    "observer": "plain/sample/plain per language; 99Hz user cycles; Go client FP, C++ client and server DWARF 8192; no per-call clocks; host sampled at 1Hz",
+    "topology": "clientCPU4 GOMAXPROCS1, nativeCPU6, workerCore2, recorders 0-3/13-19; affinity not isolation",
+    "budgets": "512MiB native allocator / 600MiB daemon scope; 512MiB client / 448MiB Go; 192MiB native recorder, no swap",
+    "bessd_sha256": "1d91e976d86a3fc02313eeb2ceab3dc2683df972033ff9f1a7ff469adbd13545",
+    "go_bench_sha256": "85ac3e7f8b0b2c333d204bc6b8c304b21720b40446a43966a7fb58a72214fb4c",
+    "cpp_bench_sha256": "ffbd83ee05f0bc86e11695e7cc30b6cb87f808aa6dd130c7b2ce74d3e355e349",
+    "library_sha256": "2c67def1c4caa670b867b72c32b58b8278e2507af3dbf4b753ffae49a9babf65",
+    "bess_stage_commit": "a2f2bd4c14de4961123c2a33f5683cdfc7d59243"
+  },
+  "host": {
+    "samples_1hz": 53,
+    "load_average_1m_min": 3.470703125,
+    "load_average_1m_max": 5.05126953125,
+    "ac_online": [
+      "1"
+    ],
+    "no_turbo": [
+      "1"
+    ],
+    "platform_profile": [
+      "balanced"
+    ],
+    "cpu_pressure_some_max_avg10_pct": 37.98,
+    "cpu_pressure_full_max_avg10_pct": 0.0
+  },
+  "arms": {
+    "go": {
+      "window": 8,
+      "leases": 8,
+      "arms": {
+        "plain-before": {
+          "build_wall_us": 4.074710052490234,
+          "build_client_cpu_us": 4.051971435546875,
+          "commit_wall_us": 55.79762397766113,
+          "commit_client_cpu_us": 19.540206909179688,
+          "combined_wall_us": 59.872334030151364,
+          "combined_client_cpu_us": 23.592178344726562,
+          "transactions": 65536,
+          "bessd_returncode": 0,
+          "client_perf_sha256": null,
+          "server_perf_sha256": null
+        },
+        "sampled": {
+          "build_wall_us": 3.8632015991210937,
+          "build_client_cpu_us": 3.83709716796875,
+          "commit_wall_us": 67.27378112792968,
+          "commit_client_cpu_us": 20.992630004882812,
+          "combined_wall_us": 71.13698272705078,
+          "combined_client_cpu_us": 24.829727172851562,
+          "transactions": 65536,
+          "bessd_returncode": 0,
+          "client_perf_sha256": "8691d55cb74d4caeab95cb6486bcbe8882368c4090bda85dcc760aea5ba41a1d",
+          "server_perf_sha256": "40859e5b1793ab91a303427a104adec9f7145b1d00594a8555619050bb11eb33"
+        },
+        "plain-after": {
+          "build_wall_us": 3.617561096191406,
+          "build_client_cpu_us": 3.5948944091796875,
+          "commit_wall_us": 54.47477589416504,
+          "commit_client_cpu_us": 19.60223388671875,
+          "combined_wall_us": 58.09233699035644,
+          "combined_client_cpu_us": 23.197128295898438,
+          "transactions": 65536,
+          "bessd_returncode": 0,
+          "client_perf_sha256": null,
+          "server_perf_sha256": null
+        }
+      },
+      "observer_overhead_pct": {
+        "commit_wall_pct": 22.01,
+        "combined_wall_pct": 20.61,
+        "commit_client_cpu_pct": 7.26
+      }
+    },
+    "cpp": {
+      "window": 1,
+      "leases": 1,
+      "arms": {
+        "plain-before": {
+          "wall_us": 118.885,
+          "client_cpu_us": 71.0277,
+          "daemon_cpu_us": 74.46289999999999,
+          "accepted": 65536,
+          "bessd_returncode": 0,
+          "client_perf_sha256": null,
+          "server_perf_sha256": null
+        },
+        "sampled": {
+          "wall_us": 141.983,
+          "client_cpu_us": 84.51010000000001,
+          "daemon_cpu_us": 101.013,
+          "accepted": 65536,
+          "bessd_returncode": 0,
+          "client_perf_sha256": "a3b4faaff4eec41c95f8bc280e89c0618a7a2dc882c3fc5c7c11775c44fc5b0b",
+          "server_perf_sha256": "87c6f4748aab18255dc9e32dd5d7a91f326008fca804c69abe784dcac3eb55b3"
+        },
+        "plain-after": {
+          "wall_us": 115.686,
+          "client_cpu_us": 70.862,
+          "daemon_cpu_us": 73.7,
+          "accepted": 65536,
+          "bessd_returncode": 0,
+          "client_perf_sha256": null,
+          "server_perf_sha256": null
+        }
+      },
+      "observer_overhead_pct": {
+        "wall_pct": 21.06,
+        "client_cpu_pct": 19.12,
+        "daemon_cpu_pct": 36.35
+      }
+    }
+  },
+  "perf": {
+    "event": "cpu_core/cycles/u",
+    "frequency_hz": 99,
+    "call_graph": {
+      "go-client": "fp",
+      "cpp-client": "dwarf,8192",
+      "server": "dwarf,8192"
+    },
+    "counts": {
+      "go-client": {
+        "samples": 412,
+        "lost": 0
+      },
+      "go-server": {
+        "samples": 886,
+        "lost": 0
+      },
+      "cpp-client": {
+        "samples": 487,
+        "lost": 0
+      },
+      "cpp-server": {
+        "samples": 506,
+        "lost": 0
+      }
+    },
+    "diagnostic_inclusive_frames": {
+      "go-client": {
+        "gc_bg_mark_worker": {
+          "inclusive_pct": 14.94,
+          "self_pct": 0.0,
+          "samples_self": 0,
+          "symbol": "runtime.gcBgMarkWorker"
+        },
+        "mallocgc": {
+          "inclusive_pct": 9.9,
+          "self_pct": 0.91,
+          "samples_self": 4,
+          "symbol": "runtime.mallocgc"
+        },
+        "transaction_streams_apply": {
+          "inclusive_pct": 40.72,
+          "self_pct": 0.0,
+          "samples_self": 0,
+          "symbol": "github.com/krsna1729/bess/sdk/go/bess.(*transactionStreams).apply"
+        },
+        "protobuf_marshal": {
+          "inclusive_pct": 12.18,
+          "self_pct": 0.21,
+          "samples_self": 1,
+          "symbol": "google.golang.org/protobuf/proto.MarshalOptions.marshal"
+        },
+        "grpc_recvmsg": {
+          "inclusive_pct": 12.02,
+          "self_pct": 0.0,
+          "samples_self": 0,
+          "symbol": "google.golang.org/grpc.(*clientStream).RecvMsg"
+        },
+        "channel_codec_unmarshal": {
+          "inclusive_pct": 7.46,
+          "self_pct": 0.3,
+          "samples_self": 1,
+          "symbol": "github.com/krsna1729/bess/sdk/go/bess.(*channelCodec).Unmarshal"
+        },
+        "typeURL": {
+          "inclusive_pct": 2.18,
+          "self_pct": 1.44,
+          "samples_self": 5,
+          "symbol": "github.com/krsna1729/bess/sdk/go/bess.typeURL"
+        }
+      },
+      "go-server": {
+        "transaction_channel": {
+          "inclusive_pct": 25.32,
+          "self_pct": 0.21,
+          "samples_self": 1,
+          "symbol": "bess::control::ControlV2Service::TransactionChannel(grpc::ServerContext*, grpc::ServerReaderWriter<bess::pb::v2::TransactionChannelResponse, bess::pb::v2::TransactionChannelRequest>*)"
+        },
+        "work_stealing_step": {
+          "inclusive_pct": 24.03,
+          "self_pct": 0.14,
+          "samples_self": 3,
+          "symbol": "grpc_event_engine::experimental::WorkStealingThreadPool::ThreadState::Step()"
+        },
+        "apply_transaction": {
+          "inclusive_pct": 22.31,
+          "self_pct": 5.2,
+          "samples_self": 22,
+          "symbol": "bess::control::DataplaneTransactions::Apply(bess::pb::v2::ApplyTransactionRequest const&, bess::dataplane::TransactionEngine::OnBusy)"
+        },
+        "execctx_flush": {
+          "inclusive_pct": 19.81,
+          "self_pct": 0.26,
+          "samples_self": 6,
+          "symbol": "grpc_core::ExecCtx::Flush()"
+        },
+        "protobuf_tc_parser": {
+          "inclusive_pct": 11.96,
+          "self_pct": 0.27,
+          "samples_self": 1,
+          "symbol": "google::protobuf::internal::TcParser::FastMtR1(google::protobuf::MessageLite*, char const*, google::protobuf::internal::ParseContext*, google::protobuf::internal::TcFieldData, google::protobuf::internal::TcParseTableBase const*, unsigned long)"
+        },
+        "operator_new": {
+          "inclusive_pct": 10.72,
+          "self_pct": 0.24,
+          "samples_self": 2,
+          "symbol": "operator new(unsigned long)"
+        }
+      },
+      "cpp-client": {
+        "work_stealing_step": {
+          "inclusive_pct": 41.6,
+          "self_pct": 0.76,
+          "samples_self": 4,
+          "symbol": "grpc_event_engine::experimental::WorkStealingThreadPool::ThreadState::Step()"
+        },
+        "execctx_flush": {
+          "inclusive_pct": 20.63,
+          "self_pct": 0.13,
+          "samples_self": 1,
+          "symbol": "grpc_core::ExecCtx::Flush()"
+        },
+        "posix_handle_read": {
+          "inclusive_pct": 18.08,
+          "self_pct": 0.31,
+          "samples_self": 1,
+          "symbol": "grpc_event_engine::experimental::PosixEndpointImpl::HandleRead(absl::lts_20260817::Status)"
+        },
+        "operator_new": {
+          "inclusive_pct": 12.7,
+          "self_pct": 0.62,
+          "samples_self": 3,
+          "symbol": "operator new(unsigned long)"
+        },
+        "absl_mutex_lock": {
+          "inclusive_pct": 9.39,
+          "self_pct": 9.39,
+          "samples_self": 46,
+          "symbol": "absl::lts_20260817::Mutex::lock()"
+        },
+        "random_device_init": {
+          "inclusive_pct": 3.73,
+          "self_pct": 3.73,
+          "samples_self": 18,
+          "symbol": "std::random_device::_M_init(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)"
+        },
+        "lease_wait": {
+          "inclusive_pct": 7.53,
+          "self_pct": 0.0,
+          "samples_self": 0,
+          "symbol": "bess::sdk::TransactionStreamPool::Lease::Wait(std::chrono::time_point<std::chrono::_V2::system_clock, std::chrono::duration<long, std::ratio<1l, 1000000000l> > >)"
+        },
+        "protobuf_arena_any_copy": {
+          "inclusive_pct": 6.47,
+          "self_pct": 0.0,
+          "samples_self": 0,
+          "symbol": "void* google::protobuf::Arena::CopyConstruct<google::protobuf::Any>(google::protobuf::Arena*, void const*)"
+        }
+      },
+      "cpp-server": {
+        "work_stealing_body": {
+          "inclusive_pct": 39.0,
+          "self_pct": 0.23,
+          "samples_self": 3,
+          "symbol": "grpc_event_engine::experimental::WorkStealingThreadPool::ThreadState::ThreadBody()"
+        },
+        "transaction_channel": {
+          "inclusive_pct": 28.4,
+          "self_pct": 0.0,
+          "samples_self": 0,
+          "symbol": "bess::control::ControlV2Service::TransactionChannel(grpc::ServerContext*, grpc::ServerReaderWriter<bess::pb::v2::TransactionChannelResponse, bess::pb::v2::TransactionChannelRequest>*)"
+        },
+        "execctx_flush": {
+          "inclusive_pct": 20.87,
+          "self_pct": 0.86,
+          "samples_self": 2,
+          "symbol": "grpc_core::ExecCtx::Flush()"
+        },
+        "posix_handle_read": {
+          "inclusive_pct": 19.04,
+          "self_pct": 0.23,
+          "samples_self": 2,
+          "symbol": "grpc_event_engine::experimental::PosixEndpointImpl::HandleRead(absl::lts_20260817::Status)"
+        },
+        "apply_transaction": {
+          "inclusive_pct": 18.65,
+          "self_pct": 4.29,
+          "samples_self": 8,
+          "symbol": "bess::control::DataplaneTransactions::Apply(bess::pb::v2::ApplyTransactionRequest const&, bess::dataplane::TransactionEngine::OnBusy)"
+        },
+        "absl_mutex_lock": {
+          "inclusive_pct": 6.82,
+          "self_pct": 6.82,
+          "samples_self": 61,
+          "symbol": "absl::lts_20260817::Mutex::lock()"
+        },
+        "malloc": {
+          "inclusive_pct": 3.35,
+          "self_pct": 3.35,
+          "samples_self": 8,
+          "symbol": "malloc"
+        }
+      }
+    }
+  },
+  "validation": {
+    "accepted_transactions_per_arm": 65536,
+    "stages": 8,
+    "resident_per_stage": 1024,
+    "entries": 8192,
+    "all_clients_exit_zero": true,
+    "all_bessd_exit_zero": true,
+    "raw_evidence": "build/run/grpc-current-profiles-20261225"
+  },
+  "findings": [
+    "Observer arms add about 21 percent wall time to both clients; use profiles to locate work only.",
+    "C++ client still builds std::random_device per transaction; 3.73% leaf cycles in _M_init (BESS sdk/cpp/src/client.cc:180), contradicting the earlier documented thread-local cut.",
+    "Go client cost is split across GC marking/scanning (14.94% inclusive; 8.97% tryDeferToSpanScan leaf), protobuf marshal (12.18%), gRPC RecvMsg (12.02%) and channel-codec unmarshal (7.46%).",
+    "Native server cost is dominated by EventEngine work stealing, protobuf parsing, allocation and ApplyTransaction; mutex symbols are visible and must not be summed as exclusive RPC cost."
+  ]
+}
