@@ -2417,12 +2417,13 @@ floor: 69.5 server mallocs and 14.8 us at 8 stages batched). Raw:
 earlier client-CPU-only `three-way-uds-plain`, consistent);
 `sources.sha256` lists the schema, server, client and build-script hashes.
 
-Still required: offered-arrival queue tails and cancellation/lock contention.
+Still required: offered-arrival queue tails and cancellation under load.
 The 2026-12-25 entries below record the current plain-controlled gRPC
 profiles, bounded windows 1/2/4/8 plain and bracketed acknowledgement tails,
 and the UPFD unary/stream ABBA with loaded packets, reporting and
-reconciliation; native idle regression gates are closed above. No loss-free
-1K/10K/100K N4 rating or universal asynchronous-gRPC win follows.
+reconciliation; the 2026-12-26 trace entry records control-lock contention
+under far-10000 load. Native idle regression gates are closed above. No
+loss-free 1K/10K/100K N4 rating or universal asynchronous-gRPC win follows.
 
 ### Next changes, in order
 
@@ -2436,8 +2437,9 @@ reopen them as pending work.
    streams stay UPFD's constructor and unary is not adopted. The TCP/UDS
    W1/2/4/8/16/32/64 sweep and buffer trials above are complete; default buffers
    stay. Still open from this item: offered-arrival queue tails and
-   cancellation/lock contention. Bounded windows 1/2/4/8 plain and bracketed
-   tails are recorded in the 2026-12-25 entries below. The current profile
+   cancellation under load. Bounded windows 1/2/4/8 plain and bracketed tails
+   are recorded in the 2026-12-25 entries below, and control-lock contention
+   under far-10000 load in the 2026-12-26 trace entry. The current profile
    exposed per-transaction C++ request-ID construction/formatting; BESS #221
    (merged 5628b904) removed it, with evidence in the 2026-12-25 request-ID
    entry below.
@@ -5018,7 +5020,8 @@ Plain-before/plain-after spread reaches 11.1 µs in one cell (TCP W8 1 stage:
 34.0 vs 45.2 µs) and the single bracket does not isolate clock cost from
 run/phase variability. Keep the p50/p99 values as diagnostic closed-loop
 caller latency; do not subtract an assumed observer constant, and do not
-read them as offered-arrival queue tails. Raw: `build/run/grpc-ack-brackets-20261225` (`method.json`, `summary.json`,
+read them as offered-arrival queue tails. Raw:
+`build/run/grpc-ack-brackets-20261225` (`method.json`, `summary.json`,
 and per-arm `record.json`).
 
 ### Bounded windows 2/4 and plain unary/stream comparison (Go SDK stage fixture)
@@ -5059,9 +5062,9 @@ all 6 of 6 pairs.
 | 8 | 31.9% | 34.6% | 34.6% | 35.7% |
 
 Absolute median Commit wall/op was 65.3-108.8 us for unary and 41.1-73.8 us
-for streams across these cells; client CPU reductions were 21.6-40.3% (6/6
-pairs in every cell). These are inverse-throughput figures, not acknowledgement
-latency.
+for streams across these cells; per-cell median client CPU reductions were
+21.6-40.3% (6/6 pairs in every cell). These are inverse-throughput figures,
+not acknowledgement latency.
 
 **Bracketed acknowledgement tails.**
 
@@ -5095,8 +5098,9 @@ bracket does not isolate clock cost from run/phase variability. Keep p50/p99
 as diagnostic closed-loop caller latency; they include SDK retries and
 individual-receipt validation, exclude combined build work from the clocks,
 and do not measure an offered-arrival N4 queue. W2/W4 complete the bounded set
-next to W1/W8 above; offered-arrival queue tails and cancellation/control-lock
-contention remain open. Raw: `build/run/grpc-unary-stream-w24-20261225-r2`
+next to W1/W8 above; offered-arrival queue tails and cancellation under load
+remain open (control-lock contention is recorded in the 2026-12-26 trace
+entry below). Raw: `build/run/grpc-unary-stream-w24-20261225-r2`
 (`method.json`, `summary.json`, per-arm `record.json`) and
 `build/run/grpc-ack-brackets-w24-20261225` (`method.json`, `summary.json`,
 per-arm `record.json`).
@@ -5221,8 +5225,9 @@ sum them as exclusive buckets. Unresolved libc/native frames remain.
   `Mutex::lock` 6.82%, `Mutex::unlock` 3.23%, `malloc` 3.35%.
 
 The plain controls close the current-profile gate for these two configurations.
-They do not measure offered-arrival queue tails or cancellation/control-lock
-contention; bounded windows 1/2/4/8 are recorded above. Portable record:
+They do not measure offered-arrival queue tails or cancellation under load;
+bounded windows 1/2/4/8 and control-lock contention are recorded in this file.
+Portable record:
 [performance-grpc-profiles-20261225.json](performance-grpc-profiles-20261225.json).
 Raw: `build/run/grpc-current-profiles-20261225` (`method.json`, per-arm
 `record.json`, `host.jsonl`, perf data and inclusive/flat reports).
@@ -5254,3 +5259,44 @@ checks uniqueness, 32 characters and lowercase hex; it also passes with the
 old baseline library, and `sdk_cpp_client_test` passes 49/49 on the change.
 Raw: `build/run/abba-request-id-20261225` (plain ABBA) and
 `build/run/abba-request-id-stats-20261225` (perf stat).
+
+## 2026-12-26: control-lock contention under far-10000 load
+
+**Build.** Fresh BESS worktree at origin/develop `5628b904` built with DPDK
+26.11.0 and Meson `--buildtype=release -Dcpu=x86-64-v3
+-Dtransaction_trace=true -Dbuild_tests=false -Dbuild_benchmarks=false
+-Dbuild_sample_plugin=false`; bessd sha256 `01e94f65`. The UPF plugin was
+rebuilt against that stage (sha256 `2bc6dce2`). `upfd-trace` sha256 `4e71dcd5`
+was built from UPF `83ee09d` with Go 1.27.2 `-tags transactiontrace` against
+the worktree's Go SDK in an isolated `go.work`; driver `churnbench` sha256
+`9164ba75`. Only the trace binaries carry the diagnostic markers.
+
+**Method.** One `ci/bench-churn.py` cell: 1,000,000 resident sessions, 65,536
+finite cohort, 16 traffic/report probes, TCP, 30-second offer at 10,000
+cycles/s (`far`), UPFD CPU 4 (`GOMAXPROCS=1`), BESS control CPU 6, worker CPU
+8, driver CPUs 10-11, 3,000/5,300/7,872 MiB no-swap scopes. The
+`--transaction-trace far-10000` capture overlapped 1,000.17 ms after fill.
+`ci/trace-transactions.py` joined 4,482 requests of 4,498 sender frames (16
+skipped duplicate or incomplete client attempts), with zero perf loss, zero
+out-of-order records, one clock anchor, zero clock drift, and one-transaction
+frames. The cell completed: 300,000 scheduled/sent, 223,014 accepted, 76,986
+refused (cause 75), zero timeouts; all 288 reports were acknowledged.
+Population was 1,000,000 before and after. Host 1-minute load was 5.16-5.35;
+the lane peak was 4.09 GiB with no OOM.
+
+| Phase | p50 µs | p90 µs | p99 µs | max µs |
+|---|---:|---:|---:|---:|
+| `wait_for_control_lock` | 1.11 | 261.39 | 577.05 | 7331.69 |
+| `apply` | 32.72 | 119.72 | 257.72 | 7188.80 |
+| `frame_read -> lock_request` | 1.09 | 1.54 | 49.50 | 317.85 |
+
+**Reading.** Lock wait is short at the median but tailed: 1,223 of 4,482
+requests (27.3%) waited more than 100 µs, 39 (0.87%) more than 1 ms, and none
+more than 10 ms. The p99 lock wait (577.05 µs) is above p99 apply (257.72 µs),
+while `frame_read -> lock_request` stays at 49.50 µs p99, so the tail is time
+waiting for the control lock, not frame parsing before it. This records the
+control-lock half of the gate under far-10000 load; client cancellation under
+load was not exercised. Raw: `build/run/grpc-control-lock-trace-20261226`
+(`campaign.json`, `transactions/quality.json`,
+`transactions/timeline.html`, `transactions/perfetto.json`,
+`trace-transactions.log`).
