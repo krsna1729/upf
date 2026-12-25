@@ -2417,12 +2417,12 @@ floor: 69.5 server mallocs and 14.8 us at 8 stages batched). Raw:
 earlier client-CPU-only `three-way-uds-plain`, consistent);
 `sources.sha256` lists the schema, server, client and build-script hashes.
 
-Still required: current profiles with plain controls, offered-arrival queue
-tails and cancellation/lock contention. The 2026-12-25 entry below records the
-closed-loop bracketed acknowledgement tails and the UPFD unary/stream ABBA with
-loaded packets, reporting and reconciliation; native idle regression gates are
-closed above. No loss-free 1K/10K/100K N4 rating or universal asynchronous-gRPC
-win follows.
+Still required: offered-arrival queue tails, bounded windows 2/4 and
+cancellation/lock contention. The 2026-12-25 entries below record the current
+plain-controlled gRPC profiles, the closed-loop bracketed acknowledgement tails
+and the UPFD unary/stream ABBA with loaded packets, reporting and
+reconciliation; native idle regression gates are closed above. No loss-free
+1K/10K/100K N4 rating or universal asynchronous-gRPC win follows.
 
 ### Next changes, in order
 
@@ -2435,8 +2435,10 @@ reopen them as pending work.
    acknowledgement tails are recorded in the 2026-12-25 entry below; persistent
    streams stay UPFD's constructor and unary is not adopted. The TCP/UDS
    W1/2/4/8/16/32/64 sweep and buffer trials above are complete; default buffers
-   stay. Still open from this item: current profiles with plain controls,
-   offered-arrival queue tails and cancellation/lock contention.
+   stay. Still open from this item: offered-arrival queue tails,
+   cancellation/lock contention and bounded windows 2/4. The current profile
+   also exposed per-transaction C++ request-ID construction/formatting; track
+   that BESS SDK cut separately.
    Callback/CQ, C++ ownership/overlap and native arena candidates are not defaults.
 2. Resume N4 receive/shard/compile/native-wait and failed-reconciliation work.
    Preserve bounded memory, per-session ordering and heartbeat/report-answer
@@ -5078,3 +5080,67 @@ they give no capacity claim. Across all 21 cells, median unary-vs-stream is
 are medians of each arm's two runs. Raw:
 `build/run/abba-unary-20261225` (`summary.json`, per-arm `campaign.json`);
 unary patch: `build/run/abba-unary-20261225/unary-constructor.patch`.
+
+### Current profiles with plain controls (Go/C++ stage fixture)
+
+**Method.** UDS, encoded mode, eight distinct stages, 1,024 keys/table spread
+(8,192 entries), 65,536 accepted transactions per arm; Go W8 with eight
+persistent leases, C++ W1 with one lease. Each language ran fresh-daemon
+plain-before, sampled, plain-after arms. The sampled arm attached `perf record`
+at 99 Hz user cycles (`cpu_core/cycles/u`): Go client frame pointers, C++
+client and native server DWARF 8192. Client CPU 4 (`GOMAXPROCS=1`, `GOGC=100`,
+`GOMEMLIMIT=448MiB`), daemon CPU 6, worker CPU 2. The client perf recorder runs
+inside the 512 MiB client scope on CPU 4; the daemon scope is 600 MiB, and the
+server perf recorder is a separate 192 MiB scope on CPUs 0-3,13-19. All six
+clients and daemons exited 0 and accepted all 65,536 transactions. No per-call
+acknowledgement clocks are enabled in the plain arms.
+
+| Arm | Plain before | Sampled | Plain after | Sampled vs plain mean |
+|---|---:|---:|---:|---:|
+| Go commit wall, µs | 55.80 | 67.27 | 54.47 | +22.01% |
+| Go build+Commit wall, µs | 58.01 | 69.91 | 57.73 | +20.80% |
+| Go commit client CPU, µs | 19.54 | 20.99 | 19.60 | +7.26% |
+| Go build+Commit client CPU, µs | 23.60 | 26.24 | 24.51 | +9.11% |
+| C++ wall, µs | 118.89 | 141.98 | 115.69 | +21.06% |
+| C++ client CPU, µs | 71.03 | 84.51 | 70.86 | +19.12% |
+| C++ daemon CPU, µs | 74.46 | 101.01 | 73.70 | +36.35% |
+
+Host observations (53 at 1 Hz): AC online, turbo disabled, balanced profile;
+1-minute load 3.47-5.05. CPU pressure reached `some avg10=37.98%` and
+`full avg10=0.00%` during the run. The host was not quiet; treat these as
+diagnostic profiles, not acceptance timing. The 21% wall observer overhead is
+consistent with the earlier campaign and likewise not corrected away.
+
+**Perf samples.** Go client/server 412/886 samples, C++ client/server 487/506;
+zero lost samples in all four captures. Inclusive percentages overlap; do not
+sum them as exclusive buckets. Unresolved libc/native frames remain.
+
+- **Go client:** background GC marking 14.94% inclusive (leaf
+  `runtime.tryDeferToSpanScan` 8.97%, `runtime.scanObject` 3.62%); protobuf
+  `MarshalOptions.marshal` 12.18%; gRPC `RecvMsg` 12.02%;
+  `channelCodec.Unmarshal` 7.46%; `typeURL` 2.18%; `mallocgc` 9.90%.
+- **Go server:** `TransactionChannel` 25.32%; EventEngine work-stealing
+  `Step()` 24.03%; `DataplaneTransactions::Apply` 22.31% inclusive (5.20%
+  self); `ExecCtx::Flush` 19.81%; protobuf `TcParser::FastMtR1` 11.96%;
+  `operator new` 10.72%; leaf `malloc` 5.09%.
+- **C++ client:** EventEngine work-stealing `Step()` 41.60%;
+  `ExecCtx::Flush` 20.63%; `PosixEndpointImpl::HandleRead` 18.08%;
+  `operator new` 12.70%; Abseil `Mutex::lock` 9.39% leaf; `Lease::Wait`
+  7.53%; protobuf `Arena::CopyConstruct<Any>` 6.47%. **`std::random_device::_M_init`
+  is 3.73% leaf** (18 samples): BESS `sdk/cpp/src/client.cc:180` constructs a
+  fresh `std::random_device` in every `NewRequestId()` call. The earlier
+  qualification text described a thread-local entropy cut, but the current
+  code does not have it. This is a concrete next cut; the earlier decomposition
+  profile exposed the same symbol at 2.50% leaf.
+- **C++ server:** EventEngine work-stealing `ThreadBody()` 39.00%;
+  `TransactionChannel` 28.40%; `ExecCtx::Flush` 20.87%;
+  `PosixEndpointImpl::HandleRead` 19.04%; `ApplyTransaction` 18.65% inclusive
+  (4.29% self); protobuf `TcParser::FastMtR1` 9.39%; leaf Abseil
+  `Mutex::lock` 6.82%, `Mutex::unlock` 3.23%, `malloc` 3.35%.
+
+The plain controls close the current-profile gate for these two configurations.
+They do not measure offered-arrival queue tails, bounded windows 2/4, or
+cancellation/control-lock contention. Portable record:
+[performance-grpc-profiles-20261225.json](performance-grpc-profiles-20261225.json).
+Raw: `build/run/grpc-current-profiles-20261225` (`method.json`, per-arm
+`record.json`, `host.jsonl`, perf data and inclusive/flat reports).
