@@ -2437,8 +2437,9 @@ reopen them as pending work.
    W1/2/4/8/16/32/64 sweep and buffer trials above are complete; default buffers
    stay. Still open from this item: offered-arrival queue tails,
    cancellation/lock contention and bounded windows 2/4. The current profile
-   also exposed per-transaction C++ request-ID construction/formatting; track
-   that BESS SDK cut separately.
+   exposed per-transaction C++ request-ID construction/formatting; BESS #221
+   (merged 5628b904) removed it, with evidence in the 2026-12-25 request-ID
+   entry below.
    Callback/CQ, C++ ownership/overlap and native arena candidates are not defaults.
 2. Resume N4 receive/shard/compile/native-wait and failed-reconciliation work.
    Preserve bounded memory, per-session ordering and heartbeat/report-answer
@@ -5130,8 +5131,9 @@ sum them as exclusive buckets. Unresolved libc/native frames remain.
   is 3.73% leaf** (18 samples): BESS `sdk/cpp/src/client.cc:180` constructs a
   fresh `std::random_device` in every `NewRequestId()` call. The earlier
   qualification text described a thread-local entropy cut, but the current
-  code does not have it. This is a concrete next cut; the earlier decomposition
-  profile exposed the same symbol at 2.50% leaf.
+  code does not have it; the earlier decomposition profile exposed the same
+  symbol at 2.50% leaf. BESS #221 removes this cost (see the request-ID entry
+  below).
 - **C++ server:** EventEngine work-stealing `ThreadBody()` 39.00%;
   `TransactionChannel` 28.40%; `ExecCtx::Flush` 20.87%;
   `PosixEndpointImpl::HandleRead` 19.04%; `ApplyTransaction` 18.65% inclusive
@@ -5144,3 +5146,31 @@ cancellation/control-lock contention. Portable record:
 [performance-grpc-profiles-20261225.json](performance-grpc-profiles-20261225.json).
 Raw: `build/run/grpc-current-profiles-20261225` (`method.json`, per-arm
 `record.json`, `host.jsonl`, perf data and inclusive/flat reports).
+
+### C++ request-ID construction cut (BESS #221)
+
+**Change.** `NewRequestId()` kept a fresh `std::random_device` and four
+`std::format` calls per transaction. BESS #221 (`5628b904`) keeps one
+`std::random_device` per thread and writes the 32-character lowercase-hex
+request ID directly from four 32-bit draws. Request IDs remain 128 bits drawn
+from `random_device`; no API or wire change.
+
+**Evidence.** Plain ABBA: six blocks (24 fresh-daemon arms, A B B A), same
+bench binary `ea19a196` and bessd `1d91e976`, eight stages, 8,192 entries,
+65,536 accepted transactions, C++ W1/1 lease, UDS; A library `85304ae9`, B
+library `67171f5b`; host load 1.86-3.57. Median paired wall ratio 0.9832
+(-1.68%, range 0.806-1.029, 9/12 pairs favor B); median paired client-CPU
+ratio 0.9878 (-1.22%, range 0.937-0.996, 12/12 pairs favor B); daemon CPU
+unchanged (74.59 -> 74.44 us). perf stat ABBA: two blocks (8 fresh-daemon
+arms, same setup), client-process user counts divided by 65,536: instructions
+210,687 -> 207,837 per transaction, median paired ratio -1.35% (4/4 pairs);
+cycles 103,478.5 -> 98,687.1 per transaction, median paired ratio -4.13%
+(pairs -6.39, -3.80, -4.06, -4.21%, 4/4 pairs favor B). The plain wall and
+client-CPU medians are inside ±3%; the perf-stat arms' own wall/CPU medians
+leaned slightly toward A (wall +1.42%, 1/4 pairs favor B), so the counter and
+pair-agreement counts carry the claim, not those clocks.
+`GeneratedRequestIdsAreUniqueAcrossThreads` covers 8 threads x 1,024 IDs and
+checks uniqueness, 32 characters and lowercase hex; it also passes with the
+old baseline library, and `sdk_cpp_client_test` passes 49/49 on the change.
+Raw: `build/run/abba-request-id-20261225` (plain ABBA) and
+`build/run/abba-request-id-stats-20261225` (perf stat).
