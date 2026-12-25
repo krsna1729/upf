@@ -11,8 +11,8 @@
   "method": {
     "shape": "8 distinct modified of 8 resident stages, 1024 keys/table, spread, encoded, 65536 accepted/block; Go W8/8 leases, C++ W1/1 lease; UDS",
     "observer": "plain/sample/plain per language; 99Hz user cycles; Go client FP, C++ client and server DWARF 8192; no per-call clocks; host sampled at 1Hz",
-    "topology": "clientCPU4 GOMAXPROCS1, nativeCPU6, workerCore2, recorders 0-3/13-19; affinity not isolation",
-    "budgets": "512MiB native allocator / 600MiB daemon scope; 512MiB client / 448MiB Go; 192MiB native recorder, no swap",
+    "topology": "clientCPU4 GOMAXPROCS1, with the client perf recorder inside the client 512MiB scope; nativeCPU6 600MiB; workerCore2; server perf recorder in a separate 192MiB scope on CPUs 0-3,13-19; affinity not isolation",
+    "budgets": "512MiB native allocator / 600MiB daemon scope; 512MiB client / 448MiB Go with the client recorder inside; 192MiB server recorder, no swap",
     "bessd_sha256": "1d91e976d86a3fc02313eeb2ceab3dc2683df972033ff9f1a7ff469adbd13545",
     "go_bench_sha256": "85ac3e7f8b0b2c333d204bc6b8c304b21720b40446a43966a7fb58a72214fb4c",
     "cpp_bench_sha256": "ffbd83ee05f0bc86e11695e7cc30b6cb87f808aa6dd130c7b2ce74d3e355e349",
@@ -45,42 +45,43 @@
           "build_client_cpu_us": 4.051971435546875,
           "commit_wall_us": 55.79762397766113,
           "commit_client_cpu_us": 19.540206909179688,
-          "combined_wall_us": 59.872334030151364,
-          "combined_client_cpu_us": 23.592178344726562,
           "transactions": 65536,
           "bessd_returncode": 0,
           "client_perf_sha256": null,
-          "server_perf_sha256": null
+          "server_perf_sha256": null,
+          "build_commit_wall_us": 58.005913528442385,
+          "build_commit_client_cpu_us": 23.598068237304688
         },
         "sampled": {
           "build_wall_us": 3.8632015991210937,
           "build_client_cpu_us": 3.83709716796875,
           "commit_wall_us": 67.27378112792968,
           "commit_client_cpu_us": 20.992630004882812,
-          "combined_wall_us": 71.13698272705078,
-          "combined_client_cpu_us": 24.829727172851562,
           "transactions": 65536,
           "bessd_returncode": 0,
           "client_perf_sha256": "8691d55cb74d4caeab95cb6486bcbe8882368c4090bda85dcc760aea5ba41a1d",
-          "server_perf_sha256": "40859e5b1793ab91a303427a104adec9f7145b1d00594a8555619050bb11eb33"
+          "server_perf_sha256": "40859e5b1793ab91a303427a104adec9f7145b1d00594a8555619050bb11eb33",
+          "build_commit_wall_us": 69.90656680297852,
+          "build_commit_client_cpu_us": 26.244384765625
         },
         "plain-after": {
           "build_wall_us": 3.617561096191406,
           "build_client_cpu_us": 3.5948944091796875,
           "commit_wall_us": 54.47477589416504,
           "commit_client_cpu_us": 19.60223388671875,
-          "combined_wall_us": 58.09233699035644,
-          "combined_client_cpu_us": 23.197128295898438,
           "transactions": 65536,
           "bessd_returncode": 0,
           "client_perf_sha256": null,
-          "server_perf_sha256": null
+          "server_perf_sha256": null,
+          "build_commit_wall_us": 57.73145713806152,
+          "build_commit_client_cpu_us": 24.509170532226562
         }
       },
       "observer_overhead_pct": {
         "commit_wall_pct": 22.01,
-        "combined_wall_pct": 20.61,
-        "commit_client_cpu_pct": 7.26
+        "build_commit_wall_pct": 20.8,
+        "commit_client_cpu_pct": 7.26,
+        "build_commit_client_cpu_pct": 9.11
       }
     },
     "cpp": {

@@ -2417,12 +2417,12 @@ floor: 69.5 server mallocs and 14.8 us at 8 stages batched). Raw:
 earlier client-CPU-only `three-way-uds-plain`, consistent);
 `sources.sha256` lists the schema, server, client and build-script hashes.
 
-Still required: offered-arrival queue tails and cancellation/lock contention.
-The 2026-12-25 entries below record the current plain-controlled gRPC profiles,
-the closed-loop bracketed acknowledgement tails and the UPFD unary/stream ABBA
-with loaded packets, reporting and reconciliation; native idle regression gates
-are closed above. No loss-free 1K/10K/100K N4 rating or universal asynchronous-gRPC
-win follows.
+Still required: offered-arrival queue tails, bounded windows 2/4 and
+cancellation/lock contention. The 2026-12-25 entries below record the current
+plain-controlled gRPC profiles, the closed-loop bracketed acknowledgement tails
+and the UPFD unary/stream ABBA with loaded packets, reporting and
+reconciliation; native idle regression gates are closed above. No loss-free
+1K/10K/100K N4 rating or universal asynchronous-gRPC win follows.
 
 ### Next changes, in order
 
@@ -2436,7 +2436,9 @@ reopen them as pending work.
    streams stay UPFD's constructor and unary is not adopted. The TCP/UDS
    W1/2/4/8/16/32/64 sweep and buffer trials above are complete; default buffers
    stay. Still open from this item: offered-arrival queue tails,
-   cancellation/lock contention and bounded windows 2/4.
+   cancellation/lock contention and bounded windows 2/4. The current profile
+   also exposed per-transaction C++ request-ID construction/formatting; track
+   that BESS SDK cut separately.
    Callback/CQ, C++ ownership/overlap and native arena candidates are not defaults.
 2. Resume N4 receive/shard/compile/native-wait and failed-reconciliation work.
    Preserve bounded memory, per-session ordering and heartbeat/report-answer
@@ -5087,16 +5089,18 @@ persistent leases, C++ W1 with one lease. Each language ran fresh-daemon
 plain-before, sampled, plain-after arms. The sampled arm attached `perf record`
 at 99 Hz user cycles (`cpu_core/cycles/u`): Go client frame pointers, C++
 client and native server DWARF 8192. Client CPU 4 (`GOMAXPROCS=1`, `GOGC=100`,
-`GOMEMLIMIT=448MiB`), daemon CPU 6, worker CPU 2; scopes 512/600/192 MiB for
-client/daemon/recorder with no swap. All six clients and daemons exited 0 and
-accepted all 65,536 transactions. No per-call acknowledgement clocks are
-enabled in the plain arms.
+`GOMEMLIMIT=448MiB`), daemon CPU 6, worker CPU 2. The client perf recorder runs
+inside the 512 MiB client scope on CPU 4; the daemon scope is 600 MiB, and the
+server perf recorder is a separate 192 MiB scope on CPUs 0-3,13-19. All six
+clients and daemons exited 0 and accepted all 65,536 transactions. No per-call
+acknowledgement clocks are enabled in the plain arms.
 
 | Arm | Plain before | Sampled | Plain after | Sampled vs plain mean |
 |---|---:|---:|---:|---:|
 | Go commit wall, µs | 55.80 | 67.27 | 54.47 | +22.01% |
-| Go build+commit wall, µs | 59.87 | 71.14 | 58.09 | +20.61% |
+| Go build+Commit wall, µs | 58.01 | 69.91 | 57.73 | +20.80% |
 | Go commit client CPU, µs | 19.54 | 20.99 | 19.60 | +7.26% |
+| Go build+Commit client CPU, µs | 23.60 | 26.24 | 24.51 | +9.11% |
 | C++ wall, µs | 118.89 | 141.98 | 115.69 | +21.06% |
 | C++ client CPU, µs | 71.03 | 84.51 | 70.86 | +19.12% |
 | C++ daemon CPU, µs | 74.46 | 101.01 | 73.70 | +36.35% |
