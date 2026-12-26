@@ -335,7 +335,15 @@ nonzero "the spread reached queue 3 (QueueInc inc3)" "$spread3"
 # The frame the session's downlink PDR filters on: a UDP datagram to the UE's
 # DNS port, from the host through the peer, so it arrives on the N6 interface
 # and the Vif writes that interface's route domain into it.
-send_downlink() { (exec 3<>"/dev/udp/$UE/53" && echo hi >&3) 2>/dev/null || true; }
+# One UDP datagram to the UE's DNS port. Python's socket sendto works on
+# hosts whose bash lacks /dev/udp network redirection.
+send_downlink() {
+  python3 - "$UE" <<'PY'
+import socket, sys
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+    s.sendto(b"hi\n", (sys.argv[1], 53))
+PY
+}
 
 # The control: the same frame, with no rule written yet. pdr_dl's default gate
 # drops it, so the downlink chain's counter must not move -- which is what
