@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -21,13 +22,17 @@ import (
 // (ci/idle-stages.yaml, the same ExactMatch shape as bessbench -stages 1
 // -stage-graph-only). It checks that callers cancelled while healthy work is
 // in flight return promptly, do not cancel healthy siblings, and leave the
-// admission slots free. ci/cancel-under-load.sh runs it against that fixture;
-// without UPF_BESS_TARGET it skips with the other live client tests.
+// admission slots free. ci/cancel-under-load.sh runs it against that fixture
+// with UPF_REQUIRE_IDLE_STAGE set, so a missing fixture fails instead of
+// skipping; without UPF_BESS_TARGET it skips with the other live client tests.
 func TestTransactionStreamCancellationUnderLoad(t *testing.T) {
 	c := liveClient(t)
 	const resource = "stage0/rules"
 	if _, err := c.Resource(resource); err != nil {
-		t.Skip("needs the idle stage fixture: bessbench -stages 1 -stage-graph-only")
+		if os.Getenv("UPF_REQUIRE_IDLE_STAGE") != "" {
+			t.Fatalf("needs the idle stage fixture: %v", err)
+		}
+		t.Skip("needs the idle stage fixture: ci/idle-stages.yaml")
 	}
 	type ruleKey struct {
 		Fields [][]byte `json:"fields"`

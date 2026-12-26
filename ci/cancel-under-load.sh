@@ -40,7 +40,7 @@ if ! bessd_apply "$ROOT/ci/idle-stages.yaml"; then
 fi
 
 cd "$ROOT"
-MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} UPF_BESS_TARGET=$SERVER \
+MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} UPF_BESS_TARGET=$SERVER UPF_REQUIRE_IDLE_STAGE=1 \
   $GO test "${GO_TEST_EXEC[@]}" ./internal/bess/ -run '^TestTransactionStreamCancellationUnderLoad$' \
   -count=1 -v -cover || {
   echo "cancel-under-load: failed; the daemon's log is $LOG" >&2

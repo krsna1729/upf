@@ -50,13 +50,19 @@ class TraceJoinTest(unittest.TestCase):
         events = [
             (1000, 1, 1, 'pfcp_arrival', '00000001'),
             (3000, 2, 2, 'pfcp_enter', '00000001'),
+            (5000, 2, 2, 'pfcp_leave', '00000001'),
             (4000, 1, 1, 'pfcp_arrival', '00000002'),
             (6000, 2, 2, 'pfcp_arrival', '00000002'),
+            (7000, 2, 2, 'pfcp_leave', '00000002'),
             (7000, 3, 3, 'pfcp_arrival', '00000003'),
+            (9000, 3, 3, 'pfcp_leave', '00000003'),
         ]
         got = txtrace.queue_wait(events, 0, 8000)
         self.assertEqual((got['arrivals'], got['paired'], got['unpaired']), (4, 1, 3))
         self.assertEqual(got['max_us'], 2.0)
+        self.assertEqual((got['dispatch']['n'], got['dispatch']['max_us']), (1, 2.0))
+        self.assertEqual((got['arrival_to_leave']['n'], got['arrival_to_leave']['max_us']),
+                         (1, 4.0))
         self.assertEqual(txtrace.quantiles_us([i * 1000 for i in range(1, 102)]),
                          {'p50_us': 51.0, 'p90_us': 91.0, 'p99_us': 100.0, 'max_us': 101.0})
 

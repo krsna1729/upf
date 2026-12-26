@@ -219,23 +219,32 @@ def quantiles_us(values):
 
 
 def queue_wait(events, begin, end):
-    arrivals, enters = defaultdict(list), defaultdict(list)
+    arrivals, enters, leaves = defaultdict(list), defaultdict(list), defaultdict(list)
     for t, _, _, stage, value in events:
         if stage == 'pfcp_arrival':
             arrivals[value].append(t)
         elif stage == 'pfcp_enter':
             enters[value].append(t)
-    waits, arrivals_in_window, unpaired = [], 0, 0
+        elif stage == 'pfcp_leave':
+            leaves[value].append(t)
+    waits, dispatch, arrival_to_leave = [], [], []
+    arrivals_in_window, unpaired = 0, 0
     for key, times in arrivals.items():
         inside = [t for t in times if begin <= t <= end]
         arrivals_in_window += len(inside)
         starts = enters.get(key, ())
+        ends = leaves.get(key, ())
         if len(inside) != 1 or len(starts) != 1 or starts[0] < inside[0]:
             unpaired += len(inside)
             continue
         waits.append(starts[0] - inside[0])
+        if len(ends) == 1 and ends[0] >= starts[0]:
+            dispatch.append(ends[0] - starts[0])
+            arrival_to_leave.append(ends[0] - inside[0])
     out = {'arrivals': arrivals_in_window, 'paired': len(waits), 'unpaired': unpaired}
     out.update(quantiles_us(waits))
+    out['dispatch'] = {'n': len(dispatch), **quantiles_us(dispatch)}
+    out['arrival_to_leave'] = {'n': len(arrival_to_leave), **quantiles_us(arrival_to_leave)}
     return out
 
 

@@ -39,6 +39,8 @@ not by the order in which replies arrive.
    `pfcp_arrival` in the N4 read loop and `pfcp_enter` in the session worker.
    `unpaired` arrivals have no unique later worker entry: a queue-full refusal
    never enters a worker, and an arrival at the window edge can lose its entry.
+   `n4_queue` also reports `dispatch` (worker enter to leave) and
+   `arrival_to_leave` over requests that have a leave mark.
 
 Only diagnostic builds have the markers. The timeline uses one host's
 monotonic clock. `send` and `reply` mark the SDK's frame boundaries, not socket
@@ -5374,7 +5376,9 @@ host 1-minute load was 4.58-4.70. Whole-cell all-offered p50/p99/max were
 `quality.json` `n4_queue` records 10,027 arrivals in the window: 6,780 paired
 and 3,247 unpaired. Unpaired arrivals have no unique later worker entry: a
 queue-full refusal never enters a worker, and an arrival at the window edge can
-lose its entry; this does not claim all 3,247 were refusals.
+lose its entry; this does not claim all 3,247 were refusals. `n4_queue` also
+reports `dispatch` and `arrival_to_leave` over the 6,772 requests with a leave
+mark.
 
 | Interval | n | p50 µs | p90 µs | p99 µs | max µs |
 |---|---:|---:|---:|---:|---:|
@@ -5394,11 +5398,11 @@ numbers; the plain all-offered tail remains the acceptance measurement.
 `TestTransactionStreamCancellationUnderLoad` (`internal/bess/cancel_live_test.go`).
 In the final lane run on base `7a30e896`, 48 healthy callers completed all
 9,600 transactions while 16 cancelled callers issued 1,280 attempts; the 1,280
-cancels returned (1,270 `canceled`, 10 `canceled-unknown`), with cancellation
-return p50 33 µs, p99 2.523 ms and max 8.098 ms in 663 ms elapsed (14,489
+cancels returned (1,277 `canceled`, 3 `canceled-unknown`), with cancellation
+return p50 36 µs, p99 1.823 ms and max 4.281 ms in 628 ms elapsed (15,276
 healthy transactions/s); the test fails a cancellation that returns after
 1 s. Admission slots were empty after the storm, a post-storm apply succeeded,
-`internal/bess` peaked at 16.7 MiB (declared 40), bessd peaked at 168.7 MiB
+`internal/bess` peaked at 16.1 MiB (declared 40), bessd peaked at 167.7 MiB
 (declared 472), and the daemon shut down cleanly.
 
 Raw: `build/run/offered-arrival-plain-20261226` (`campaign.json`,
