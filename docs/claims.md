@@ -22,6 +22,8 @@ These notes describe specific runs. The verdicts above may include later results
 
 `buffer-path`, `veth-port` and `veth-layouts` passed; the failures in the earlier release-container run did not reproduce. CNTC and external SMF interop remain manual.
 
+Local full `ci/verify.sh` run on 2026-12-26 tested UPF `55f6bb7207000e3544e2661bd9d002b5e0bb7856` and its pinned BESS `6176dd1072b6779b5ef85c7a4681b954ba935eb9` (v1.1.0). It ran on the Arch Linux workstation with the BESS v1.1.0 stage and plugin: 62 claims, 61 ok, 1 skip (external SMF interop), 0 fail. All 16 runnable lanes passed, including `atsss-steer`, `buffer-path`, `meter-compose`, `smoke-gtpu` and the three veth lanes. Non-root lanes ran under systemd user memory scopes; the root veth lanes measured bessd's VmHWM because user scopes set NoNewPrivileges on this host.
+
 ## Not run here
 
 Claim that needs an environment this run does not provide: `competition-12` — real-SMF interop (1).
