@@ -5411,3 +5411,33 @@ Raw: `build/run/offered-arrival-plain-20261226` (`campaign.json`,
 `transactions/quality.json`, `transactions/timeline.html`,
 `transactions/perfetto.json`), and `build/run/cancel-under-load-20261226`
 (`cancel-test.log`, `meta.json`).
+
+## 2026-12-26: N4 session messages stop waking liveness
+
+**Observed cost.** `Server.handle` called `noteActivity` for every parsed
+message, and `noteActivity` always signalled the liveness loop. A peer sending
+session traffic therefore woke `plan`, stopped its timer and allocated a new
+one for every message. Session handling then took the association lock a second
+time to find the same peer. `handle` also cloned every datagram whenever
+session workers were configured, although only queued session requests and
+Session Report Responses keep bytes past the read loop.
+
+**Change.** `onSession` records the peer's activity under the association lock
+it already takes. `noteActivity` signals liveness only when it clears a pending
+heartbeat; otherwise liveness wakes at its existing timer and recomputes the
+next deadline from the updated `lastSeen`. `handle` clones only a Session Report
+Response or a session request that workers will answer. The expected bucket is
+N4 receive/read-loop CPU, not the session compiler or native transaction path.
+
+**Diagnostic microbenchmark.** `BenchmarkHandleDeleteWithLiveness` in
+`internal/n4/server_bench_test.go` runs inline deletes with the liveness loop
+active. Go 1.27.2, `GOMAXPROCS=2`, i9-13900H, `-benchtime=0.5s -count=3`:
+
+| Tree | ns/op | B/op | allocs/op |
+|---|---:|---:|---:|
+| base `c68affb` | 7,278–7,739 | 513–525 | 10 |
+| this change | 5,816–6,656 | 320 | 8 |
+
+This is a single-process diagnostic of the receive/liveness boundary, not an
+N4 campaign timing or a new acceptance rating. The N4 queue refusal and
+per-session ordering behavior are unchanged.

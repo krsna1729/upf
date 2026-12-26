@@ -519,7 +519,7 @@ func (s *Server) handle(b []byte, from net.Addr) {
 	// Response's Update BAR goes to the Report call waiting on another
 	// goroutine (onReportResponse): both need their own copy. Every other
 	// message is answered before handle returns.
-	if s.work != nil || b[1] == message.MsgTypeSessionReportResponse {
+	if b[1] == message.MsgTypeSessionReportResponse || (s.work != nil && isSessionRequestType(b[1])) {
 		b = bytes.Clone(b)
 	}
 	msg, err := message.Parse(b)
@@ -528,9 +528,12 @@ func (s *Server) handle(b []byte, from net.Addr) {
 		return
 	}
 	// A Heartbeat Response must reach onHeartbeatResponse while its request
-	// is still pending: noteActivity would clear pending first. Every other
-	// message from the peer proves the association alive on its own.
-	if t := msg.MessageType(); t != message.MsgTypeNodeReportResponse && t != message.MsgTypeHeartbeatResponse {
+	// is still pending: noteActivity would clear pending first. Session
+	// requests record activity inside onSession, under the association lock
+	// that already finds the peer. Every other message from the peer proves
+	// the association alive on its own.
+	if t := msg.MessageType(); t != message.MsgTypeNodeReportResponse &&
+		t != message.MsgTypeHeartbeatResponse && !isSessionRequestType(t) {
 		s.noteActivity(from)
 	}
 
@@ -927,13 +930,29 @@ func (s *Server) onAssociationRelease(req *message.AssociationReleaseRequest, fr
 	}
 }
 
+// isSessionRequestType reports whether t is one of the session messages
+// handled by onSession.
+func isSessionRequestType(t uint8) bool {
+	switch t {
+	case message.MsgTypeSessionEstablishmentRequest,
+		message.MsgTypeSessionModificationRequest,
+		message.MsgTypeSessionDeletionRequest:
+		return true
+	}
+	return false
+}
+
 func (s *Server) onSession(msg message.Message, from net.Addr) {
 	s.mu.Lock()
 	p := s.peerByAddrLocked(from)
 	associated := p != nil
 	peerKey := ""
+	hadPending := false
 	if associated {
 		peerKey = p.key
+		hadPending = p.pending != nil
+		p.lastSeen = time.Now()
+		p.pending = nil
 	}
 	if associated && s.cfg.Sessions != nil {
 		// Admit under the association lock so liveness cannot end the
@@ -943,6 +962,9 @@ func (s *Server) onSession(msg message.Message, from net.Addr) {
 		s.queuedMu.Unlock()
 	}
 	s.mu.Unlock()
+	if hadPending {
+		s.signal()
+	}
 
 	switch {
 	case !associated:
@@ -1091,15 +1113,22 @@ func (s *Server) checkRestart(from net.Addr, ts time.Time) {
 }
 
 // noteActivity records a message from an associated peer: the association is
-// alive, so an outstanding heartbeat needs no answer.
+// alive, so an outstanding heartbeat needs no answer. It wakes liveness only
+// when it clears a pending heartbeat; otherwise liveness's existing timer
+// fires and recomputes the next deadline from the new lastSeen time, so a
+// stream of messages would only churn its timer.
 func (s *Server) noteActivity(from net.Addr) {
 	s.mu.Lock()
+	hadPending := false
 	if p := s.peerByAddrLocked(from); p != nil {
+		hadPending = p.pending != nil
 		p.lastSeen = time.Now()
 		p.pending = nil
 	}
 	s.mu.Unlock()
-	s.signal()
+	if hadPending {
+		s.signal()
+	}
 }
 
 // peerKey is the association key: the CP function's Node ID when it sent one,

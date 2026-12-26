@@ -160,3 +160,19 @@ func BenchmarkHandleAssociationSetup(b *testing.B) {
 		srv.handle(datagram, benchPeer)
 	}
 }
+
+// BenchmarkHandleDeleteWithLiveness measures an inline delete while the
+// liveness loop runs. A session message proves its association alive, so it
+// records activity without waking liveness for every message: the existing
+// liveness timer will recompute the deadline from lastSeen when it fires.
+func BenchmarkHandleDeleteWithLiveness(b *testing.B) {
+	srv := benchServer(b)
+	go srv.liveness()
+	req := message.NewSessionDeletionRequest(0, 0, 0x1122, 2, 0)
+	datagram := marshal(b, req)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		srv.handle(datagram, benchPeer)
+	}
+}
