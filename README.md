@@ -211,6 +211,7 @@ Run the lane that proves the path you touched:
 | `ci/smoke-gtpu.sh` | decap, encap, echo reply, Error Indication; QFI and DSCP bytes |
 | `ci/session-path.sh` | one session programmed over the SDK; both chains and the End Marker byte-checked, on all three targets |
 | `ci/session-live.sh` | session lifecycle, restart sweep, shared records and directional QER/rate deletion against a live daemon, on all three targets |
+| `ci/cancel-under-load.sh` | BESS client transaction-stream cancellation under healthy load against the idle ExactMatch stage fixture: healthy callers complete, cancelled callers return, and admission slots are free afterwards |
 | `ci/multiworker.sh` | all three targets on two workers: `session-path` (on the graph an uplink stream from each worker through one `PacketRate` and `UrrCount`, and End Marker relays through one Queue per worker), plus the buffering live cases on both appliance layouts |
 | `ci/route-path.sh` | the same session with the inner Router in destination mode on all three targets: the FIB, not the action's hop, picks the exit |
 | `ci/n4-path.sh` | PFCP message → compiler → one transaction → packets; restart and checkpoint replay |

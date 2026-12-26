@@ -550,6 +550,8 @@ func (s *Server) handle(b []byte, from net.Addr) {
 	case message.MsgTypeSessionEstablishmentRequest,
 		message.MsgTypeSessionModificationRequest,
 		message.MsgTypeSessionDeletionRequest:
+		txtrace.MarkSequence(context.Background(), "bess.pfcp_arrival",
+			msg.Sequence(), uint32(msg.MessageType()))
 		s.onSession(msg, from)
 	default:
 		// TS 29.244 7.2: a message type this node does not implement is
@@ -977,9 +979,10 @@ func (s *Server) sessionAnswered() {
 // answerSession hands a session message to the session layer and sends its
 // answer.
 func (s *Server) answerSession(msg message.Message, from net.Addr, peer string) {
-	txtrace.Mark(context.Background(), "bess.pfcp_enter", "")
+	sequence, kind := msg.Sequence(), uint32(msg.MessageType())
+	txtrace.MarkSequence(context.Background(), "bess.pfcp_enter", sequence, kind)
 	resp := s.dispatchSession(peer, msg)
-	txtrace.Mark(context.Background(), "bess.pfcp_leave", "")
+	txtrace.MarkSequence(context.Background(), "bess.pfcp_leave", sequence, kind)
 	if resp == nil {
 		s.log.Warn("n4: session message produced no response",
 			"from", from, "type", msg.MessageTypeName(), "seq", msg.Sequence())

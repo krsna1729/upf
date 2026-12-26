@@ -33,7 +33,14 @@ not by the order in which replies arrive.
    available on PATH (or `--go /path/to/go`). Open `transactions/timeline.html`
    and select a request. Open `transactions/perfetto.json` in Perfetto for
    all scheduler tracks and wake edges. `transactions/quality.json` records
-   join coverage, trace loss, clock agreement and observed commit rate.
+   join coverage, trace loss, clock agreement, observed commit rate and
+   `n4_queue`: arrival to session-worker pickup keyed by PFCP sequence and
+   message type (p50/p90/p99/max µs, arrivals, paired, unpaired). The marks are
+   `pfcp_arrival` in the N4 read loop and `pfcp_enter` in the session worker.
+   `unpaired` arrivals have no unique later worker entry: a queue-full refusal
+   never enters a worker, and an arrival at the window edge can lose its entry.
+   `n4_queue` also reports `dispatch` (worker enter to leave) and
+   `arrival_to_leave` over requests that have a leave mark.
 
 Only diagnostic builds have the markers. The timeline uses one host's
 monotonic clock. `send` and `reply` mark the SDK's frame boundaries, not socket
@@ -2417,13 +2424,14 @@ floor: 69.5 server mallocs and 14.8 us at 8 stages batched). Raw:
 earlier client-CPU-only `three-way-uds-plain`, consistent);
 `sources.sha256` lists the schema, server, client and build-script hashes.
 
-Still required: offered-arrival queue tails and cancellation under load.
-The 2026-12-25 entries below record the current plain-controlled gRPC
-profiles, bounded windows 1/2/4/8 plain and bracketed acknowledgement tails,
-and the UPFD unary/stream ABBA with loaded packets, reporting and
-reconciliation; the 2026-12-26 trace entry records control-lock contention
-under far-10000 load. Native idle regression gates are closed above. No
-loss-free 1K/10K/100K N4 rating or universal asynchronous-gRPC win follows.
+Offered-arrival queue tails and cancellation under load are recorded in the
+2026-12-26 entry below. The 2026-12-25 entries record the current
+plain-controlled gRPC profiles, bounded windows 1/2/4/8 plain and bracketed
+acknowledgement tails, and the UPFD unary/stream ABBA with loaded packets,
+reporting and reconciliation; the 2026-12-26 control-lock trace entry records
+control-lock contention under far-10000 load. Native idle regression gates are
+closed above. No loss-free 1K/10K/100K N4 rating or universal asynchronous-gRPC
+win follows.
 
 ### Next changes, in order
 
@@ -2436,10 +2444,11 @@ reopen them as pending work.
    acknowledgement tails are recorded in the 2026-12-25 entry below; persistent
    streams stay UPFD's constructor and unary is not adopted. The TCP/UDS
    W1/2/4/8/16/32/64 sweep and buffer trials above are complete; default buffers
-   stay. Still open from this item: offered-arrival queue tails and
-   cancellation under load. Bounded windows 1/2/4/8 plain and bracketed tails
-   are recorded in the 2026-12-25 entries below, and control-lock contention
-   under far-10000 load in the 2026-12-26 trace entry. The current profile
+   stay. Offered-arrival queue tails and cancellation under load are recorded
+   in the 2026-12-26 entry below. Bounded windows 1/2/4/8 plain and bracketed
+   tails are recorded in the 2026-12-25 entries below, and control-lock
+   contention under far-10000 load in the 2026-12-26 control-lock trace entry.
+   The current profile
    exposed per-transaction C++ request-ID construction/formatting; BESS #221
    (merged 5628b904) removed it, with evidence in the 2026-12-25 request-ID
    entry below.
@@ -3148,6 +3157,14 @@ skips and producer-deadline skips. The current scheduling partition is
 follow-up requests are not counted again in that rate. Latency includes
 successful-response and whole-cycle p50/p99; goodput includes drain. A cell
 with outstanding requests after its bounded drain is invalid.
+
+Each saved cell also has `all_offered_count`, `all_offered_p50_us`,
+`all_offered_p99_us` and `all_offered_max_us`: time from request start to
+completion for every finished request, including refusals and timeouts.
+`all_offered_count` equals `WireSent` in a fully drained cell. In a saturated
+cell refusals finish much sooner than accepted requests, so an all-offered
+percentile can be below the accepted-only `p50_us`/`p99_us`; keep both.
+Quantiles use the same lower-index convention as the existing fields.
 
 ### Post-NT6 driver correction and verification
 
@@ -5099,8 +5116,9 @@ as diagnostic closed-loop caller latency; they include SDK retries and
 individual-receipt validation, exclude combined build work from the clocks,
 and do not measure an offered-arrival N4 queue. W2/W4 complete the bounded set
 next to W1/W8 above; offered-arrival queue tails and cancellation under load
-remain open (control-lock contention is recorded in the 2026-12-26 trace
-entry below). Raw: `build/run/grpc-unary-stream-w24-20261225-r2`
+are recorded in the 2026-12-26 offered-arrival entry and cancellation lane,
+separately from this closed-loop comparison. Raw:
+`build/run/grpc-unary-stream-w24-20261225-r2`
 (`method.json`, `summary.json`, per-arm `record.json`) and
 `build/run/grpc-ack-brackets-w24-20261225` (`method.json`, `summary.json`,
 per-arm `record.json`).
@@ -5306,3 +5324,90 @@ load was not exercised. Raw: `build/run/grpc-control-lock-trace-20261226`
 (`campaign.json`, `transactions/quality.json`,
 `transactions/timeline.html`, `transactions/perfetto.json`,
 `trace-transactions.log`).
+
+## 2026-12-26: offered-arrival queue tails and cancellation under load
+
+**Why this section exists.** The gRPC profile comparison above named two
+missing tails -- offered-arrival queue tails and cancellation under load -- and
+the control-lock trace measured only the lock half. This records both with the
+driver fields, diagnostic queue-wait summary and cancellation lane added in the
+same change.
+
+**Plain offered-arrival run.** `ci/bench-churn.py` ran from the
+`perf/offered-arrival` worktree based on main `7a30e896`, with release stage
+`build/bess/stage` (BESS `a2f2bd4c`, bessd `1d91e976`), plugin `e5cde32a`, upfd
+`3794e44d` and driver `ff512aee`. The cell setup was 1,000,000 resident
+sessions, a 64-session finite cohort (capacity 1,065,600), 16 probes, TCP,
+30-second offers at `far` 1,000 and 10,000 cycles/s, 16,384 buffers, UPFD CPU 4
+(`GOMAXPROCS=1`), BESS control CPU 6, worker CPU 8, driver CPUs 10-11, and
+3,000/5,300/7,872 MiB no-swap scopes. Both cells completed and reconciled to
+1,000,000 sessions; all 288 and 336 reports were acknowledged; zero timeouts.
+Lane peak was 3.7647 GiB with no OOM or max events. The host's 1-minute load
+was 2.02-5.13 across the samples (non-quiet host).
+
+| Offer/s | WireSent | Accepted | Refused | Accepted p50/p99 µs | All-offered p50/p99/max µs | Completed/s |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 30,000 | 30,000 | 0 | 266.1 / 10,279.3 | 266.1 / 10,279.3 / 25,863.3 | 999.3 |
+| 10,000 | 300,000 | 271,577 | 28,423 | 4,826.4 / 115,412.4 | 4,329.5 / 113,892.3 / 166,858.6 | 9,046.4 |
+
+**Reading.** At 1,000/s every request was accepted and the two tails coincide.
+At 10,000/s 28,423 of 300,000 offers were refused. The refused completions are
+fast enough that the all-offered p50/p99 sit below the accepted-only p50/p99;
+the all-offered max is 166,858.6 µs. The new fields make the refused and
+timed-out completions visible without changing the accepted-only fields.
+
+**Diagnostic queue-wait trace.** A fresh BESS worktree at origin/develop
+`5628b904` was built with `-Dtransaction_trace=true` (bessd `01e94f65`); its
+plugin was `38282239` and `upfd-trace` was `1732b34d`, built with Go 1.27.2
+`-tags transactiontrace` against that worktree's Go SDK; driver was `ff512aee`.
+The same 1M-session setup ran one 30-second `far-10000` cell with 16,384
+buffers and a 64-session cohort. The trace capture overlapped 1,000.269 ms
+after fill. `ci/trace-transactions.py` joined 7,124 of 7,140 sender frames
+(16 skipped duplicate or incomplete client attempts), with 7,132 server
+frames, zero perf loss, zero out-of-order records, one clock anchor, zero
+clock drift and one-transaction frames. The sampled second saw 7,130 commit
+returns/s against 8,747/s over the whole cell. The cell completed: 300,000
+sent, 262,598 accepted, 37,402 refused, zero timeouts; all 304 reports were
+acknowledged; population was 1,000,000 before and after; lane peak 3.7663 GiB;
+host 1-minute load was 4.58-4.70. Whole-cell all-offered p50/p99/max were
+6,991.9 / 128,864.3 / 186,685.5 µs; accepted-only p50/p99 were 9,215.8 /
+131,134.2 µs.
+
+`quality.json` `n4_queue` records 10,027 arrivals in the window: 6,780 paired
+and 3,247 unpaired. Unpaired arrivals have no unique later worker entry: a
+queue-full refusal never enters a worker, and an arrival at the window edge can
+lose its entry; this does not claim all 3,247 were refusals. `n4_queue` also
+reports `dispatch` and `arrival_to_leave` over the 6,772 requests with a leave
+mark.
+
+| Interval | n | p50 µs | p90 µs | p99 µs | max µs |
+|---|---:|---:|---:|---:|---:|
+| arrival -> worker enter (`n4_queue`) | 6,780 | 57,771.65 | 112,432.00 | 168,130.37 | 185,617.66 |
+| worker enter -> leave (dispatch) | 6,772 | 872.64 | 1,334.46 | 7,368.64 | 18,884.03 |
+| arrival -> leave | 6,772 | 58,688.70 | 114,558.40 | 170,114.94 | 186,636.93 |
+
+The dispatch and arrival-to-leave rows use the 6,772 requests that also have a
+leave mark. Within the sampled trace window, queue wait dominates dispatch:
+p50 57.8 ms against 0.87 ms, p99 168.1 ms against 7.37 ms. The trace build and
+recorder were active and the sampled second's commit rate was lower than the
+cell average, so these are diagnostic timings, not replacement acceptance
+numbers; the plain all-offered tail remains the acceptance measurement.
+
+**Cancellation under load.** `ci/cancel-under-load.sh` applies
+`ci/idle-stages.yaml` and runs
+`TestTransactionStreamCancellationUnderLoad` (`internal/bess/cancel_live_test.go`).
+In the final lane run on base `7a30e896`, 48 healthy callers completed all
+9,600 transactions while 16 cancelled callers issued 1,280 attempts; the 1,280
+cancels returned (1,277 `canceled`, 3 `canceled-unknown`), with cancellation
+return p50 36 µs, p99 1.823 ms and max 4.281 ms in 628 ms elapsed (15,276
+healthy transactions/s); the test fails a cancellation that returns after
+1 s. Admission slots were empty after the storm, a post-storm apply succeeded,
+`internal/bess` peaked at 16.1 MiB (declared 40), bessd peaked at 167.7 MiB
+(declared 472), and the daemon shut down cleanly.
+
+Raw: `build/run/offered-arrival-plain-20261226` (`campaign.json`,
+`samples.jsonl`, per-cell records, `driver-*.json`),
+`build/run/offered-arrival-trace-20261226` (`campaign.json`,
+`transactions/quality.json`, `transactions/timeline.html`,
+`transactions/perfetto.json`), and `build/run/cancel-under-load-20261226`
+(`cancel-test.log`, `meta.json`).

@@ -6,3 +6,5 @@ package txtrace
 import "context"
 
 func Mark(context.Context, string, string) {}
+
+func MarkSequence(context.Context, string, uint32, uint32) {}

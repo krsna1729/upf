@@ -210,6 +210,44 @@ def clip(seq, lo, hi):
     return [(max(a, lo), min(b, hi), k, why) for a, b, k, why in seq if a < hi and b > lo]
 
 
+def quantiles_us(values):
+    if not values:
+        return {'p50_us': None, 'p90_us': None, 'p99_us': None, 'max_us': None}
+    ordered = sorted(values)
+    at = lambda p: round(ordered[int((len(ordered) - 1) * p)] / 1000, 2)
+    return {'p50_us': at(.5), 'p90_us': at(.9), 'p99_us': at(.99), 'max_us': at(1)}
+
+
+def queue_wait(events, begin, end):
+    arrivals, enters, leaves = defaultdict(list), defaultdict(list), defaultdict(list)
+    for t, _, _, stage, value in events:
+        if stage == 'pfcp_arrival':
+            arrivals[value].append(t)
+        elif stage == 'pfcp_enter':
+            enters[value].append(t)
+        elif stage == 'pfcp_leave':
+            leaves[value].append(t)
+    waits, dispatch, arrival_to_leave = [], [], []
+    arrivals_in_window, unpaired = 0, 0
+    for key, times in arrivals.items():
+        inside = [t for t in times if begin <= t <= end]
+        arrivals_in_window += len(inside)
+        starts = enters.get(key, ())
+        ends = leaves.get(key, ())
+        if len(inside) != 1 or len(starts) != 1 or starts[0] < inside[0]:
+            unpaired += len(inside)
+            continue
+        waits.append(starts[0] - inside[0])
+        if len(ends) == 1 and ends[0] >= starts[0]:
+            dispatch.append(ends[0] - starts[0])
+            arrival_to_leave.append(ends[0] - inside[0])
+    out = {'arrivals': arrivals_in_window, 'paired': len(waits), 'unpaired': unpaired}
+    out.update(quantiles_us(waits))
+    out['dispatch'] = {'n': len(dispatch), **quantiles_us(dispatch)}
+    out['arrival_to_leave'] = {'n': len(arrival_to_leave), **quantiles_us(arrival_to_leave)}
+    return out
+
+
 def mark_receive_dispatch(rows, wakes, offset):
     for r in rows:
         times = wakes.get(r['grpc_g'], ())
@@ -295,6 +333,7 @@ def render(evidence, go_binary, template):
     returned = sum(lo <= t <= hi and stage == 'commit_leave' for t, _, _, stage, _ in go)
     counts = sum(lo <= t <= hi and stage == 'counts_leave' for t, _, _, stage, _ in go)
     encoding = [r['encode_leave'] - r['encode_enter'] for r in rows if 'encode_leave' in r]
+    n4_queue = queue_wait(go, lo, hi)
 
     def p50_us(values):
         ns = sorted(values)
@@ -326,7 +365,7 @@ def render(evidence, go_binary, template):
                 counts_rpc_returns=counts, encode_samples=len(encoding),
                 pfcp_samples=sum('pfcp_enter' in r for r in rows),
                 receive_dispatch_samples=sum('receive_dispatch' in r for r in rows),
-                frame_sizes=dict(frame_sizes), median_us=phases)
+                frame_sizes=dict(frame_sizes), median_us=phases, n4_queue=n4_queue)
     (directory / 'perfetto.json').write_text(json.dumps({'traceEvents': trace}))
     payload = json.dumps(dict(info=info, rows=rows, tracks=tracks, edges=edges)).replace('<', '\\u003c')
     (directory / 'timeline.html').write_text(template.read_text().replace('/* TRACE_PAYLOAD */ null', payload))

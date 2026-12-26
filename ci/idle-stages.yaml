@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
+# The idle eight-stage ExactMatch fixture the live BESS client tests use.
+# Same modules, keys and values as BESS `bessbench -stages 1 -stage-graph-only`
+# (sdk/go/bench/stages.go), written here so a correctness lane does not have to
+# build the BESS benchmark command. It carries no traffic and installs nothing.
+modules:
+  - {name: stage0, mclass: ExactMatch, arg: {fields: [{offset: 26, num_bytes: 4}]}}
+  - {name: stage1, mclass: ExactMatch, arg: {fields: [{offset: 26, num_bytes: 4}]}}
+  - {name: stage2, mclass: ExactMatch, arg: {fields: [{offset: 26, num_bytes: 4}]}}
+  - {name: stage3, mclass: ExactMatch, arg: {fields: [{offset: 26, num_bytes: 4}]}}
+  - {name: stage4, mclass: ExactMatch, arg: {fields: [{offset: 26, num_bytes: 4}]}}
+  - {name: stage5, mclass: ExactMatch, arg: {fields: [{offset: 26, num_bytes: 4}]}}
+  - {name: stage6, mclass: ExactMatch, arg: {fields: [{offset: 26, num_bytes: 4}]}}
+  - {name: stage7, mclass: ExactMatch, arg: {fields: [{offset: 26, num_bytes: 4}]}}
+  - {name: stage_sink, mclass: Sink}
+
+connections:
+  - {upstream: stage0, downstream: stage1, ogate: 0}
+  - {upstream: stage0, downstream: stage1, ogate: 1}
+  - {upstream: stage0, downstream: stage1, ogate: 2}
+  - {upstream: stage1, downstream: stage2, ogate: 0}
+  - {upstream: stage1, downstream: stage2, ogate: 1}
+  - {upstream: stage1, downstream: stage2, ogate: 2}
+  - {upstream: stage2, downstream: stage3, ogate: 0}
+  - {upstream: stage2, downstream: stage3, ogate: 1}
+  - {upstream: stage2, downstream: stage3, ogate: 2}
+  - {upstream: stage3, downstream: stage4, ogate: 0}
+  - {upstream: stage3, downstream: stage4, ogate: 1}
+  - {upstream: stage3, downstream: stage4, ogate: 2}
+  - {upstream: stage4, downstream: stage5, ogate: 0}
+  - {upstream: stage4, downstream: stage5, ogate: 1}
+  - {upstream: stage4, downstream: stage5, ogate: 2}
+  - {upstream: stage5, downstream: stage6, ogate: 0}
+  - {upstream: stage5, downstream: stage6, ogate: 1}
+  - {upstream: stage5, downstream: stage6, ogate: 2}
+  - {upstream: stage6, downstream: stage7, ogate: 0}
+  - {upstream: stage6, downstream: stage7, ogate: 1}
+  - {upstream: stage6, downstream: stage7, ogate: 2}
+  - {upstream: stage7, downstream: stage_sink, ogate: 0}
+  - {upstream: stage7, downstream: stage_sink, ogate: 1}
+  - {upstream: stage7, downstream: stage_sink, ogate: 2}
