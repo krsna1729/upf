@@ -45,7 +45,7 @@ type result struct {
 	Deleted, Established, Modified                                                             int
 	Reports, ReportAcknowledged, ReportBytes, ReportPackets                                    uint64
 	Errors                                                                                     map[string]int
-	Latency, CycleLatency                                                                      []time.Duration `json:"-"`
+	Latency, CycleLatency, OfferedLatency                                                      []time.Duration `json:"-"`
 	Start, End                                                                                 time.Time
 }
 type pending struct {
@@ -223,6 +223,7 @@ func (d *driver) takePendingLocked(seq uint32) *pending {
 	return p
 }
 func (d *driver) finish(p *pending, msg message.Message, err error) {
+	latency := time.Since(p.started)
 	var seid uint64
 	refused := false
 	if err == nil {
@@ -251,6 +252,7 @@ func (d *driver) finish(p *pending, msg message.Message, err error) {
 	d.mu.Lock()
 	s := &d.slots[p.index]
 	r := p.phase
+	r.OfferedLatency = append(r.OfferedLatency, latency)
 	if err != nil {
 		r.Errors[err.Error()]++
 		if refused {
@@ -265,7 +267,7 @@ func (d *driver) finish(p *pending, msg message.Message, err error) {
 		s.busy = false
 	} else {
 		r.WireAccepted++
-		r.Latency = append(r.Latency, time.Since(p.started))
+		r.Latency = append(r.Latency, latency)
 		switch p.kind {
 		case 'e':
 			s.seid = seid
@@ -469,6 +471,7 @@ func (d *driver) save(r *result) map[string]any {
 	copyR := *r
 	lat := append([]time.Duration(nil), r.Latency...)
 	cycles := append([]time.Duration(nil), r.CycleLatency...)
+	offered := append([]time.Duration(nil), r.OfferedLatency...)
 	copyR.Errors = make(map[string]int, len(r.Errors))
 	for k, v := range r.Errors {
 		copyR.Errors[k] = v
@@ -476,6 +479,7 @@ func (d *driver) save(r *result) map[string]any {
 	d.mu.Unlock()
 	sort.Slice(lat, func(i, j int) bool { return lat[i] < lat[j] })
 	sort.Slice(cycles, func(i, j int) bool { return cycles[i] < cycles[j] })
+	sort.Slice(offered, func(i, j int) bool { return offered[i] < offered[j] })
 	quantile := func(values []time.Duration, p float64) float64 {
 		if len(values) == 0 {
 			return 0
@@ -486,6 +490,8 @@ func (d *driver) save(r *result) map[string]any {
 	out := map[string]any{"result": copyR, "p50_us": quantile(lat, .5),
 		"p99_us": quantile(lat, .99), "cycle_p50_us": quantile(cycles, .5),
 		"cycle_p99_us": quantile(cycles, .99), "state": d.state(),
+		"all_offered_count": len(offered), "all_offered_p50_us": quantile(offered, .5),
+		"all_offered_p99_us": quantile(offered, .99), "all_offered_max_us": quantile(offered, 1),
 		"measured_seconds_including_drain":     elapsed,
 		"completed_cycles_per_measured_second": float64(copyR.Completed) / elapsed}
 	if copyR.Duration > 0 {
