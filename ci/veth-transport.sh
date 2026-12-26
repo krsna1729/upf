@@ -351,7 +351,13 @@ check_tunnel() {
 
 # The downlink datagram for a session: from the peer, to the UE's DNS port
 # (the filter n4sim's establishment carries).
-send_downlink() { nsx bash -c "exec 3<>/dev/udp/$1/53 && echo hi >&3" 2>/dev/null || true; }
+send_downlink() {
+  nsx python3 - "$1" <<'PY'
+import socket, sys
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+    s.sendto(b"hi\n", (sys.argv[1], 53))
+PY
+}
 
 # --- dynamic resolution, both families -----------------------------------------
 # No MAC is configured for either gateway: the graph binds addresses, and the
@@ -430,7 +436,11 @@ check_tunnel "IPv6 G-PDU" "$(pick "$WORK/ttl.frames" "12:86 dd" "56:08 68" "63:f
 # complete inner header, and a reassembly whose IPv6 UDP checksum covers every
 # byte.
 capture_start frag 2 8 "ether dst $PEER_MAC and ip6[6] == 44"
-nsx bash -c "exec 3<>/dev/udp/$UE1/53 && head -c 1452 /dev/zero >&3" 2>/dev/null || true
+nsx python3 - "$UE1" <<'PY'
+import socket, sys
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+    s.sendto(b"\0" * 1452, (sys.argv[1], 53))
+PY
 capture_end frag
 frag_count=$(wc -l <"$WORK/frag.frames")
 if [ "$frag_count" = 2 ]; then

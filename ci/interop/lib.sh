@@ -195,7 +195,13 @@ cip() { # cip <container>: its address on the interop network
 wait_tcp() {
   local i
   for ((i = 0; i < $3 * 5; i++)); do
-    (exec 3<>"/dev/tcp/$1/$2") 2>/dev/null && return 0
+    python3 - "$1" "$2" <<'PY' 2>/dev/null && return 0
+import socket, sys
+try:
+    socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=0.2).close()
+except OSError:
+    sys.exit(1)
+PY
     sleep 0.2
   done
   return 1
