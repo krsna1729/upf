@@ -6,7 +6,9 @@ for every conformance claim.
 Claims -- what is verified, and by which evidence -- live in
 `docs/claims.md`; this document explains mechanisms, not status.
 
-**Current-pin rerun (2026-11-29):** `DATAPLANE=1 ci/interop/run.sh` reached
+## Current evidence
+
+**Pinned-pair rerun (2026-11-29):** `DATAPLANE=1 ci/interop/run.sh` reached
 stage (c) with stock free5GC v4.3.0, UPF `e625edb` and BESS `0229926a`.
 Both UEs had distinct addresses. Each returned all 20 echoes, with 20
 additional packets in each direction's UPF counter. The capture contains
@@ -21,7 +23,7 @@ each returned all 20 echoes with `cnt_ul` and `cnt_dl` rising 0→20 and
 also passes the stock free5GC `DATAPLANE=1` lane to stage (c), with both
 daemons shutting down cleanly (evidence `runs/free5gc-full`).
 
-**Release-candidate rerun (2026-12-24):** `DATAPLANE=1 ci/interop/run.sh` with
+**Pre-release bundle rerun (2026-12-24):** `DATAPLANE=1 ci/interop/run.sh` with
 the v1.0.0 release-candidate bundle carrying `upfd` commit `b74eaad` and BESS
 pin `a2f2bd4` passed both stock cores to stage (c). free5GC v4.3.0 established
 both UEs (10.60.0.1 and 10.60.0.2) and OAI v2.2.2 established both (10.60.0.2
@@ -31,14 +33,22 @@ both daemons shut down cleanly (evidence `runs/v1-free5gc`, `runs/v1-oai`).
 After the releases, UERANSIM re-established sessions as recorded above
 (free5GC seid 3 and 4; OAI seid 3); they were still established at shutdown.
 
-No test of this repository had a real 5GC SMF on the other end of N4. This
-environment puts one there (free5GC's SMF, with the rest of the core and a
-UERANSIM gNB/UE to make it create sessions) and records what it sends and what
-`upfd` answers. Everything here is **measured** unless marked **[INFERRED]**.
-Measured on 2026-10-18 against the working tree of that day (`upfd` built from
-it, `internal/session/compile.go` modified and uncommitted by another agent).
+The UPF `v1.0.0` tag is `8ce3108`, paired with BESS `6176dd10` (v1.1.0).
+The interop lane needs the container rig and is skipped in the
+default local verification run; no final-release-pair interop rerun is
+recorded here yet.
 
-**Result, current (2026-10-18, `upfd` built from `40daf7b`, which contains the
+## Origin and first result
+
+No test of this repository had a real 5GC SMF on the other end of N4 when this
+work began. This environment puts one there (free5GC's SMF, with the rest of
+the core and a UERANSIM gNB/UE to make it create sessions) and records what it
+sends and what `upfd` answers. Everything here is **measured** unless marked
+**[INFERRED]**. Measured on 2026-10-18 against the working tree of that day
+(`upfd` built from it, `internal/session/compile.go` modified and uncommitted
+by another agent).
+
+**Result (2026-10-18, `upfd` built from `40daf7b`, which contains the
 fixes; evidence `runs/fixes-ccf667c`): the stock free5GC configuration reaches
 stage (c) unshimmed.** Association, Session Establishment, Session
 Modification, Heartbeats and Session Deletion are all answered `Cause 1`, with

@@ -162,7 +162,7 @@ is a message this node sends, not a report. With usable graph-bound injection
 sockets, `upfd` advertises EMPU in UP Function Features. TS 29.244 V16.9.1
 Table 8.2.25-1 defines EMPU (octet 6, bit 1): “Sending of End Marker packets
 supported by the UP function.” Path monitoring's peer handling and limits are
-in `docs/ipv6-path-report-plan.md`.
+in `docs/ipv6-path-report.md`.
 
 ## The packet path, and how its cost is proven
 
@@ -594,6 +594,10 @@ Moving the pin is a decision, not a `go get`: read the diff of `message/` and
 
 ## Milestones
 
+All five milestones below are implemented in the current tree, with the limits
+noted in each item. Hardware-only NIC validation is tracked separately in
+[compatibility.md](compatibility.md).
+
 1. **N4 node** — the PFCP socket, the association with one CP function (or several SMFs of one SMF set, TS 29.244 5.22.3), its
    liveness in both directions, and the dispatch to the session layer.
    *Proof:* an SMF associates, heartbeats, and is detected restarting; a
@@ -601,12 +605,14 @@ Moving the pin is a decision, not a `go get`: read the diff of `message/` and
 2. **Graph** — the UPF pipeline as manifests plus the datapath modules:
    `deploy/smoke-gtpu.yaml` (the two datapath halves, byte-checked) and
    `deploy/session-live.yaml` (the two chains the compiler writes into), with
-   `upfd`'s `-bess` wiring the session layer to a running daemon. The graph
-   with real N3/N6 ports is the deployment's, and its proof needs the NIC the
-   hardware items in the roadmap are waiting for.
+   `upfd`'s `-bess` wiring the session layer to a running daemon. The deployment
+   graph is `deploy/upf.yaml`; the veth lanes prove the graph path without a
+   NIC, and hardware qualification remains the checklist in
+   [compatibility.md](compatibility.md).
    *Proof:* a packet on N3 decapsulates, matches a PDR, takes its action and
    leaves on N6 -- `ci/smoke-gtpu.sh` for the two halves, `ci/session-live.sh`
-   for what the compiler wrote.
+   for what the compiler wrote; `ci/veth-port.sh`, `ci/veth-layouts.sh` and
+   `ci/veth-transport.sh` for routed, multi-attachment veth graphs.
 3. **Session transaction** — PDR/action/meter/route in one transaction;
    establishment, modification, deletion. *Proof:* a session is programmed and
    erased atomically; killing `upfd` mid-change leaves no half-session.
@@ -1718,7 +1724,7 @@ Next-hop mode reads the configured hop directly. Both modes rewrite Ethernet
 addresses for a resolved adjacency and decrement IPv4 TTL; destination mode
 also decrements IPv6 hop limit. The Router does not generate ICMP errors.
 
-## Routes and neighbor resolution
+### Routes and neighbor resolution
 
 Each Router owns `<module>/routes`, `/next_hops` and `/groups`. Routes name a
 next-hop ID or group. `deploy/upf.yaml` gives `rt_transport` IPv4 and IPv6
@@ -1734,7 +1740,7 @@ updates complete next-hop records and emits ARP/ND solicitations on the
 configured gate. Neighbor updates change adjacency, not the route that names
 it. Unresolved neighbors fail closed in the UPF graph.
 
-## Remaining UPF routing limits
+### Remaining UPF routing limits
 
 - The graph owns its routes. `upfd` maps PFCP Network Instances to route
   domains, but does not install FIB entries or run a routing protocol. BESS
@@ -1753,8 +1759,10 @@ it. Unresolved neighbors fail closed in the UPF graph.
   refuses that cross-instance FAR in destination mode.
 - `UpfArpResponder` answers IPv4 ARP for N6 interface and UE addresses. `Vif`
   answers ND for its own interface address, but the graph does not proxy NDP
-  for the UE pool. The default inner PDR key also uses IPv4 address fields;
-  outer GTP-U transport supports IPv4 and IPv6.
+  for the UE pool. The deployed PDR tables carry normalized IPv4 and IPv6 key
+  fields; routed IPv6 subscriber prefixes are supported on N6 (`status-46`),
+  while on-link NDP proxy for the UE pool is not. Outer GTP-U transport supports
+  IPv4 and IPv6.
 
 `deploy/route-path.yaml`, `deploy/route-path-appliance.yaml`,
 `deploy/route-path-session-major.yaml` and `ci/route-path.sh` exercise

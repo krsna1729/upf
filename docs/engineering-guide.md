@@ -277,10 +277,11 @@ UPF_TEST_MEM_MEASURE=1 meson test -C datapath/build -j1
 UPF_TEST_MEM_MEASURE=1 ci/smoke-gtpu.sh
 ```
 
-The rows below were measured that way on 2026-11-04: branch
+The first rows below were measured that way on 2026-11-04: branch
 `test/memory-bounds` on b03aa8f, Go 1.27.2 at `GOMAXPROCS=2`, BESS pin
-941feb51, the plugin built `buildtype=release`. A package's peak is the
-largest of its unit runs and the lanes' runs of it; a range is several runs.
+941feb51 (the pin at that time; the current pin is `.github/bess.sha`), the
+plugin built `buildtype=release`. A package's peak is the largest of its unit
+runs and the lanes' runs of it; a range is several runs.
 The lanes ran 12:20-12:33 IST with the 32768-buffer pool; `internal/session`
 ran 12:39-12:44.
 The two `cmd/churnbench` rows were added on 2026-11-07, Go 1.27.2 at

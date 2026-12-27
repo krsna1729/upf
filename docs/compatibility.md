@@ -45,9 +45,10 @@ decision document in BESS) that points to the run.
 
 ## Hardware-day prerequisites
 
-1. Use a build from one named commit pair: BESS `origin/develop` and UPF
-   `main` with `.github/bess.sha` matching the BESS commit. Build
-   `datapath/build/libupf_datapath.so` and `cmd/upfd` on that pair.
+1. Use a build from one named commit pair: UPF `main` (or a release tag) and
+   the BESS commit recorded in its `.github/bess.sha`; verify the BESS checkout
+   matches that SHA. Build `datapath/build/libupf_datapath.so` and `cmd/upfd` on
+   that pair.
 2. Bind the DUT ports to VFIO for DPDK. Keep one port for N6 or loop back two
    ports with a cable. The runner needs a route from the transmit port to the
    receive port.
