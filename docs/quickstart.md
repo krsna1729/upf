@@ -122,9 +122,9 @@ a release, and run the lab commands from that checkout with `STAGE`, `PLUG`,
 
 Use a disposable Linux lab VM. For the included cores you need rootful Docker,
 `sudo -n` for the script's privileged network and packet capture steps, Go
-1.27.2 for the PFCP capture decoder, Python 3 with PyYAML for lab graph
-generation (no pip packages or virtual environment), curl, jq, iproute2,
-iptables, ethtool, tcpdump and `/dev/net/tun`;
+1.27.2 for the PFCP capture decoder, Python 3 for lab graph generation
+(standard library only), curl, jq, iproute2, iptables, ethtool, tcpdump and
+`/dev/net/tun`;
 OAI also needs a C compiler (`cc`) for its test-only time shim. These
 are checkout lab dependencies, not dependencies of the packaged daemons.
 Keep the checkout and lab state in a short absolute path accessible to the
