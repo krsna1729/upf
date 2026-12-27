@@ -38,7 +38,18 @@ Pick a route before installing build tools:
 
 If no `signed-upf-<version>` artifact is available, use the source route.
 
-Neither runtime needs Python. Next, [start both daemons without a NIC](docs/quickstart.md#1-start-without-a-nic).
+Dependency profiles:
+
+- Packaged runtime: no compiler, Go, Python or source checkout.
+- Go controller: Go 1.27.2; direct `go build`/`go test` for `cmd` and `internal`
+  needs no BESS or Python. The checkout's `ci/verify.sh` helpers use Python 3.
+- Datapath from source and lanes: C++ toolchain, Meson, Ninja, pkg-config,
+  system Python 3, Go 1.27.2 and the BESS build dependencies (including
+  `python3-pyelftools` for DPDK). Checkout lanes and the Open5GS recipe's
+  config rendering also need PyYAML (`python3-yaml`). No pip packages or virtual
+  environment are needed.
+
+Next, [start both daemons without a NIC](docs/quickstart.md#1-start-without-a-nic).
 That checks plugin loading and graph binding, not live forwarding. Then try
 the [recorded free5GC route or the unverified Open5GS recipe](docs/quickstart.md#2-try-a-5g-core).
 
@@ -55,8 +66,10 @@ layer, which is `-bess <addr>` against a running daemon.
 ### The datapath from source
 
 Use a C++ toolchain, Meson, Ninja, pkg-config and Python 3 for the source
-build and CI helpers. Build the [BESS fork](https://github.com/krsna1729/bess)
-at the revision in [`.github/bess.sha`](.github/bess.sha). Follow its build
+build and CI helpers; checkout lanes and the Open5GS recipe's config rendering
+also need PyYAML (`python3-yaml`). No pip packages or virtual environment are
+needed. Build the [BESS fork](https://github.com/krsna1729/bess) at the
+revision in [`.github/bess.sha`](.github/bess.sha). Follow its build
 instructions and the [CI staging example](.github/workflows/ci.yml): stage
 `bess-dev` under `build/stage-fast/usr/local` in the BESS checkout and keep its
 DPDK build there too. On an older CPU, choose a compatible target for both
