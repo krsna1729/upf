@@ -101,7 +101,8 @@ lane shortens the resolver timers (reachable lifetime 1 s, three probes
   counted. The Router does not generate ICMP errors.
 - Next-hop mode uses `next_hop_id`, rewrites L2, and decrements IPv4 TTL. It
   forwards non-IPv4 frames without a hop-count change. The deployed inner PDR
-  fields are IPv4; outer transport routing supports IPv4 and IPv6.
+  fields carry normalized IPv4 and IPv6 addresses; outer transport routing
+  supports IPv4 and IPv6.
 - Route resources are static graph configuration in this deployment. The UPF
   has no routing protocol, RIB or PFCP-driven route update path. The optional
   `cmd/routebridge` service mirrors Linux unicast routes (for example routes

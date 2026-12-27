@@ -1,16 +1,18 @@
-# UPF release candidates
+# UPF releases
 
-The published UPF bundle supports **Haswell-class or newer Linux amd64**
-hosts, including compatible AMD CPUs. The host or VM must expose
-**x86-64-v3** features to BESS. Native installation uses Ubuntu 24.04
-runtime libraries. The release includes `upfd`, the BESS daemon built from
-the exact `.github/bess.sha`, the matching UPF plugin, and sample graphs.
-It does not provision an SMF, graph, or ports.
+Signed release files are published on
+[GitHub Releases](https://github.com/krsna1729/upf/releases). The published UPF
+bundle supports **Haswell-class or newer Linux amd64** hosts, including
+compatible AMD CPUs. The host or VM must expose **x86-64-v3** features to
+BESS. Native installation uses Ubuntu 24.04 runtime libraries. The release
+includes `upfd`, the BESS daemon built from the exact `.github/bess.sha`, the
+matching UPF plugin, and sample graphs. It does not provision an SMF, graph, or
+ports.
 
 ## Prepare (maintainer)
 
 On `krsna1729/upf`'s `main`, dispatch **Prepare signed UPF release** with a
-candidate version such as `v0.1.0`. It builds and imports the OCI archive,
+version such as `v1.0.1`. It builds and imports the OCI archive,
 checks the embedded version and starts the packaged `bessd` and `upfd` against
 a portless graph. That is a startup and linkage check, not a real-SMF run.
 A pull request that changes the release inputs runs the same build and check,
@@ -18,8 +20,10 @@ unsigned and without uploading anything.
 The isolated signing job uses GitHub OIDC and Cosign, with no stored private
 key. Download `signed-upf-<version>` from the successful workflow run. The
 workflow creates neither a Git tag nor a GitHub Release and pushes nothing to
-a registry. The signatures cover the OCI archive **as a file**, not a registry
-manifest reference.
+a registry. To publish, create the tag `<version>` (for example `v1.0.1`) at
+the tested commit, create a GitHub Release from it, and attach every file from
+the signed artifact (the v1.0.0 release used this flow). The signatures cover
+the OCI archive **as a file**, not a registry manifest reference.
 
 To reproduce the unsigned build on a supported Linux amd64 host with
 Docker, the Buildx `docker-container` driver, Skopeo, Git and network access
@@ -29,10 +33,10 @@ sources:
 ```sh
 # Select a builder that supports the OCI exporter, if needed.
 docker buildx create --driver docker-container --use
-bash ci/release.sh v0.1.0
+bash ci/release.sh v1.0.1
 ```
 
-Output is `build/release/v0.1.0/`. The build reads the committed `HEAD` (not
+Output is `build/release/v1.0.1/`. The build reads the committed `HEAD` (not
 uncommitted files) and refuses an existing output directory. A different base
 image or distribution package update may produce different bytes; use the
 signed workflow files rather than treating a local rebuild as a signature check.
@@ -49,13 +53,14 @@ project sources; BESS build metadata records DPDK and its applied patches.
 
 ## Verify and install (operator)
 
-Get `signed-upf-<version>` from the matching successful
-[release workflow run](https://github.com/krsna1729/upf/actions/workflows/release.yml).
-In the downloaded files' directory, verify the artifacts with
+Get the signed files from [GitHub Releases](https://github.com/krsna1729/upf/releases)
+(or the matching successful
+[release workflow run](https://github.com/krsna1729/upf/actions/workflows/release.yml)
+artifact). In the downloaded files' directory, verify the artifacts with
 [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/):
 
 ```sh
-VERSION=v0.1.0
+VERSION=v1.0.0
 BASE="upf-$VERSION-linux-amd64"
 SIGNER=https://github.com/krsna1729/upf/.github/workflows/release.yml@refs/heads/main
 ISSUER=https://token.actions.githubusercontent.com

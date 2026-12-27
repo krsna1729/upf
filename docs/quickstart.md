@@ -4,7 +4,7 @@ For a Haswell-class or newer Linux amd64 host, use the
 [release verification and installation guide](release.md#verify-and-install-operator)
 to import the verified OCI archive, or install the verified native bundle on
 Ubuntu 24.04. Neither route needs a compiler, Python or a source checkout.
-If no `signed-upf-<version>` artifact is available, or your CPU is older,
+If the signed bundle does not cover your host, or your CPU is older,
 [build from source](../README.md#onboarding). A Go-only build can serve N4
 but cannot accept sessions without BESS and the UPF plugin.
 Run the examples below from Bash.

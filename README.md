@@ -36,7 +36,7 @@ Pick a route before installing build tools:
 | Haswell-class or newer Ubuntu 24.04 amd64, native runtime | [Verify the signed native bundle and install its BESS package](docs/release.md#verify-and-install-operator). No compiler or source checkout needed. |
 | Older CPU, or controller development | [Build the Go controller](#the-go-side--no-bess-needed). For a complete UPF on an older CPU, also [build BESS and the plugin from source](#the-datapath-from-source) for your CPU. |
 
-If no `signed-upf-<version>` artifact is available, use the source route.
+If the signed bundle does not cover your host, use the source route.
 
 Dependency profiles:
 
@@ -214,8 +214,10 @@ ci/verify.sh --render                            # markdown only, last results
 ```
 
 `./...` also walks the untracked lane scratch under `build/run`, so build and
-test the two source trees explicitly, as above. `ci/verify.sh --benches` adds
-the benchmark lanes.
+test the two source trees explicitly, as above. `ci/verify.sh --benches` also
+runs any claim-cited `ci/bench-*.sh` (none are cited today); run the benchmark
+scripts `ci/bench-ab.sh`, `ci/bench-chain.sh`, `ci/bench-modules.sh`,
+`ci/bench-n4.sh` and `ci/bench-graph.sh` directly.
 
 Run the lane that proves the path you touched:
 
@@ -223,6 +225,8 @@ Run the lane that proves the path you touched:
 |---|---|
 | `ci/smoke-gtpu.sh` | decap, encap, echo reply, Error Indication; QFI and DSCP bytes |
 | `ci/session-path.sh` | one session programmed over the SDK; both chains and the End Marker byte-checked, on all three targets |
+| `ci/pdu-session-type.sh` | PDU Session Container egress bytes for uplink N9, indirect forwarding and downlink tunnels on all three targets |
+| `ci/subscriber-ipv6.sh` | SMF-provisioned IPv6 prefixes and dual-stack matching, update and deletion on all three targets |
 | `ci/session-live.sh` | session lifecycle, restart sweep, shared records and directional QER/rate deletion against a live daemon, on all three targets |
 | `ci/cancel-under-load.sh` | BESS client transaction-stream cancellation under healthy load against the idle ExactMatch stage fixture: healthy callers complete, cancelled callers return, and admission slots are free afterwards |
 | `ci/multiworker.sh` | all three targets on two workers: `session-path` (on the graph an uplink stream from each worker through one `PacketRate` and `UrrCount`, and End Marker relays through one Queue per worker), plus the buffering live cases on both appliance layouts |
@@ -232,6 +236,7 @@ Run the lane that proves the path you touched:
 | `ci/buffer-path.sh` | BAR buffering, DDN, and the duration's expiry on all three targets |
 | `ci/graph-bindings.sh` | startup bindings for shipped and generated graphs, including all nine veth layouts; no dataplane ports opened and no packets sent; a refused apply that tears down a PacketRate before the rules naming it leaves the daemon and its graph |
 | `ci/iface-path.sh` | every Source/Destination Interface value and the exit it names; a ULCL session's two uplink PDRs take the data network's hop and an N9 tunnel, and its remote PSA's downlink arrives on N9; Mode 4's N9 transit, N19 through a group-level session, and Mode 6's indirect forwarding step by step, End Markers relayed through its tunnels and Mode 4's; Modes 1 to 6 and N19 live together with every stream at once, each session's bytes at its own exit |
+| `ci/meter-compose.sh` | graph-only fixture for two QERs on one PDR composing one two-level Meter |
 | `ci/veth-port.sh` | one PMD port split into N3/N6/N9; the post-encap Router resolves its outer next hop on the veth (needs root) |
 | `ci/veth-transport.sh` | the outer transport Router on a veth, byte-checked on the peer: ARP and ND resolution, outer TTL/hop limit decremented once and the inner TTL only by the inner hop (IPv4 and IPv6 tunnels), routed End Markers, a neighbor MAC change followed, an unreachable gateway failing closed (needs root) |
 | `ci/veth-layouts.sh` | nine real-veth layouts: all five 1–3-PMD partitions, MAC/VLAN demux, direct per-port tags, four-port fan-in; each the production-shaped graph with Modes 1 to 6 and N19 established together over N4 and driven on every attachment, End Markers relayed through transit and forwarding tunnels to the peer, same N3/N9 local IPv4+TEID, and unknown-TEID handling (needs root) |
@@ -283,12 +288,14 @@ as CI runs it, each test binary under its row.
 | `internal/n4/` | association, heartbeats, restart detection, reports, the PFCP state machine |
 | `internal/session/` | the compiler and model: PFCP objects → one BESS transaction |
 | `internal/routing/` | network instances, route domains, per-egress hops, ARP identity |
+| `internal/steer/` | Toeplitz hash and GF(2) worker-pool enumerator for RSS steering |
 | `cmd/routebridge/` | optional Linux netlink to BESS Router route-domain bridge |
+| `cmd/nic-qualify/` | hardware-day RSS, queue and NIC qualification runner |
 | `internal/bess/` | the SDK wrapper: resources, transactions, bootstrap, restart handling |
 | `datapath/` | the plugin: decap, encap, responder, counters, ARP, the keyed PDR matcher |
 | `deploy/` | the deployment graph and the lanes' graphs |
 | `ci/` | the lanes, the claims contract, the interop rig |
-| `docs/` | design, datapath reference, claims register, interop record |
+| `docs/` | design, datapath, quickstart/release, security, claims register, interop record |
 | `docs/spec/` | the pinned Release 16 3GPP excerpts the claims cite, with source URLs and hashes |
 
 ## Status
@@ -311,15 +318,21 @@ The register also includes the competitive matrix and its per-cell audit.
 
 ## Read next
 
+- `docs/quickstart.md` — start both daemons without a NIC, then the recorded 5G-core labs.
+- `docs/release.md` — the signed release bundle, verification and installation.
 - `docs/engineering-guide.md` — the rules review and the lanes enforce (scale,
   3GPP, the BESS interface, lanes, measurement, pull requests).
 - `docs/design.md` — why the deployment is shaped this way: walls, costs,
   milestones.
 - `docs/datapath.md` — modules, resources and keys, placement, and the
   processing graphs for both directions.
+- `docs/router.md` — the two Router instances, routes, ARP/ND and packet limits.
+- `docs/compliance.md` — Release 16 role scope and the interface matrices.
 - `docs/claims.md` — clause-by-clause status, the evidence, and the competitive
   score.
 - `docs/interop.md` — a real SMF against this UPF, including the failure record
   that got it there.
 - `docs/compatibility.md` — the hardware-day checklist, NIC qualification
   runner and certification matrix.
+- `docs/security-3gpp.md` and `docs/pq-deployment.md` — the 3GPP security gap
+  analysis and the PQ-ready external deployment recipes.
