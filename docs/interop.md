@@ -38,7 +38,7 @@ The interop lane needs the container rig and is skipped in the
 default local verification run; no final-release-pair interop rerun is
 recorded here yet.
 
-## Origin and first result
+## Origin and result history
 
 No test of this repository had a real 5GC SMF on the other end of N4 when this
 work began. This environment puts one there (free5GC's SMF, with the rest of

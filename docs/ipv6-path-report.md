@@ -16,8 +16,8 @@ separate ([pq-deployment.md](pq-deployment.md)).
   scope, membership, probe count and report delivery; `ci/gtpu-path-echo.sh`
   covers the routed Echo round trip.
 
-The peer handling and limits below remain implementation behavior, not future
-plan items.
+The peer handling and limits below describe implemented behavior; the
+extensions listed at the end are open.
 
 ## Subscriber IPv6 design
 
@@ -36,7 +36,7 @@ plan items.
    Neighbor Discovery behavior. Existing outer next-hop resolution is not
    evidence for either subscriber case. Keep family changes atomic with the
    PDR update; removal releases both families' state.
-4. Verify IPv6-only and dual-stack N3↔N6 traffic, addresses with different
+4. Tests cover IPv6-only and dual-stack N3↔N6 traffic, addresses with different
    interface identifiers in the same prefix, a neighboring prefix that must
    not match, precedence, modification and deletion. Exercise each datapath
    target that claims support; keep the IPv4 live witness. Count operations
@@ -56,11 +56,11 @@ plan items.
    6.4, 7.4.5, 8.2.69–70). Keep the transport scope where peers can share an
    address. Report recovery within the configured window after a reported
    failure. The SMF owns session cleanup (TS 23.527 V16.7.0 §5.4).
-3. Verify Echo request, retry and matching response on the transport used by
-   the deployment, then a PFCP failure report and acknowledgement. Cover
+3. Tests cover Echo request, retry and matching response on the transport used
+   by the deployment, then a PFCP failure report and acknowledgement; also
    wrong-path, late and duplicate responses, sustained outage, and recovery.
-   Bound probe and report work by monitored paths and outstanding requests.
-   GTP-U Echo is not peer authentication; protect the link separately.
+   Probe and report work is bounded by monitored paths and outstanding
+   requests. GTP-U Echo is not peer authentication; protect the link separately.
 
 ### Peer handling and known limits
 

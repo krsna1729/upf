@@ -20,10 +20,10 @@ unsigned and without uploading anything.
 The isolated signing job uses GitHub OIDC and Cosign, with no stored private
 key. Download `signed-upf-<version>` from the successful workflow run. The
 workflow creates neither a Git tag nor a GitHub Release and pushes nothing to
-a registry. To publish, create the tag `v<version>` at the tested commit, create
-a GitHub Release from it, and attach every file from the signed artifact (the
-v1.0.0 release used this flow). The signatures cover the OCI archive **as a
-file**, not a registry manifest reference.
+a registry. To publish, create the tag `<version>` (for example `v1.0.1`) at
+the tested commit, create a GitHub Release from it, and attach every file from
+the signed artifact (the v1.0.0 release used this flow). The signatures cover
+the OCI archive **as a file**, not a registry manifest reference.
 
 To reproduce the unsigned build on a supported Linux amd64 host with
 Docker, the Buildx `docker-container` driver, Skopeo, Git and network access

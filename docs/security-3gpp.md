@@ -20,7 +20,7 @@ general assurance requirements for the product's management interfaces.
 | N3 (gNB to UPF, GTP-U) | "The transport of user data over N3 shall be integrity, confidentiality and replay-protected." IPsec ESP and IKEv2 certificate authentication are "mandatory to implement on the gNB"; "On the core network side, a SEG may be used to terminate the IPsec tunnel." NOTE: "The use of cryptographic solutions to protect N3 is an operator's decision." (TS 33.501 9.3) | Plaintext GTP-U on DPDK ports. No IPsec. |
 | N9 (UPF to UPF) | N4 and N9 "shall be confidentiality, integrity, and replay protected". "NDS/IP shall be used as specified in [3], unless security is provided by other means, e.g. physical security. A SEG may be used to terminate the NDS/IP IPsec tunnels." (TS 33.501 9.9) | Plaintext. No IPsec. |
 | N4 (SMF to UPF, PFCP) | Same clause as N9 (TS 33.501 9.9). | Plaintext PFCP on a kernel UDP socket, `-n4` default `0.0.0.0:8805`. Any peer may set up an association; there is no SMF allow-list. A Linux XFRM/strongSwan recipe is in [pq-deployment.md](pq-deployment.md); no automated IPsec lane yet. |
-| IPsec profile | "IPsec ESP implementation shall be done according to RFC 4303 [4] as profiled by TS 33.210 [3]. For IPsec implementation, tunnel mode is mandatory to support while transport mode is optional." IKEv2 certificate authentication per TS 33.310. (TS 33.501 9.1.2) | No inline IPsec; external XFRM/SEG deployment recipes are in [pq-deployment.md](pq-deployment.md). |
+| IPsec profile | "IPsec ESP implementation shall be done according to RFC 4303 [4] as profiled by TS 33.210 [3]. For IPsec implementation, tunnel mode is mandatory to support while transport mode is optional." IKEv2 certificate authentication per TS 33.310. (TS 33.501 9.1.2) | No inline IPsec; [pq-deployment.md](pq-deployment.md) has an N4 XFRM recipe and the N3/N9 SEG/GTP-firewall boundary. |
 | IPUPS (roaming N9) | "The IPUPS shall only forward GTP-U packets that contain an F-TEID that belongs to an active PDU session and discard all others. The IPUPS shall discard malformed GTP-U messages." (TS 33.501 5.9.3.4) | `[INFERENCE]` The datapath already behaves this way, but it is not claimed against this clause. Decap admits a G-PDU only on an installed, endpoint-scoped local F-TEID (`status-39`). An unknown G-PDU is answered with an Error Indication and not forwarded (`status-22`). Malformed frames drop at decap (engineering guide §3.5). |
 | SCAS: N3, N9, N4 protection | Test cases `TC_UP_DATA_CONF_UPF`, `_INT_`, `_REPLAY_`, `_CONF_UPF_N9` and `TC_CP_DATA_CONF _UPF_N4`. Their pre-condition: "The tunnel mode IPsec ESP and IKE certificate authentication is implemented." The replay test runs "if UPF supports IPsec". (TS 33.513 4.2.2.1–4.2.2.5) | Cannot be run. |
 | SCAS: TEID uniqueness | "The F-TEID set in each different N4 session establishment response is unique", after "the maximum number of concurrent N4 session establishment requests". (TS 33.513 4.2.2.6) | The UPF allocates F-TEIDs for the CH flag (`status-1`, `status-2`). `TestAReleasedTEIDIsNotReusedBeforeItsDelay` checks reuse. No test runs the maximum session count. |
@@ -92,9 +92,10 @@ are three ways to protect it:
    It is a project in its own right. The per-packet crypto cost has to be
    measured, not assumed.
 
-**Recommendation:** use option 1 (documented in [pq-deployment.md](pq-deployment.md))
-as the supported way to meet TS 33.501 9.3 and 9.9. Treat option 3 as a separate
-design, needed only if operators require the UPF itself to terminate IPsec.
+**Recommendation:** use option 1 (the N3/N9 SEG boundary and optional N4 XFRM
+recipe in [pq-deployment.md](pq-deployment.md)) as the supported way to meet
+TS 33.501 9.3 and 9.9. Treat option 3 as a separate design, needed only if
+operators require the UPF itself to terminate IPsec.
 
 ### GTP-U sender authorization
 
@@ -136,10 +137,10 @@ checklist.
   what 3GPP specifies, but using cryptography there is the operator's decision
   (TS 33.501 9.3 NOTE). On N4 and N9, NDS/IP is required unless security is provided
   by other means, e.g. physical security (9.9). TS 33.117 4.2.3.2.4 tests the
-  product's management interface. The product
-  documentation must therefore say that bessd's control API is an internal interface,
-  not the management interface. A deployment that exposes it as the management
-  interface makes its own decision.
+  product's management interface. The product documentation records bessd's
+  control API as an internal interface, not the management interface
+  ([pq-deployment.md](pq-deployment.md)). A deployment that exposes it as the
+  management interface makes its own decision.
 - **The hybrid is preferred, not required.** With the default groups, a peer without
   ML-KEM negotiates a classical TLS 1.3 group (`internal/bess/tls.go` sets only the
   minimum version). Requiring the hybrid would be a separate group policy, and it
@@ -151,16 +152,20 @@ checklist.
 ## Open work, in order
 
 The interface boundary (bessd's control API is internal, not the management
-interface) is documented above and in [pq-deployment.md](pq-deployment.md);
-N3/N9 SEG and GTP-firewall responsibilities and the default-off HTTP services
-are documented in the same places.
+interface), the N3/N9 SEG and GTP-firewall boundary, and the default-off HTTP
+endpoints are documented above and in [pq-deployment.md](pq-deployment.md). The
+complete list of management services and their default state (TS 33.117
+4.3.2.1) is still open.
 
 1. **N4 over IPsec lane:** the deployment guide exists in
    [pq-deployment.md](pq-deployment.md); add the automated two-namespace lane
    (strongSwan 6, tunnel mode, the 5.4.2 algorithms, optional ML-KEM-768).
-2. **`-n4-peers` allow-list:** not implemented; refuse associations from other
+2. **Management service inventory:** list every management service and its
+   default state (TS 33.117 4.3.2.1); only the HTTP endpoints are documented
+   today.
+3. **`-n4-peers` allow-list:** not implemented; refuse associations from other
    addresses (TS 33.117 4.3.2.2).
-3. **TEID uniqueness at maximum session count:** no test yet (TS 33.513
+4. **TEID uniqueness at maximum session count:** no test yet (TS 33.513
    4.2.2.6).
-4. **Inline ESP in BESS:** only if operators need on-box N3/N9 IPsec; requires a
+5. **Inline ESP in BESS:** only if operators need on-box N3/N9 IPsec; requires a
    scale review and measured crypto cost.

@@ -36,7 +36,7 @@ Pick a route before installing build tools:
 | Haswell-class or newer Ubuntu 24.04 amd64, native runtime | [Verify the signed native bundle and install its BESS package](docs/release.md#verify-and-install-operator). No compiler or source checkout needed. |
 | Older CPU, or controller development | [Build the Go controller](#the-go-side--no-bess-needed). For a complete UPF on an older CPU, also [build BESS and the plugin from source](#the-datapath-from-source) for your CPU. |
 
-If no `signed-upf-<version>` artifact is available, use the source route.
+If the signed bundle does not cover your host, use the source route.
 
 Dependency profiles:
 
@@ -214,10 +214,10 @@ ci/verify.sh --render                            # markdown only, last results
 ```
 
 `./...` also walks the untracked lane scratch under `build/run`, so build and
-test the two source trees explicitly, as above. `ci/verify.sh --benches` adds
-the benchmark lanes; the benchmark scripts are `ci/bench-ab.sh`,
-`ci/bench-chain.sh`, `ci/bench-modules.sh`, `ci/bench-n4.sh` and
-`ci/bench-graph.sh`.
+test the two source trees explicitly, as above. `ci/verify.sh --benches` also
+runs any claim-cited `ci/bench-*.sh` (none are cited today); run the benchmark
+scripts `ci/bench-ab.sh`, `ci/bench-chain.sh`, `ci/bench-modules.sh`,
+`ci/bench-n4.sh` and `ci/bench-graph.sh` directly.
 
 Run the lane that proves the path you touched:
 
@@ -226,7 +226,7 @@ Run the lane that proves the path you touched:
 | `ci/smoke-gtpu.sh` | decap, encap, echo reply, Error Indication; QFI and DSCP bytes |
 | `ci/session-path.sh` | one session programmed over the SDK; both chains and the End Marker byte-checked, on all three targets |
 | `ci/pdu-session-type.sh` | PDU Session Container egress bytes for uplink N9, indirect forwarding and downlink tunnels on all three targets |
-| `ci/subscriber-ipv6.sh` | SMF-provisioned IPv6 prefixes and dual-stack matching, precedence, update and deletion on all three targets |
+| `ci/subscriber-ipv6.sh` | SMF-provisioned IPv6 prefixes and dual-stack matching, update and deletion on all three targets |
 | `ci/session-live.sh` | session lifecycle, restart sweep, shared records and directional QER/rate deletion against a live daemon, on all three targets |
 | `ci/cancel-under-load.sh` | BESS client transaction-stream cancellation under healthy load against the idle ExactMatch stage fixture: healthy callers complete, cancelled callers return, and admission slots are free afterwards |
 | `ci/multiworker.sh` | all three targets on two workers: `session-path` (on the graph an uplink stream from each worker through one `PacketRate` and `UrrCount`, and End Marker relays through one Queue per worker), plus the buffering live cases on both appliance layouts |

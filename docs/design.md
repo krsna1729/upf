@@ -1760,9 +1760,8 @@ it. Unresolved neighbors fail closed in the UPF graph.
 - `UpfArpResponder` answers IPv4 ARP for N6 interface and UE addresses. `Vif`
   answers ND for its own interface address, but the graph does not proxy NDP
   for the UE pool. The deployed PDR tables carry normalized IPv4 and IPv6 key
-  fields; routed IPv6 subscriber prefixes are supported on N6 (`status-46`),
-  while on-link NDP proxy for the UE pool is not. Outer GTP-U transport supports
-  IPv4 and IPv6.
+  fields; routed IPv6 subscriber prefixes are supported on N6 (`status-46`).
+  Outer GTP-U transport supports IPv4 and IPv6.
 
 `deploy/route-path.yaml`, `deploy/route-path-appliance.yaml`,
 `deploy/route-path-session-major.yaml` and `ci/route-path.sh` exercise
