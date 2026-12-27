@@ -36,11 +36,12 @@ extensions listed at the end are open.
    Neighbor Discovery behavior. Existing outer next-hop resolution is not
    evidence for either subscriber case. Keep family changes atomic with the
    PDR update; removal releases both families' state.
-4. Tests cover IPv6-only and dual-stack N3↔N6 traffic, addresses with different
-   interface identifiers in the same prefix, a neighboring prefix that must
-   not match, precedence, modification and deletion. Exercise each datapath
-   target that claims support; keep the IPv4 live witness. Count operations
-   per changed rule and packet lookups, not elapsed time.
+4. Tests cover dual-stack N3↔N6 traffic and IPv6-only PDIs, addresses with
+   different interface identifiers in the same prefix, a neighboring prefix
+   that must not match, precedence, modification and deletion. Each datapath
+   target that claims support is exercised and keeps the IPv4 live witness;
+   cost is counted in operations per changed rule and packet lookups, not
+   elapsed time.
 
 ## GTP-U path failure design
 

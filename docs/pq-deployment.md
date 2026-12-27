@@ -11,6 +11,10 @@ protocols. See [the 3GPP security gap analysis](security-3gpp.md) for scope.
 | N4 (PFCP) | Linux XFRM with strongSwan 6 IKEv2 on both ends or equivalent security gateways | Check IKE SA/CHILD_SA, PFCP establishment, and underlay capture |
 | N3/N9 (GTP-U) | An external security gateway for encryption and a GTP firewall for sender authorization; DPDK ports bypass Linux XFRM | Check the gateway's negotiated algorithms and wire traffic separately |
 
+The internal `upfd` ↔ `bessd` control link is not the product's 3GPP management
+interface; a deployment that exposes it as that interface makes its own
+decision (see [the 3GPP security gap analysis](security-3gpp.md)).
+
 ## Internal control link: hybrid mutual TLS
 
 The [BESS security notes](https://github.com/krsna1729/bess/blob/9aca28f7a204ca877d907f47ceef7c53b205a742/docs/control-sdk.md#transport-security-d-214)
