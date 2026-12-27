@@ -198,8 +198,34 @@ sleep 1
 
 bc status >"$WORK/status.txt"
 bc get -o json >"$WORK/pipeline.json" 2>/dev/null
-printf '/ethdev/info,0\n' |
-  sudo -E env PYTHONDONTWRITEBYTECODE=1 python3 "$DPDK_TELEMETRY" >"$WORK/telemetry.json" 2>/dev/null
+dpdk_telemetry() {
+  sudo -E env PYTHONDONTWRITEBYTECODE=1 python3 "$DPDK_TELEMETRY"
+}
+# The af_packet device is not always DPDK port 0: a host VF exposed to the
+# daemon can take a lower port id. Ask DPDK for the port list, then find the
+# net_af_packet vdev by name.
+port_list=$(printf '/ethdev/list\n' | dpdk_telemetry 2>/dev/null) || {
+  echo "veth-port: DPDK telemetry failed to list ethdev ports" >&2
+  exit 1
+}
+port_ids=$(printf '%s\n' "$port_list" | python3 -c '
+import json, sys
+reply = json.load(sys.stdin)
+print(*reply.get("/ethdev/list", []))
+')
+upf_port=
+for p in $port_ids; do
+  info=$(printf '/ethdev/info,%s\n' "$p" | dpdk_telemetry 2>/dev/null) || continue
+  if printf '%s\n' "$info" | grep -q -F -- '"name": "net_af_packet'; then
+    printf '%s\n' "$info" >"$WORK/telemetry.json"
+    upf_port=$p
+    break
+  fi
+done
+if [ -z "$upf_port" ]; then
+  echo "veth-port: DPDK telemetry lists no net_af_packet ethdev (ports: ${port_ids:-none})" >&2
+  exit 1
+fi
 
 FAIL=0
 check() { # check <description> <fixed string it must contain> <file>
