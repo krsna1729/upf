@@ -33,8 +33,25 @@ GO_TEST_EXEC=(-exec "$ROOT/ci/run_capped.py")
 free_port() {
   local p
   while :; do
-    p=$(shuf -i 30000-60000 -n 1)
-    ss -ltnuH "( sport = :$p )" | grep -q . || { echo "$p"; return; }
+    # Stay below Linux's default ephemeral range (32768-60999): the kernel can
+    # hand an ephemeral port to an outbound socket and collide with a lane.
+    p=$(shuf -i 20000-29999 -n 1)
+    # Reject ports already chosen by this run. Each assignment runs in a
+    # command substitution, so consult the shell variables set before it
+    # rather than relying on a subshell update.
+    case " ${BESS_PORT:-} ${N4_PORT:-} ${SERVER:+${SERVER##*:}} " in
+      *" $p "*) continue ;;
+    esac
+    # Check every TCP/UDP socket, not only listeners: an outbound socket or a
+    # TIME_WAIT entry can hold the port while nothing is listening. With
+    # `ss -Htanu`, the local address is field 5; its port follows the last
+    # colon (IPv6 addresses contain colons too).
+    if ss -Htanu 2>/dev/null |
+      awk -v port="$p" '{ n = split($5, addr, ":"); if (addr[n] == port) found = 1 } END { exit !found }'; then
+      continue
+    fi
+    echo "$p"
+    return
   done
 }
 if [ -n "${SERVER:-}" ] && [ -z "${BESS_PORT:-}" ]; then BESS_PORT=${SERVER##*:}; fi
