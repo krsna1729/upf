@@ -237,3 +237,32 @@ func TestPublicationIsBounded(t *testing.T) {
 		t.Fatalf("%d changes, %d routes, %d hops", total, len(br.appliedRoutes), len(br.appliedHops))
 	}
 }
+
+// A merged duplicate frees its id before anything is allocated: with ids 7
+// and 8 both bound to one gateway, a new gateway still fits.
+func TestAMergedDuplicateMakesRoomForANewGateway(t *testing.T) {
+	br, _ := smallBridge(t)
+	br.cfg.NextHopLast = 8
+	binding := map[string]any{"interfaceId": json.Number("3"), "ipv4": "192.0.2.5"}
+	route := func(prefix string, id string) bess.Entry {
+		return bess.Entry{Key: map[string]any{"ipv4": prefix, "prefixLength": json.Number("24"), "domain": json.Number("1")},
+			Value: map[string]any{"nextHopId": json.Number(id)}}
+	}
+	if err := br.restore(map[string][]bess.Entry{
+		"rt/neighbors": {{Key: map[string]any{"id": json.Number("7")}, Value: binding}, {Key: map[string]any{"id": json.Number("8")}, Value: binding}},
+		"rt/routes":    {route("198.51.100.0", "7"), route("203.0.113.0", "8")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a, b := netip.MustParseAddr("192.0.2.5"), netip.MustParseAddr("192.0.2.6")
+	if err := br.Replace(t.Context(), []Route{
+		{Family: 4, Prefix: netip.MustParsePrefix("198.51.100.0/24"), Gateway: a, Table: 254, OIF: 1},
+		{Family: 4, Prefix: netip.MustParsePrefix("203.0.113.0/24"), Gateway: a, Table: 254, OIF: 1},
+		{Family: 4, Prefix: netip.MustParsePrefix("192.0.2.128/25"), Gateway: b, Table: 254, OIF: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(br.appliedRoutes) != 3 || len(br.appliedHops) != 2 || len(br.strays) != 0 || len(br.occupied) != 2 {
+		t.Fatalf("routes %v hops %v strays %v", br.appliedRoutes, br.appliedHops, br.strays)
+	}
+}

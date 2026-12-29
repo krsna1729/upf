@@ -367,6 +367,40 @@ func (b *Bridge) reconcileLocked(ctx context.Context) error {
 	if err := b.unbindUnused(ctx, desiredHops); err != nil {
 		return err
 	}
+	// Then routes whose gateway is already bound move to it, which needs no
+	// id: a restored duplicate's routes join the kept binding, and the
+	// duplicate is released before anything is allocated.
+	var moves []routeKey
+	for rk, d := range desired {
+		if id := b.hopIDs[d.hop]; id != 0 {
+			if old, ok := b.appliedRoutes[rk]; !ok || old.value.NextHopID != id {
+				moves = append(moves, rk)
+			}
+		}
+	}
+	slices.SortFunc(moves, func(x, y routeKey) int {
+		return strings.Compare(routeSortKey(desired[x].key), routeSortKey(desired[y].key))
+	})
+	for batch := range slices.Chunk(moves, maxChanges) {
+		changes := make([]bess.Change, 0, len(batch))
+		for _, rk := range batch {
+			d := desired[rk]
+			changes = append(changes, bess.Change{Resource: b.cfg.Router + "/routes", Key: bess.Fields(d.key),
+				Value: bess.Fields(RouteValue{NextHopID: b.hopIDs[d.hop]})})
+		}
+		if err := b.publish(ctx, changes); err != nil {
+			return fmt.Errorf("routebridge: applying routes: %w", err)
+		}
+		for _, rk := range batch {
+			d := desired[rk]
+			b.appliedRoutes[rk] = appliedRoute{key: d.key, value: RouteValue{NextHopID: b.hopIDs[d.hop]}}
+		}
+	}
+	if len(moves) != 0 {
+		if err := b.unbindUnused(ctx, desiredHops); err != nil {
+			return err
+		}
+	}
 
 	hopKeys := make([]hopKey, 0, len(desiredHops))
 	for hk := range desiredHops {
