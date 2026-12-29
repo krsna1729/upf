@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+package routebridge
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"net/netip"
+	"testing"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/krsna1729/upf/internal/bess"
+)
+
+func smallBridge(t *testing.T) (*Bridge, *recordingApplier) {
+	t.Helper()
+	ap := &recordingApplier{}
+	br, err := New(Config{Router: "rt", Domain: 1, Table: 254, Interfaces: map[string]uint32{"eth0": 3},
+		NextHopBase: 7, NextHopLast: 9, InterfaceName: func(int) (string, error) { return "eth0", nil }}, ap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return br, ap
+}
+
+func TestGatewayChurnReusesOnlyUnboundIDs(t *testing.T) {
+	br, ap := smallBridge(t)
+	r := Route{Family: 4, Prefix: netip.MustParsePrefix("198.51.100.0/24"), Table: 254, OIF: 1}
+	var previous uint32
+	for i := range 100 {
+		r.Gateway = netip.AddrFrom4([4]byte{192, 0, 2, byte(i + 1)})
+		ap.batches = nil
+		if err := br.ApplyEvent(t.Context(), Event{Route: r}); err != nil {
+			t.Fatal(err)
+		}
+		key, ok := bess.Get[NextHopKey](ap.batches[0][0].Key)
+		if !ok || key.ID < 7 || key.ID > 9 || previous == key.ID {
+			t.Fatalf("gateway %d: allocated %d after %d", i, key.ID, previous)
+		}
+		previous = key.ID
+	}
+}
+
+func TestRestartPreservesDefaultAndWithdrawsStaleRoute(t *testing.T) {
+	br, ap := smallBridge(t)
+	old := map[string][]bess.Entry{
+		"rt/neighbors": {{Key: map[string]any{"id": json.Number("8")}, Value: map[string]any{"interfaceId": json.Number("3"), "ipv4": "192.0.2.5"}}},
+		"rt/routes": {
+			{Key: map[string]any{"ipv4": "0.0.0.0", "domain": json.Number("1")}, Value: map[string]any{"nextHopId": json.Number("1")}},
+			{Key: map[string]any{"ipv4": "198.51.100.0", "prefixLength": json.Number("24"), "domain": json.Number("1")}, Value: map[string]any{"nextHopId": json.Number("8")}},
+		},
+	}
+	if err := br.restore(old); err != nil {
+		t.Fatal(err)
+	}
+	r := Route{Family: 4, Prefix: netip.MustParsePrefix("198.51.100.0/24"), Gateway: netip.MustParseAddr("192.0.2.5"), Table: 254, OIF: 1}
+	if err := br.Replace(t.Context(), []Route{r}); err != nil || len(ap.batches) != 0 {
+		t.Fatalf("matching snapshot changed: %+v %v", ap.batches, err)
+	}
+	r.Prefix = netip.MustParsePrefix("0.0.0.0/0")
+	if err := br.Replace(t.Context(), []Route{r}); err == nil || len(ap.batches) != 0 {
+		t.Fatalf("default not protected: %+v %v", ap.batches, err)
+	}
+	if err := br.Replace(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(ap.batches) != 2 || len(ap.batches[0]) != 1 || len(ap.batches[1]) != 1 {
+		t.Fatalf("stale entries: %+v", ap.batches)
+	}
+	k, _ := bess.Get[RouteKey](ap.batches[0][0].Key)
+	h, _ := bess.Get[NextHopKey](ap.batches[1][0].Key)
+	if k.IPv4 != "198.51.100.0" || k.PrefixLength != 24 || h.ID != 8 || ap.batches[0][0].Value != nil || ap.batches[1][0].Value != nil {
+		t.Fatalf("withdrawal deleted wrong entries: %+v", ap.batches)
+	}
+}
+
+func TestIncompleteDumpCannotTriggerWithdrawal(t *testing.T) {
+	interrupted := nlmsg(nlmsgDone, 7, nil)
+	binary.NativeEndian.PutUint16(interrupted[6:], unix.NLM_F_DUMP_INTR)
+	for _, msg := range [][]byte{interrupted, nlmsg(nlmsgDone, 8, nil), nlmsg(nlmsgDone, 7, u32(1)), nlmsg(unix.NLMSG_OVERRUN, 7, nil)} {
+		if _, _, err := parseDumpMessages(msg, 7); err == nil {
+			t.Fatalf("accepted %x as a complete dump", msg)
+		}
+	}
+}

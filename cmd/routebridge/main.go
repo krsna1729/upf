@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"os/signal"
 	"strconv"
@@ -54,7 +55,8 @@ func main() {
 		router  = flag.String("router", "rt_transport", "BESS Router module name")
 		domain  = flag.Uint("domain", 1, "BESS route domain")
 		table   = flag.Uint("table", 254, "Linux routing table to mirror")
-		base    = flag.Uint("next-hop-base", 1024, "first Router neighbor id to allocate")
+		base    = flag.Uint("next-hop-base", 1024, "first id in the bridge's exclusive neighbor range")
+		last    = flag.Uint("next-hop-last", 0, "last reserved id, inclusive; explicitly set to recover previous bindings")
 		tlsCA   = flag.String("bess-tls-ca", "", "PEM CA that signed bessd's certificate: dial -bess over TLS 1.3. Empty: plaintext")
 		tlsCert = flag.String("bess-tls-cert", "", "PEM client certificate for a bessd that requires mutual TLS (with -bess-tls-key)")
 		tlsKey  = flag.String("bess-tls-key", "", "PEM private key for -bess-tls-cert")
@@ -64,6 +66,9 @@ func main() {
 	flag.Parse()
 	if *addr == "" {
 		log.Fatal("routebridge: -bess is required")
+	}
+	if *base == 0 || *base > math.MaxUint32 || *last > math.MaxUint32 || *domain > math.MaxUint32 || *table > math.MaxUint32 {
+		log.Fatal("routebridge: invalid next-hop range, table or domain")
 	}
 	if len(ifaces) == 0 {
 		log.Fatal("routebridge: at least one -iface name=id is required")
@@ -96,12 +101,13 @@ func main() {
 	}
 	defer nl.Close()
 
-	bridge, err := routebridge.New(routebridge.Config{
+	bridge, err := routebridge.Attach(ctx, routebridge.Config{
 		Router:      *router,
 		Domain:      uint32(*domain),
 		Table:       uint32(*table),
 		Interfaces:  ifaces,
 		NextHopBase: uint32(*base),
+		NextHopLast: uint32(*last),
 	}, client)
 	if err != nil {
 		log.Fatalf("routebridge: %v", err)

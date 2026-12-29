@@ -56,6 +56,10 @@ type wireEvent struct {
 }
 
 func parseRawMessages(b []byte) ([]wireEvent, bool, error) {
+	return parseDumpMessages(b, 0)
+}
+
+func parseDumpMessages(b []byte, dumpSeq uint32) ([]wireEvent, bool, error) {
 	var events []wireEvent
 	var done bool
 	for off := 0; off < len(b); {
@@ -65,12 +69,18 @@ func parseRawMessages(b []byte) ([]wireEvent, bool, error) {
 		nlen := int(binary.NativeEndian.Uint32(b[off:]))
 		typ := binary.NativeEndian.Uint16(b[off+4:])
 		seq := binary.NativeEndian.Uint32(b[off+8:])
+		if binary.NativeEndian.Uint16(b[off+6:])&unix.NLM_F_DUMP_INTR != 0 || typ == unix.NLMSG_OVERRUN {
+			return nil, false, errors.New("routebridge: incomplete netlink dump")
+		}
 		if nlen < nlmsgHeaderLen || nlen > len(b)-off {
 			return nil, false, fmt.Errorf("routebridge: netlink length %d at %d", nlen, off)
 		}
 		payload := b[off+nlmsgHeaderLen : off+nlen]
 		off += align4(nlen)
 		if typ == nlmsgDone {
+			if (dumpSeq != 0 && seq != dumpSeq) || (len(payload) != 0 && (len(payload) < 4 || binary.NativeEndian.Uint32(payload) != 0)) {
+				return nil, false, errors.New("routebridge: unexpected or failed dump completion")
+			}
 			done = true
 			continue
 		}
@@ -272,14 +282,17 @@ func (n *Netlink) dump() ([]Route, []Event, error) {
 	var pending []Event
 	buf := make([]byte, 64*1024)
 	for {
-		nread, _, err := unix.Recvfrom(n.fd, buf, 0)
+		nread, _, flags, _, err := unix.Recvmsg(n.fd, buf, nil, 0)
+		if flags&unix.MSG_TRUNC != 0 {
+			err = unix.EMSGSIZE
+		}
 		if err != nil {
 			if err == unix.EINTR {
 				continue
 			}
 			return nil, nil, fmt.Errorf("routebridge: netlink dump read: %w", err)
 		}
-		raw, done, err := parseRawMessages(buf[:nread])
+		raw, done, err := parseDumpMessages(buf[:nread], seq)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -332,7 +345,10 @@ func (n *Netlink) Run(ctx context.Context, replace func(context.Context, []Route
 		if ready == 0 {
 			continue
 		}
-		nread, _, err := unix.Recvfrom(n.fd, buf, 0)
+		nread, _, flags, _, err := unix.Recvmsg(n.fd, buf, nil, 0)
+		if flags&unix.MSG_TRUNC != 0 {
+			err = unix.EMSGSIZE
+		}
 		if err != nil {
 			if err == unix.EINTR {
 				continue

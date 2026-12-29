@@ -15,7 +15,17 @@ For each matching Linux route it writes two BESS resources:
 
 The selected interface is mapped by name to a Router interface id. The default
 Linux table is `254` (main), the default BESS domain is `1`, and the first
-allocated neighbor id is `1024`. A route update in netlink becomes one Router
+allocated neighbor id is `1024`. Reserve `-next-hop-base` through
+`-next-hop-last` (inclusive, default last: Router capacity) exclusively for
+this domain and bridge. If the range already contains bindings, an explicit
+`-next-hop-last` is required to recover them. Do not point it at somebody
+else's bindings. Use one writer for the domain's dynamic prefixes. Do not
+change the range, domain or interface map until the old owner has drained.
+On startup the bridge reads the Router before applying the Linux snapshot:
+it retains matching bindings and withdraws stale routes and unused bindings
+in its reservation. An exact collision with a foreign route is an error,
+including a Linux default route matching a graph default. More-specific
+routes can coexist with that default. A route update in netlink becomes one Router
 transaction: neighbor upserts first, then route upserts and deletes. Hop
 bindings no route references are removed in a second transaction after the
 route deletes land, because Router refuses to unbind a referenced hop.
@@ -41,7 +51,7 @@ Not handled by this bridge:
 
 ```sh
 routebridge -bess /run/bessd/control.sock \
-  -router rt_transport -domain 1 -table 254 \
+  -router rt_transport -domain 1 -table 254 -next-hop-base 1024 -next-hop-last 2047 \
   -iface eth0=1 -iface eth1=2
 ```
 

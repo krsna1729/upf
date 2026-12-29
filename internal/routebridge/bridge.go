@@ -8,13 +8,15 @@ package routebridge
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"math"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/krsna1729/upf/internal/bess"
 )
@@ -56,6 +58,7 @@ type Config struct {
 	Table         uint32
 	Interfaces    map[string]uint32 // Linux interface name -> Router interface id
 	NextHopBase   uint32
+	NextHopLast   uint32 // inclusive; the CLI reads the Router's capacity
 	InterfaceName func(ifindex int) (string, error)
 }
 
@@ -100,6 +103,8 @@ type Bridge struct {
 	appliedHops   map[hopKey]appliedHop
 	hopIDs        map[hopKey]uint32
 	nextHopID     uint32
+	occupied      map[uint32]bool
+	foreign       map[routeKey]bool
 }
 
 // New returns a bridge writing to cfg.Router through ap.
@@ -113,8 +118,11 @@ func New(cfg Config, ap Applier) (*Bridge, error) {
 	if cfg.NextHopBase == 0 {
 		cfg.NextHopBase = 1024
 	}
-	if cfg.NextHopBase == math.MaxUint32 {
-		return nil, fmt.Errorf("routebridge: NextHopBase is exhausted")
+	if cfg.NextHopLast == 0 {
+		cfg.NextHopLast = 4096 // RouterArg's default
+	}
+	if cfg.NextHopBase > cfg.NextHopLast {
+		return nil, fmt.Errorf("routebridge: empty next-hop range %d..%d", cfg.NextHopBase, cfg.NextHopLast)
 	}
 	if cfg.Interfaces == nil {
 		cfg.Interfaces = map[string]uint32{}
@@ -136,6 +144,8 @@ func New(cfg Config, ap Applier) (*Bridge, error) {
 		appliedHops:   map[hopKey]appliedHop{},
 		hopIDs:        map[hopKey]uint32{},
 		nextHopID:     cfg.NextHopBase,
+		occupied:      map[uint32]bool{},
+		foreign:       map[routeKey]bool{},
 	}, nil
 }
 
@@ -260,6 +270,48 @@ func hopSortKey(h hopKey) string {
 	return fmt.Sprintf("%d:%010d:%x", h.family, h.iface, h.addr)
 }
 
+// Cursor order leaves the longest possible grace period before reuse.
+// Never rebind a still-live id, including one this update will release.
+func (b *Bridge) allocate() (uint32, error) {
+	start := b.nextHopID
+	for {
+		id := b.nextHopID
+		if id == b.cfg.NextHopLast {
+			b.nextHopID = b.cfg.NextHopBase
+		} else {
+			b.nextHopID++
+		}
+		if !b.occupied[id] {
+			b.occupied[id] = true
+			return id, nil
+		}
+		if b.nextHopID == start {
+			return 0, fmt.Errorf("routebridge: next-hop range %d..%d exhausted", b.cfg.NextHopBase, b.cfg.NextHopLast)
+		}
+	}
+}
+
+// A wrapped cursor may hit an unbound slot before the last reader passed
+// through quiescence. Only a definite rejection of that bind is retryable.
+func (b *Bridge) publish(ctx context.Context, changes []bess.Change) error {
+	for delay := time.Millisecond; ; delay *= 2 {
+		err := b.ap.Apply(ctx, changes...)
+		var rejected *bess.RejectedError
+		if delay > 64*time.Millisecond || !errors.As(err, &rejected) || len(rejected.Failures) != 1 {
+			return err
+		}
+		f := rejected.Failures[0]
+		if f.Index < 0 || f.Index >= len(changes) || changes[f.Index].Resource != b.cfg.Router+"/neighbors" || !strings.HasSuffix(f.Error, " is still retiring") {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
 func (b *Bridge) reconcileLocked(ctx context.Context) error {
 	desired := make(map[routeKey]desiredRoute, len(b.linux))
 	desiredHops := make(map[hopKey]NeighborBinding)
@@ -272,6 +324,9 @@ func (b *Bridge) reconcileLocked(ctx context.Context) error {
 		if !ok {
 			continue
 		}
+		if b.foreign[rk] {
+			return fmt.Errorf("routebridge: refusing to replace foreign route %s in domain %d", r.Prefix, rk.domain)
+		}
 		desired[rk] = d
 		desiredHops[hk] = binding
 	}
@@ -283,15 +338,23 @@ func (b *Bridge) reconcileLocked(ctx context.Context) error {
 	slices.SortFunc(hopKeys, func(a, b hopKey) int { return strings.Compare(hopSortKey(a), hopSortKey(b)) })
 
 	var changes []bess.Change
+	allocated := map[hopKey]uint32{}
+	defer func() {
+		// Until the batch lands these reservations are private. The command
+		// exits on an unanswered write and re-reads the daemon on restart.
+		for _, id := range allocated {
+			delete(b.occupied, id)
+		}
+	}()
 	for _, hk := range hopKeys {
 		id, ok := b.hopIDs[hk]
 		if !ok {
-			if b.nextHopID == math.MaxUint32 {
-				return fmt.Errorf("routebridge: next-hop id space exhausted")
+			var err error
+			id, err = b.allocate()
+			if err != nil {
+				return err
 			}
-			id = b.nextHopID
-			b.nextHopID++
-			b.hopIDs[hk] = id
+			allocated[hk] = id
 		}
 		if old, ok := b.appliedHops[hk]; ok && old.id == id && old.binding == desiredHops[hk] {
 			continue
@@ -315,6 +378,9 @@ func (b *Bridge) reconcileLocked(ctx context.Context) error {
 	for _, rk := range routeKeys {
 		d := desired[rk]
 		id := b.hopIDs[d.hop]
+		if id == 0 {
+			id = allocated[d.hop]
+		}
 		d.value = RouteValue{NextHopID: id}
 		old, ok := b.appliedRoutes[rk]
 		if ok && old.value == d.value {
@@ -344,9 +410,11 @@ func (b *Bridge) reconcileLocked(ctx context.Context) error {
 		})
 	}
 	if len(changes) != 0 {
-		if err := b.ap.Apply(ctx, changes...); err != nil {
+		if err := b.publish(ctx, changes); err != nil {
 			return fmt.Errorf("routebridge: applying routes: %w", err)
 		}
+		maps.Copy(b.hopIDs, allocated)
+		allocated = nil
 		// The transaction landed: record every desired route with the id
 		// allocated above, and drop the erased routes.
 		for rk, d := range desired {
@@ -384,6 +452,7 @@ func (b *Bridge) reconcileLocked(ctx context.Context) error {
 			return fmt.Errorf("routebridge: unbinding next hops: %w", err)
 		}
 		for _, hk := range orphanHops {
+			delete(b.occupied, b.hopIDs[hk])
 			delete(b.appliedHops, hk)
 			delete(b.hopIDs, hk)
 		}
