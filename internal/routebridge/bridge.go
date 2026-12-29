@@ -7,6 +7,7 @@
 package routebridge
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -105,6 +106,7 @@ type Bridge struct {
 	nextHopID     uint32
 	occupied      map[uint32]bool
 	foreign       map[routeKey]bool
+	recovered     bool
 }
 
 // New returns a bridge writing to cfg.Router through ap.
@@ -219,17 +221,7 @@ func addr16(a netip.Addr) [16]byte {
 	return a.As16()
 }
 
-func (b *Bridge) translate(r Route) (desiredRoute, hopKey, NeighborBinding, bool) {
-	if r.Type != 0 && r.Type != rtnUnicast {
-		return desiredRoute{}, hopKey{}, NeighborBinding{}, false
-	}
-	if r.OIF <= 0 {
-		return desiredRoute{}, hopKey{}, NeighborBinding{}, false
-	}
-	name, err := b.cfg.InterfaceName(r.OIF)
-	if err != nil {
-		return desiredRoute{}, hopKey{}, NeighborBinding{}, false
-	}
+func (b *Bridge) translate(r Route, name string) (desiredRoute, hopKey, NeighborBinding, bool) {
 	ifaceID, ok := b.cfg.Interfaces[name]
 	if !ok || ifaceID == 0 {
 		return desiredRoute{}, hopKey{}, NeighborBinding{}, false
@@ -316,7 +308,14 @@ func (b *Bridge) reconcileLocked(ctx context.Context) error {
 	desired := make(map[routeKey]desiredRoute, len(b.linux))
 	desiredHops := make(map[hopKey]NeighborBinding)
 	for _, r := range b.linux {
-		d, hk, binding, ok := b.translate(r)
+		if (r.Type != 0 && r.Type != rtnUnicast) || r.OIF <= 0 {
+			continue
+		}
+		name, err := b.cfg.InterfaceName(r.OIF)
+		if err != nil {
+			return fmt.Errorf("routebridge: cannot resolve interface %d: %w", r.OIF, err)
+		}
+		d, hk, binding, ok := b.translate(r, name)
 		if !ok {
 			continue
 		}
@@ -329,6 +328,23 @@ func (b *Bridge) reconcileLocked(ctx context.Context) error {
 		}
 		desired[rk] = d
 		desiredHops[hk] = binding
+	}
+
+	// A crash between withdrawal and unbind leaves a binding without a
+	// route. Reclaim those slots before the first allocation, even when the
+	// reservation is full. Never unbind a hop that a live route still uses.
+	if uint64(len(desiredHops)) > uint64(b.cfg.NextHopLast-b.cfg.NextHopBase)+1 {
+		return fmt.Errorf("routebridge: too many gateways for the reserved range")
+	}
+	if b.recovered {
+		inUse := make(map[uint32]bool, len(b.appliedHops))
+		for _, r := range b.appliedRoutes {
+			inUse[r.value.NextHopID] = true
+		}
+		if err := b.unbindUnused(ctx, desiredHops, inUse); err != nil {
+			return err
+		}
+		b.recovered = false
 	}
 
 	hopKeys := make([]hopKey, 0, len(desiredHops))
@@ -428,19 +444,22 @@ func (b *Bridge) reconcileLocked(ctx context.Context) error {
 		}
 	}
 
-	// Unbind hops no route names any more. Router refuses an unbind while a
-	// route still references the hop, so this is a second transaction after
-	// the route erases landed.
+	return b.unbindUnused(ctx, desiredHops, nil)
+}
+
+func (b *Bridge) unbindUnused(ctx context.Context, desiredHops map[hopKey]NeighborBinding, inUse map[uint32]bool) error {
 	var orphanHops []hopKey
 	for hk := range b.appliedHops {
-		if _, ok := desiredHops[hk]; !ok {
+		if _, ok := desiredHops[hk]; !ok && !inUse[b.appliedHops[hk].id] {
 			orphanHops = append(orphanHops, hk)
 		}
 	}
-	if len(orphanHops) != 0 {
-		slices.SortFunc(orphanHops, func(a, b hopKey) int { return strings.Compare(hopSortKey(a), hopSortKey(b)) })
-		var unbind []bess.Change
-		for _, hk := range orphanHops {
+	slices.SortFunc(orphanHops, func(x, y hopKey) int { return cmp.Compare(b.appliedHops[x].id, b.appliedHops[y].id) })
+	// scale: at most 256 retirements per transaction. Only a confirmed
+	// batch releases its ids, so a later refusal is recoverable.
+	for batch := range slices.Chunk(orphanHops, 256) {
+		unbind := make([]bess.Change, 0, len(batch))
+		for _, hk := range batch {
 			old := b.appliedHops[hk]
 			unbind = append(unbind, bess.Change{
 				Resource: b.cfg.Router + "/neighbors",
@@ -451,7 +470,7 @@ func (b *Bridge) reconcileLocked(ctx context.Context) error {
 		if err := b.ap.Apply(ctx, unbind...); err != nil {
 			return fmt.Errorf("routebridge: unbinding next hops: %w", err)
 		}
-		for _, hk := range orphanHops {
+		for _, hk := range batch {
 			delete(b.occupied, b.hopIDs[hk])
 			delete(b.appliedHops, hk)
 			delete(b.hopIDs, hk)

@@ -5,7 +5,9 @@ package routebridge
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"net/netip"
+	"strconv"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -72,6 +74,53 @@ func TestRestartPreservesDefaultAndWithdrawsStaleRoute(t *testing.T) {
 	h, _ := bess.Get[NextHopKey](ap.batches[1][0].Key)
 	if k.IPv4 != "198.51.100.0" || k.PrefixLength != 24 || h.ID != 8 || ap.batches[0][0].Value != nil || ap.batches[1][0].Value != nil {
 		t.Fatalf("withdrawal deleted wrong entries: %+v", ap.batches)
+	}
+}
+
+func TestLookupFailurePreservesLastPublication(t *testing.T) {
+	br, ap := smallBridge(t)
+	r := Route{Family: 4, Prefix: netip.MustParsePrefix("198.51.100.0/24"), Gateway: netip.MustParseAddr("192.0.2.4"), Table: 254, OIF: 1}
+	if err := br.Replace(t.Context(), []Route{r}); err != nil {
+		t.Fatal(err)
+	}
+	ap.batches = nil
+	br.cfg.InterfaceName = func(int) (string, error) { return "", errors.New("lookup interrupted") }
+	if err := br.Replace(t.Context(), []Route{r}); err == nil || len(ap.batches) != 0 {
+		t.Fatalf("a failed lookup became a withdrawal: %v %+v", err, ap.batches)
+	}
+}
+
+func TestRestartReclaimsFullReservationInBoundedBatches(t *testing.T) {
+	br, ap := smallBridge(t)
+	br.cfg.NextHopLast = 2055
+	var entries []bess.Entry
+	for id := 7; id <= 2055; id++ {
+		addr := netip.AddrFrom4([4]byte{10, 0, byte(id >> 8), byte(id)})
+		entries = append(entries, bess.Entry{
+			Key:   map[string]any{"id": json.Number(strconv.Itoa(id))},
+			Value: map[string]any{"interfaceId": json.Number("3"), "ipv4": addr.String()},
+		})
+	}
+	if err := br.restore(map[string][]bess.Entry{"rt/neighbors": entries}); err != nil {
+		t.Fatal(err)
+	}
+	r := Route{Family: 4, Prefix: netip.MustParsePrefix("198.51.100.0/24"), Gateway: netip.MustParseAddr("192.0.2.4"), Table: 254, OIF: 1}
+	if err := br.Replace(t.Context(), []Route{r}); err != nil {
+		t.Fatal(err)
+	}
+	erased := 0
+	for _, batch := range ap.batches {
+		if len(batch) > 256 {
+			t.Fatalf("unbounded batch: %d", len(batch))
+		}
+		for _, ch := range batch {
+			if ch.Value == nil {
+				erased++
+			}
+		}
+	}
+	if erased != len(entries) || len(br.appliedRoutes) != 1 || len(br.occupied) != 1 {
+		t.Fatalf("erased %d, published %v, occupied %v", erased, br.appliedRoutes, br.occupied)
 	}
 }
 

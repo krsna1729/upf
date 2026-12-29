@@ -65,6 +65,7 @@ func address(fields map[string]any) (netip.Addr, error) {
 }
 
 func (b *Bridge) restore(entries map[string][]bess.Entry) error {
+	b.recovered = true
 	prefix := b.cfg.Router + "/"
 	reserved := func(id uint32) bool { return id >= b.cfg.NextHopBase && id <= b.cfg.NextHopLast }
 	for _, entry := range entries[prefix+"next_hops"] {
