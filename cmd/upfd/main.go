@@ -341,8 +341,8 @@ func run() error {
 		}
 		if bridgeSpec != nil {
 			// Stopped before the client closes: the deferred calls run in
-			// reverse order.
-			if routes, err = startRouteBridge(ctx, client.SDK(), *bridgeSpec, log); err != nil {
+			// reverse order. It writes nothing until started below.
+			if routes, err = attachRouteBridge(ctx, client.SDK(), *bridgeSpec, log); err != nil {
 				return err
 			}
 			defer routes.stop()
@@ -559,6 +559,10 @@ func run() error {
 	}
 	if err := srv.Listen(); err != nil {
 		return err
+	}
+	// Routes are written only once startup has passed.
+	if routes != nil {
+		routes.start(ctx)
 	}
 	log.Info("n4 listening", "addr", srv.Addr().String(), "node_id", id)
 

@@ -114,17 +114,21 @@ type routeBridge struct {
 	current *routebridge.Bridge
 }
 
-// startRouteBridge discovers and attaches once, so a wrong module, side or
-// ownership refuses the start; later failures are retried.
-func startRouteBridge(ctx context.Context, client *bess.Client, spec routeBridgeSpec, log *slog.Logger) (*routeBridge, error) {
+// attachRouteBridge discovers and attaches once, writing nothing, so a wrong
+// module, side, interface or ownership refuses the start; start runs it once
+// the rest of startup has passed, and later failures are retried.
+func attachRouteBridge(ctx context.Context, client *bess.Client, spec routeBridgeSpec, log *slog.Logger) (*routeBridge, error) {
 	b, err := spec.attach(ctx, client, log)
 	if err != nil {
 		return nil, fmt.Errorf("-route-bridge: %w", err)
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	r := &routeBridge{spec: spec, client: client, log: log, cancel: cancel, done: make(chan struct{}), current: b}
-	go r.run(ctx, b)
-	return r, nil
+	return &routeBridge{spec: spec, client: client, log: log, done: make(chan struct{}), current: b}, nil
+}
+
+// start runs the attached bridge until stop.
+func (r *routeBridge) start(ctx context.Context) {
+	ctx, r.cancel = context.WithCancel(ctx)
+	go r.run(ctx, r.current)
 }
 
 func (s routeBridgeSpec) attach(ctx context.Context, client *bess.Client, log *slog.Logger) (*routebridge.Bridge, error) {
@@ -156,6 +160,9 @@ func (r *routeBridge) run(ctx context.Context, b *routebridge.Bridge) {
 		if time.Since(started) > time.Minute {
 			backoff = time.Second
 		}
+		r.mu.Lock()
+		r.current = nil // not synced until a replacement has synced
+		r.mu.Unlock()
 		r.log.Error("route bridge stopped; starting again", "error", err, "after", backoff)
 		for {
 			select {
@@ -178,14 +185,21 @@ func (r *routeBridge) run(ctx context.Context, b *routebridge.Bridge) {
 
 // stop cancels the bridge and waits for it, before the client closes.
 func (r *routeBridge) stop() {
+	if r.cancel == nil {
+		return // never started: startup failed after the attach
+	}
 	r.cancel()
 	<-r.done
 }
 
+// status is the running bridge's; ready only once it has synced.
 func (r *routeBridge) status() (routebridge.Status, bool) {
 	r.mu.Lock()
 	b := r.current
 	r.mu.Unlock()
+	if b == nil {
+		return routebridge.Status{}, false
+	}
 	select {
 	case <-b.Ready():
 		return b.Status(), true
