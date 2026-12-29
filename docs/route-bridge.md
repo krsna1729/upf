@@ -96,6 +96,8 @@ have carried.
   resync, a restart that withdraws what Linux deleted
   meanwhile, a range over the graph's own hop refused, upfd's metrics, and
   no change to any other resource.
-- `internal/routetarget` pins the appliances' defaults.
+- `internal/routetarget` pins the appliances' defaults in a unit test, and
+  the lane checks them against the next-hop and neighbor capacities each
+  running appliance states, for both routers.
 - BESS's own tests cover the controller against a fake that enforces the
   engine's rules and against a live daemon.

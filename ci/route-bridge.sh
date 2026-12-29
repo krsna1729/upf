@@ -15,6 +15,8 @@
 #   - a restarted bridge adopts its ids and withdraws what Linux deleted while
 #     it was down;
 #   - nothing else in the graph changes (the session tables included);
+#   - on the appliances, internal/routetarget's defaults are the capacities
+#     the daemon states (TestLiveCapacitiesMatchTheDaemon);
 #   - a bridge whose ids overlap the graph's own hop is refused at start.
 #
 # It needs a user network namespace (unshare -Urn), not root.
@@ -103,6 +105,16 @@ for TARGET in router graph appliance session-major; do
   bessd_apply "$WORK/graph.yaml"
   expect "the graph's dual-stack default" "$DEFAULTS"
   BEFORE=$(snapshot | python3 ci/route-bridge.py rest "$TABLES")
+  if [ -n "$SIDE" ]; then
+    # internal/routetarget's copy of the appliance's defaults, against the
+    # capacities the running appliance states, for both of its routers.
+    for side in transport inner; do
+      UPF_BESS_TARGET=$SERVER UPF_ROUTE_TARGET=$MODULE,$side "$GO" test "${GO_TEST_EXEC[@]}" \
+        ./internal/routetarget -run '^TestLiveCapacitiesMatchTheDaemon$' -count=1 >"$WORK/capacity.log" 2>&1 ||
+        { cat "$WORK/capacity.log" >&2; fail "the $side router's capacities differ from the daemon's"; }
+    done
+    echo "ok: $TARGET: the adapter's capacities are the daemon's, inner and transport"
+  fi
   # The applied graph with its worker placement, for the reapply below.
   "$BESSCTL" -s "$SERVER" get -o yaml >"$WORK/applied.yaml" 2>/dev/null
 
