@@ -65,7 +65,6 @@ func address(fields map[string]any) (netip.Addr, error) {
 }
 
 func (b *Bridge) restore(entries map[string][]bess.Entry) error {
-	b.recovered = true
 	prefix := b.cfg.Router + "/"
 	reserved := func(id uint32) bool { return id >= b.cfg.NextHopBase && id <= b.cfg.NextHopLast }
 	for _, entry := range entries[prefix+"next_hops"] {
@@ -94,10 +93,15 @@ func (b *Bridge) restore(entries map[string][]bess.Entry) error {
 		} else {
 			binding.IPv6 = addr.String()
 		}
+		b.occupied[id] = true
 		if b.hopIDs[hk] != 0 {
-			return fmt.Errorf("routebridge: duplicate binding for %s", addr)
+			// The bridge before this fix restarted its allocator at the base
+			// and could bind one gateway twice. Keep the first; routes on the
+			// other move to it, and it is unbound once nothing names it.
+			b.strays[id] = true
+			continue
 		}
-		b.hopIDs[hk], b.occupied[id] = id, true
+		b.hopIDs[hk] = id
 		b.appliedHops[hk] = appliedHop{id, binding}
 	}
 	for _, entry := range entries[prefix+"routes"] {

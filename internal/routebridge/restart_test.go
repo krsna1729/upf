@@ -133,3 +133,107 @@ func TestIncompleteDumpCannotTriggerWithdrawal(t *testing.T) {
 		}
 	}
 }
+
+// A restart whose reservation is full of bindings that stale routes still
+// name: the stale routes are withdrawn and their bindings released before
+// anything is allocated.
+func TestRestartWithdrawsStaleRoutesBeforeAllocating(t *testing.T) {
+	br, ap := smallBridge(t)
+	old := map[string][]bess.Entry{}
+	for id := 7; id <= 9; id++ {
+		old["rt/neighbors"] = append(old["rt/neighbors"], bess.Entry{
+			Key:   map[string]any{"id": json.Number(strconv.Itoa(id))},
+			Value: map[string]any{"interfaceId": json.Number("3"), "ipv4": "192.0.2." + strconv.Itoa(id)},
+		})
+		old["rt/routes"] = append(old["rt/routes"], bess.Entry{
+			Key:   map[string]any{"ipv4": "10.0." + strconv.Itoa(id) + ".0", "prefixLength": json.Number("24"), "domain": json.Number("1")},
+			Value: map[string]any{"nextHopId": json.Number(strconv.Itoa(id))},
+		})
+	}
+	if err := br.restore(old); err != nil {
+		t.Fatal(err)
+	}
+	r := Route{Family: 4, Prefix: netip.MustParsePrefix("198.51.100.0/24"), Gateway: netip.MustParseAddr("192.0.2.44"), Table: 254, OIF: 1}
+	if err := br.Replace(t.Context(), []Route{r}); err != nil {
+		t.Fatal(err)
+	}
+	// Erases, then unbinds, then the new bind and its route.
+	if len(ap.batches) != 3 || len(ap.batches[0]) != 3 || len(ap.batches[1]) != 3 || len(ap.batches[2]) != 2 ||
+		len(br.appliedRoutes) != 1 || len(br.occupied) != 1 {
+		t.Fatalf("batches %+v, published %v, occupied %v", ap.batches, br.appliedRoutes, br.occupied)
+	}
+}
+
+// The bridge before this fix could bind one gateway at two ids. Recovery
+// keeps one, moves the routes on the other to it, and releases the other.
+func TestRestartMergesDuplicateBindings(t *testing.T) {
+	br, ap := smallBridge(t)
+	binding := map[string]any{"interfaceId": json.Number("3"), "ipv4": "192.0.2.5"}
+	route := func(prefix string, id string) bess.Entry {
+		return bess.Entry{Key: map[string]any{"ipv4": prefix, "prefixLength": json.Number("24"), "domain": json.Number("1")},
+			Value: map[string]any{"nextHopId": json.Number(id)}}
+	}
+	if err := br.restore(map[string][]bess.Entry{
+		"rt/neighbors": {{Key: map[string]any{"id": json.Number("7")}, Value: binding}, {Key: map[string]any{"id": json.Number("8")}, Value: binding}},
+		"rt/routes":    {route("198.51.100.0", "7"), route("203.0.113.0", "8")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gw := netip.MustParseAddr("192.0.2.5")
+	if err := br.Replace(t.Context(), []Route{
+		{Family: 4, Prefix: netip.MustParsePrefix("198.51.100.0/24"), Gateway: gw, Table: 254, OIF: 1},
+		{Family: 4, Prefix: netip.MustParsePrefix("203.0.113.0/24"), Gateway: gw, Table: 254, OIF: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[uint32]bool{}
+	for _, r := range br.appliedRoutes {
+		ids[r.value.NextHopID] = true
+	}
+	if len(ids) != 1 || len(br.strays) != 0 || len(br.occupied) != 1 || len(ap.batches) != 2 {
+		t.Fatalf("routes on %v, strays %v, occupied %v, batches %+v", ids, br.strays, br.occupied, ap.batches)
+	}
+}
+
+// A connected prefix is never published, so its interface is never looked
+// up: a vanished interface there does not stop the mirror.
+func TestConnectedPrefixesNeedNoLookup(t *testing.T) {
+	br, _ := smallBridge(t)
+	br.cfg.InterfaceName = func(ifindex int) (string, error) {
+		if ifindex == 2 {
+			return "", errors.New("gone")
+		}
+		return "eth0", nil
+	}
+	if err := br.Replace(t.Context(), []Route{
+		{Family: 4, Prefix: netip.MustParsePrefix("192.0.2.0/24"), Table: 254, OIF: 2},
+		{Family: 4, Prefix: netip.MustParsePrefix("198.51.100.0/24"), Gateway: netip.MustParseAddr("192.0.2.4"), Table: 254, OIF: 1},
+	}); err != nil || len(br.appliedRoutes) != 1 {
+		t.Fatalf("%v, published %v", err, br.appliedRoutes)
+	}
+}
+
+// A large table publishes in bounded transactions, binds before the routes
+// naming them.
+func TestPublicationIsBounded(t *testing.T) {
+	br, ap := smallBridge(t)
+	br.cfg.NextHopLast = 1000
+	var routes []Route
+	for i := range 1000 {
+		routes = append(routes, Route{Family: 4, Prefix: netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(i >> 8), byte(i), 0}), 24),
+			Gateway: netip.AddrFrom4([4]byte{192, 0, 2, byte(2 + i%200)}), Table: 254, OIF: 1})
+	}
+	if err := br.Replace(t.Context(), routes); err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, batch := range ap.batches {
+		if len(batch) > maxChanges {
+			t.Fatalf("a batch of %d changes", len(batch))
+		}
+		total += len(batch)
+	}
+	if total != 1200 || len(br.appliedRoutes) != 1000 || len(br.appliedHops) != 200 {
+		t.Fatalf("%d changes, %d routes, %d hops", total, len(br.appliedRoutes), len(br.appliedHops))
+	}
+}

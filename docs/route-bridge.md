@@ -25,10 +25,17 @@ On startup the bridge reads the Router before applying the Linux snapshot:
 it retains matching bindings and withdraws stale routes and unused bindings
 in its reservation. An exact collision with a foreign route is an error,
 including a Linux default route matching a graph default. More-specific
-routes can coexist with that default. A route update in netlink becomes one Router
-transaction: neighbor upserts first, then route upserts and deletes. Hop
-bindings no route references are removed in a second transaction after the
-route deletes land, because Router refuses to unbind a referenced hop.
+routes can coexist with that default. A gateway bound at two ids by an older
+bridge is merged: its routes move to one id and the other is released.
+
+A route update in netlink is applied in bounded Router transactions (at most
+256 changes each, in order): route deletes first, then the bindings they leave
+unreferenced, then neighbor upserts and the route upserts naming them, and
+last the bindings those leave unreferenced, because Router refuses to unbind a
+referenced hop. Withdrawing first gives a full FIB or a full reservation room
+before anything is added; moving one prefix to a new gateway still needs one
+free id in the reservation. A 256-change transaction fits the engine's default
+retire budget (2,048); a daemon started with a budget below 256 refuses it.
 
 ## Supported routes
 

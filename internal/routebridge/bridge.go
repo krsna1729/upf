@@ -11,7 +11,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"net/netip"
 	"slices"
@@ -106,8 +105,12 @@ type Bridge struct {
 	nextHopID     uint32
 	occupied      map[uint32]bool
 	foreign       map[routeKey]bool
-	recovered     bool
+	strays        map[uint32]bool // a second restored binding of one gateway
 }
+
+// maxChanges bounds one transaction: every change may retire one object,
+// within the engine's default retire budget (2,048).
+const maxChanges = 256
 
 // New returns a bridge writing to cfg.Router through ap.
 func New(cfg Config, ap Applier) (*Bridge, error) {
@@ -148,6 +151,7 @@ func New(cfg Config, ap Applier) (*Bridge, error) {
 		nextHopID:     cfg.NextHopBase,
 		occupied:      map[uint32]bool{},
 		foreign:       map[routeKey]bool{},
+		strays:        map[uint32]bool{},
 	}, nil
 }
 
@@ -311,6 +315,9 @@ func (b *Bridge) reconcileLocked(ctx context.Context) error {
 		if (r.Type != 0 && r.Type != rtnUnicast) || r.OIF <= 0 {
 			continue
 		}
+		if !r.Gateway.IsValid() && r.Prefix.Bits() != r.Prefix.Addr().BitLen() {
+			continue // a connected prefix is never published: skip its lookup
+		}
 		name, err := b.cfg.InterfaceName(r.OIF)
 		if err != nil {
 			return fmt.Errorf("routebridge: cannot resolve interface %d: %w", r.OIF, err)
@@ -329,22 +336,36 @@ func (b *Bridge) reconcileLocked(ctx context.Context) error {
 		desired[rk] = d
 		desiredHops[hk] = binding
 	}
-
-	// A crash between withdrawal and unbind leaves a binding without a
-	// route. Reclaim those slots before the first allocation, even when the
-	// reservation is full. Never unbind a hop that a live route still uses.
 	if uint64(len(desiredHops)) > uint64(b.cfg.NextHopLast-b.cfg.NextHopBase)+1 {
 		return fmt.Errorf("routebridge: too many gateways for the reserved range")
 	}
-	if b.recovered {
-		inUse := make(map[uint32]bool, len(b.appliedHops))
-		for _, r := range b.appliedRoutes {
-			inUse[r.value.NextHopID] = true
+
+	// Withdrawals first, in their own transactions, then the bindings they
+	// leave unreferenced: a full table or reservation (a restart restores the
+	// previous writer's) has room before anything is added.
+	var erased []routeKey
+	for rk := range b.appliedRoutes {
+		if _, ok := desired[rk]; !ok {
+			erased = append(erased, rk)
 		}
-		if err := b.unbindUnused(ctx, desiredHops, inUse); err != nil {
-			return err
+	}
+	slices.SortFunc(erased, func(x, y routeKey) int {
+		return strings.Compare(routeSortKey(b.appliedRoutes[x].key), routeSortKey(b.appliedRoutes[y].key))
+	})
+	for batch := range slices.Chunk(erased, maxChanges) {
+		changes := make([]bess.Change, 0, len(batch))
+		for _, rk := range batch {
+			changes = append(changes, bess.Change{Resource: b.cfg.Router + "/routes", Key: bess.Fields(b.appliedRoutes[rk].key)})
 		}
-		b.recovered = false
+		if err := b.ap.Apply(ctx, changes...); err != nil {
+			return fmt.Errorf("routebridge: withdrawing routes: %w", err)
+		}
+		for _, rk := range batch {
+			delete(b.appliedRoutes, rk)
+		}
+	}
+	if err := b.unbindUnused(ctx, desiredHops); err != nil {
+		return err
 	}
 
 	hopKeys := make([]hopKey, 0, len(desiredHops))
@@ -353,11 +374,17 @@ func (b *Bridge) reconcileLocked(ctx context.Context) error {
 	}
 	slices.SortFunc(hopKeys, func(a, b hopKey) int { return strings.Compare(hopSortKey(a), hopSortKey(b)) })
 
-	var changes []bess.Change
+	type pending struct {
+		change bess.Change
+		hop    hopKey   // a bind
+		route  routeKey // an upsert
+		bind   bool
+	}
+	var ops []pending
 	allocated := map[hopKey]uint32{}
 	defer func() {
-		// Until the batch lands these reservations are private. The command
-		// exits on an unanswered write and re-reads the daemon on restart.
+		// Until its bind lands a reservation is private. The command exits
+		// on an unanswered write and re-reads the daemon on restart.
 		for _, id := range allocated {
 			delete(b.occupied, id)
 		}
@@ -375,14 +402,13 @@ func (b *Bridge) reconcileLocked(ctx context.Context) error {
 		if old, ok := b.appliedHops[hk]; ok && old.id == id && old.binding == desiredHops[hk] {
 			continue
 		}
-		changes = append(changes, bess.Change{
+		ops = append(ops, pending{change: bess.Change{
 			Resource: b.cfg.Router + "/neighbors",
 			Key:      bess.Fields(NextHopKey{ID: id}),
 			Value:    bess.Fields(desiredHops[hk]),
-		})
+		}, hop: hk, bind: true})
 	}
-
-	// Route deletes and upserts after neighbor upserts, in deterministic order.
+	// Route upserts after the binds they name, in deterministic order.
 	routeKeys := make([]routeKey, 0, len(desired))
 	for rk := range desired {
 		routeKeys = append(routeKeys, rk)
@@ -391,89 +417,93 @@ func (b *Bridge) reconcileLocked(ctx context.Context) error {
 		da, db := desired[a], desired[b]
 		return strings.Compare(routeSortKey(da.key), routeSortKey(db.key))
 	})
+	idOf := func(hk hopKey) uint32 {
+		if id := b.hopIDs[hk]; id != 0 {
+			return id
+		}
+		return allocated[hk]
+	}
 	for _, rk := range routeKeys {
 		d := desired[rk]
-		id := b.hopIDs[d.hop]
-		if id == 0 {
-			id = allocated[d.hop]
-		}
-		d.value = RouteValue{NextHopID: id}
-		old, ok := b.appliedRoutes[rk]
-		if ok && old.value == d.value {
+		value := RouteValue{NextHopID: idOf(d.hop)}
+		if old, ok := b.appliedRoutes[rk]; ok && old.value == value {
 			continue
 		}
-		changes = append(changes, bess.Change{
+		ops = append(ops, pending{change: bess.Change{
 			Resource: b.cfg.Router + "/routes",
 			Key:      bess.Fields(d.key),
-			Value:    bess.Fields(d.value),
-		})
+			Value:    bess.Fields(value),
+		}, route: rk})
 	}
-	var erased []routeKey
-	for rk := range b.appliedRoutes {
-		if _, ok := desired[rk]; !ok {
-			erased = append(erased, rk)
+	// scale: maxChanges per transaction; binds precede the upserts naming
+	// them, so each batch stands alone, and a confirmed batch stays
+	// recorded if a later one is refused.
+	for batch := range slices.Chunk(ops, maxChanges) {
+		changes := make([]bess.Change, 0, len(batch))
+		for _, o := range batch {
+			changes = append(changes, o.change)
 		}
-	}
-	slices.SortFunc(erased, func(x, y routeKey) int {
-		return strings.Compare(routeSortKey(b.appliedRoutes[x].key), routeSortKey(b.appliedRoutes[y].key))
-	})
-	for _, rk := range erased {
-		old := b.appliedRoutes[rk]
-		changes = append(changes, bess.Change{
-			Resource: b.cfg.Router + "/routes",
-			Key:      bess.Fields(old.key),
-			Value:    nil,
-		})
-	}
-	if len(changes) != 0 {
 		if err := b.publish(ctx, changes); err != nil {
 			return fmt.Errorf("routebridge: applying routes: %w", err)
 		}
-		maps.Copy(b.hopIDs, allocated)
-		allocated = nil
-		// The transaction landed: record every desired route with the id
-		// allocated above, and drop the erased routes.
-		for rk, d := range desired {
-			b.appliedRoutes[rk] = appliedRoute{key: d.key, value: RouteValue{NextHopID: b.hopIDs[d.hop]}}
-		}
-		for _, rk := range erased {
-			delete(b.appliedRoutes, rk)
-		}
-		for _, hk := range hopKeys {
-			b.appliedHops[hk] = appliedHop{id: b.hopIDs[hk], binding: desiredHops[hk]}
+		for _, o := range batch {
+			if o.bind {
+				id := idOf(o.hop)
+				b.hopIDs[o.hop] = id
+				delete(allocated, o.hop)
+				b.appliedHops[o.hop] = appliedHop{id: id, binding: desiredHops[o.hop]}
+				continue
+			}
+			d := desired[o.route]
+			b.appliedRoutes[o.route] = appliedRoute{key: d.key, value: RouteValue{NextHopID: idOf(d.hop)}}
 		}
 	}
-
-	return b.unbindUnused(ctx, desiredHops, nil)
+	return b.unbindUnused(ctx, desiredHops)
 }
 
-func (b *Bridge) unbindUnused(ctx context.Context, desiredHops map[hopKey]NeighborBinding, inUse map[uint32]bool) error {
-	var orphanHops []hopKey
-	for hk := range b.appliedHops {
-		if _, ok := desiredHops[hk]; !ok && !inUse[b.appliedHops[hk].id] {
-			orphanHops = append(orphanHops, hk)
+// unbindUnused releases owned bindings no desired route wants and no
+// published route names, and restored duplicates once unreferenced. A crash
+// between withdrawal and unbind leaves such a binding behind; a restart
+// reclaims it before allocating.
+func (b *Bridge) unbindUnused(ctx context.Context, desiredHops map[hopKey]NeighborBinding) error {
+	inUse := make(map[uint32]bool, len(b.appliedRoutes))
+	for _, r := range b.appliedRoutes {
+		inUse[r.value.NextHopID] = true
+	}
+	type orphan struct {
+		id  uint32
+		hop hopKey // zero for a stray
+	}
+	var orphans []orphan
+	for hk, h := range b.appliedHops {
+		if _, ok := desiredHops[hk]; !ok && !inUse[h.id] {
+			orphans = append(orphans, orphan{h.id, hk})
 		}
 	}
-	slices.SortFunc(orphanHops, func(x, y hopKey) int { return cmp.Compare(b.appliedHops[x].id, b.appliedHops[y].id) })
-	// scale: at most 256 retirements per transaction. Only a confirmed
+	for id := range b.strays {
+		if !inUse[id] {
+			orphans = append(orphans, orphan{id: id})
+		}
+	}
+	slices.SortFunc(orphans, func(x, y orphan) int { return cmp.Compare(x.id, y.id) })
+	// scale: maxChanges retirements per transaction. Only a confirmed
 	// batch releases its ids, so a later refusal is recoverable.
-	for batch := range slices.Chunk(orphanHops, 256) {
+	for batch := range slices.Chunk(orphans, maxChanges) {
 		unbind := make([]bess.Change, 0, len(batch))
-		for _, hk := range batch {
-			old := b.appliedHops[hk]
-			unbind = append(unbind, bess.Change{
-				Resource: b.cfg.Router + "/neighbors",
-				Key:      bess.Fields(NextHopKey{ID: old.id}),
-				Value:    nil,
-			})
+		for _, o := range batch {
+			unbind = append(unbind, bess.Change{Resource: b.cfg.Router + "/neighbors", Key: bess.Fields(NextHopKey{ID: o.id})})
 		}
 		if err := b.ap.Apply(ctx, unbind...); err != nil {
 			return fmt.Errorf("routebridge: unbinding next hops: %w", err)
 		}
-		for _, hk := range batch {
-			delete(b.occupied, b.hopIDs[hk])
-			delete(b.appliedHops, hk)
-			delete(b.hopIDs, hk)
+		for _, o := range batch {
+			delete(b.occupied, o.id)
+			if b.strays[o.id] {
+				delete(b.strays, o.id)
+				continue
+			}
+			delete(b.appliedHops, o.hop)
+			delete(b.hopIDs, o.hop)
 		}
 	}
 	return nil
