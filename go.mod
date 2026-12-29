@@ -6,10 +6,9 @@ go 1.27.2
 //
 //	github.com/krsna1729/bess/sdk/go
 //
-// It is required below by a commit of krsna1729/bess#229 (router controller
-// and route bridge) until sdk/go/v1.2.0 is tagged, resolved from the public
-// repository, so a plain build works with no workspace at all (GOWORK=off).
-// Two ways to build against a local checkout instead:
+// It is required below by the release tag v1.2.0 (git tag sdk/go/v1.2.0),
+// resolved from the public repository, so a plain build works with no
+// workspace at all (GOWORK=off). Two ways to build against a local checkout instead:
 //
 //	go.work                              (untracked, machine-local: overrides go.mod)
 //	replace ... => ${BESS_SRC}/sdk/go    (ci/build-bess.sh writes go.mod.work)
@@ -17,7 +16,7 @@ go 1.27.2
 // The fork's docs/control-sdk.md has the details.
 
 require (
-	github.com/krsna1729/bess/sdk/go v1.1.1-0.20261229173145-7c69dbeb79e7
+	github.com/krsna1729/bess/sdk/go v1.2.0
 	github.com/wmnsk/go-pfcp v0.0.24
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
