@@ -29,15 +29,17 @@ routes can coexist with that default. A gateway bound at two ids by an older
 bridge is merged: its routes move to one id and the other is released.
 
 A route update in netlink is applied in bounded Router transactions (at most
-256 changes each, in order): route deletes first, then the bindings they leave
-unreferenced, then route moves to gateways already bound (and the bindings
-they release), then neighbor upserts and the route upserts naming them, and
-last the bindings those leave unreferenced, because Router refuses to unbind a
-referenced hop. Withdrawing first gives a full FIB or a full reservation room
-before anything is added. Every new gateway of one update is allocated before
-any of it is published: moving prefixes to new gateways needs as many free ids
-in the reservation, and as many free Router neighbor bindings
-(`max_neighbors`, separate from the id range), as there are new gateways. A 256-change transaction fits the engine's default
+256 changes each, in order): installed routes moving to gateways already bound
+first, then route deletes and the bindings those two leave unreferenced, then
+neighbor upserts and the route upserts naming them, and last the bindings
+those leave unreferenced, because Router refuses to unbind a referenced hop.
+Moving to bound gateways first keeps traffic off a covering route while a
+more-specific route is withdrawn; withdrawing before adding gives a full FIB
+or a full reservation room. Every new gateway of one update is allocated
+before any of it is published: moving prefixes to new gateways needs as many
+free ids in the reservation, and as many free Router neighbor bindings
+(`max_neighbors`, separate from the id range), as there are new gateways.
+A 256-change transaction fits the engine's default
 retire budget (2,048); a daemon started with a budget below 256 refuses it.
 
 ## Supported routes

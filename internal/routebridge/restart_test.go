@@ -266,3 +266,32 @@ func TestAMergedDuplicateMakesRoomForANewGateway(t *testing.T) {
 		t.Fatalf("routes %v hops %v strays %v", br.appliedRoutes, br.appliedHops, br.strays)
 	}
 }
+
+// A route moving to a bound gateway changes before a more specific route
+// over that gateway is withdrawn, so its traffic never takes the old one.
+func TestMovesPrecedeWithdrawals(t *testing.T) {
+	br, ap := smallBridge(t)
+	route := func(prefix, length, id string) bess.Entry {
+		return bess.Entry{Key: map[string]any{"ipv4": prefix, "prefixLength": json.Number(length), "domain": json.Number("1")},
+			Value: map[string]any{"nextHopId": json.Number(id)}}
+	}
+	if err := br.restore(map[string][]bess.Entry{
+		"rt/neighbors": {
+			{Key: map[string]any{"id": json.Number("7")}, Value: map[string]any{"interfaceId": json.Number("3"), "ipv4": "192.0.2.5"}},
+			{Key: map[string]any{"id": json.Number("8")}, Value: map[string]any{"interfaceId": json.Number("3"), "ipv4": "192.0.2.6"}},
+		},
+		"rt/routes": {route("10.0.0.0", "16", "8"), route("10.0.1.0", "24", "7")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := br.Replace(t.Context(), []Route{
+		{Family: 4, Prefix: netip.MustParsePrefix("10.0.0.0/16"), Gateway: netip.MustParseAddr("192.0.2.5"), Table: 254, OIF: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first := ap.batches[0]
+	rk, _ := bess.Get[RouteKey](first[0].Key)
+	if len(first) != 1 || first[0].Value == nil || rk.PrefixLength != 16 {
+		t.Fatalf("first transaction %+v", first)
+	}
+}
