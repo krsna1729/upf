@@ -146,9 +146,15 @@ func (r *routeBridge) run(ctx context.Context, b *routebridge.Bridge) {
 	for backoff := time.Second; ; {
 		r.log.Info("route bridge running", "module", r.spec.module, "router", string(r.spec.side),
 			"table", r.spec.cfg.Table, "domain", r.spec.cfg.Domain)
+		started := time.Now()
 		err := b.Run(ctx)
 		if ctx.Err() != nil {
 			return
+		}
+		// A bridge that attaches and fails at once keeps backing off; one
+		// that ran for a while starts the next attempt promptly.
+		if time.Since(started) > time.Minute {
+			backoff = time.Second
 		}
 		r.log.Error("route bridge stopped; starting again", "error", err, "after", backoff)
 		for {
@@ -161,7 +167,7 @@ func (r *routeBridge) run(ctx context.Context, b *routebridge.Bridge) {
 			next, err := r.spec.attach(ctx, r.client, r.log)
 			if err == nil {
 				r.mu.Lock()
-				r.current, b, backoff = next, next, time.Second
+				r.current, b = next, next
 				r.mu.Unlock()
 				break
 			}
