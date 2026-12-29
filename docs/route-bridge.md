@@ -89,7 +89,8 @@ have carried.
   a standalone Router through the BESS command, and the graph UPF and both
   appliances through `upfd -route-bridge`. Checks: IPv4 and IPv6 routes on
   two interfaces, replaced gateways, fallback to the graph's default,
-  collisions with Linux defaults, a restart that withdraws what Linux deleted
+  collisions with Linux defaults, a graph reapply repaired by the next
+  resync, a restart that withdraws what Linux deleted
   meanwhile, a range over the graph's own hop refused, upfd's metrics, and
   no change to any other resource.
 - `internal/routetarget` pins the appliances' defaults.

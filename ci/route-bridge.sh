@@ -10,6 +10,8 @@
 #   - routes via gateways on two interfaces are installed with their bindings;
 #   - a replaced gateway moves, a deleted route falls back to the graph's own
 #     default, and a Linux default route never overwrites that default;
+#   - a graph reapply, which resets the router's tables, is repaired by the
+#     next resync;
 #   - a restarted bridge adopts its ids and withdraws what Linux deleted while
 #     it was down;
 #   - nothing else in the graph changes (the session tables included);
@@ -101,6 +103,8 @@ for TARGET in router graph appliance session-major; do
   bessd_apply "$WORK/graph.yaml"
   expect "the graph's dual-stack default" "$DEFAULTS"
   BEFORE=$(snapshot | python3 ci/route-bridge.py rest "$TABLES")
+  # The applied graph with its worker placement, for the reapply below.
+  "$BESSCTL" -s "$SERVER" get -o yaml >"$WORK/applied.yaml" 2>/dev/null
 
   # The graph's static hop is id 1: a range over it is refused at start.
   start_bridge 1-8
@@ -125,6 +129,11 @@ for TARGET in router graph appliance session-major; do
   ip -6 route add default via 2001:db8:1::2 dev d1
   ip route del 203.0.113.0/24
   expect "a deleted route falls back; Linux defaults collide, never replace" \
+    "$DEFAULTS 198.51.100.0/24=192.0.2.6 2001:db8:5::/48=2001:db8:1::6"
+  # Reapplying the graph resets its router's tables to the graph's own
+  # routes; the topology is unchanged, so the next resync puts the mirror back.
+  "$BESSCTL" -s "$SERVER" apply "$WORK/applied.yaml" >/dev/null
+  expect "a graph reapply is repaired by the next resync" \
     "$DEFAULTS 198.51.100.0/24=192.0.2.6 2001:db8:5::/48=2001:db8:1::6"
   if [ "$TARGET" != router ]; then
     metrics=$(python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1]).read().decode())' \

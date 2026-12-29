@@ -231,7 +231,7 @@ Run the lane that proves the path you touched:
 | `ci/cancel-under-load.sh` | BESS client transaction-stream cancellation under healthy load against the idle ExactMatch stage fixture: healthy callers complete, cancelled callers return, and admission slots are free afterwards |
 | `ci/multiworker.sh` | all three targets on two workers: `session-path` (on the graph an uplink stream from each worker through one `PacketRate` and `UrrCount`, and End Marker relays through one Queue per worker), plus the buffering live cases on both appliance layouts |
 | `ci/route-path.sh` | the same session with the inner Router in destination mode on all three targets: the FIB, not the action's hop, picks the exit |
-| `ci/route-bridge.sh` | Linux routes mirrored into the transport router of a standalone Router, the graph and both appliances: IPv4/IPv6 installs, gateway moves, fallback to the graph default, collisions, restart adoption, refused id ranges, nothing else changed (user network namespace) |
+| `ci/route-bridge.sh` | Linux routes mirrored into the transport router of a standalone Router, the graph and both appliances: IPv4/IPv6 installs, gateway moves, fallback to the graph default, collisions, graph reapply repair, restart adoption, refused id ranges, nothing else changed (user network namespace) |
 | `ci/n4-path.sh` | PFCP message → compiler → one transaction → packets; restart and checkpoint replay |
 | `ci/session-report.sh` | URR reports — period, threshold, quota — over PFCP |
 | `ci/buffer-path.sh` | BAR buffering, DDN, and the duration's expiry on all three targets |
