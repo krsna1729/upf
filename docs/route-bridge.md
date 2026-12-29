@@ -35,7 +35,9 @@ neighbor upserts and the route upserts naming them, and last the bindings
 those leave unreferenced, because Router refuses to unbind a referenced hop.
 Moving to bound gateways first keeps traffic off a covering route while a
 more-specific route is withdrawn; withdrawing before adding gives a full FIB
-or a full reservation room. Every new gateway of one update is allocated
+or a full reservation room. So a prefix replaced by a new one (a /24 by a
+/23) is withdrawn a transaction before the new one lands, and its traffic
+follows the covering route between the two. Every new gateway of one update is allocated
 before any of it is published: moving prefixes to new gateways needs as many
 free ids in the reservation, and as many free Router neighbor bindings
 (`max_neighbors`, separate from the id range), as there are new gateways.
