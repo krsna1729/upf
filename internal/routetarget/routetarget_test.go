@@ -32,12 +32,21 @@ func applianceArg(t *testing.T, text string) protoreflect.Message {
 		}
 		return f
 	}
-	m := descriptorpb.FieldDescriptorProto_TYPE_MESSAGE
+	m, enum := descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, descriptorpb.FieldDescriptorProto_TYPE_ENUM
+	value := func(name string, n int32) *descriptorpb.EnumValueDescriptorProto {
+		return &descriptorpb.EnumValueDescriptorProto{Name: proto.String(name), Number: proto.Int32(n)}
+	}
 	file, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{
 		Name: proto.String("upf_subset.proto"), Package: proto.String("upf.pb"), Syntax: proto.String("proto3"),
 		MessageType: []*descriptorpb.DescriptorProto{
 			{Name: proto.String("UpfApplianceInterface"), Field: []*descriptorpb.FieldDescriptorProto{
-				field("id", 3, u32, false, ""), field("n6", 4, b, false, ""), field("addresses", 9, str, true, "")}},
+				field("output_gate", 2, u32, false, ""), field("id", 3, u32, false, ""), field("n6", 4, b, false, ""),
+				field("addresses", 9, str, true, "")}},
+			{Name: proto.String("UpfApplianceNextHopClass"), Field: []*descriptorpb.FieldDescriptorProto{
+				field("egress_gate", 1, u32, false, ""), field("action", 2, enum, false, ".upf.pb.UpfApplianceNextHopClass.Action"),
+				field("output_gate", 3, u32, false, "")},
+				EnumType: []*descriptorpb.EnumDescriptorProto{{Name: proto.String("Action"),
+					Value: []*descriptorpb.EnumValueDescriptorProto{value("OUTPUT", 0), value("ENCAP", 1), value("REINJECT_DL", 2)}}}},
 			{Name: proto.String("UpfApplianceRouterArg"), Field: []*descriptorpb.FieldDescriptorProto{
 				field("max_next_hops", 1, u32, false, ""), field("max_domains", 2, u32, false, ""), field("max_groups", 3, u32, false, ""),
 				field("max_ipv4_routes", 4, u32, false, ""), field("max_ipv6_routes", 5, u32, false, ""),
@@ -45,7 +54,8 @@ func applianceArg(t *testing.T, text string) protoreflect.Message {
 			{Name: proto.String("UpfApplianceArg"), Field: []*descriptorpb.FieldDescriptorProto{
 				field("router", 10, m, false, ".upf.pb.UpfApplianceRouterArg"),
 				field("transport_router", 11, m, false, ".upf.pb.UpfApplianceRouterArg"),
-				field("interfaces", 12, m, true, ".upf.pb.UpfApplianceInterface")}},
+				field("interfaces", 12, m, true, ".upf.pb.UpfApplianceInterface"),
+				field("next_hop_classes", 14, m, true, ".upf.pb.UpfApplianceNextHopClass")}},
 		},
 	}, nil)
 	if err != nil {
@@ -61,12 +71,18 @@ func applianceArg(t *testing.T, text string) protoreflect.Message {
 // The appliance's own defaults (InitSlow): 4096 hops, three transport
 // domains with 64 routes per family, resolver capacity min(1024, hops); the
 // inner router is next-hop-only unless it routes by destination; each side
-// resolves on its own interfaces by their own ids.
+// resolves on its own interfaces by their own ids, the inner one only where
+// the next-hop class of the id outputs on that interface.
 func TestTheAdapterAppliesTheApplianceDefaults(t *testing.T) {
 	arg := applianceArg(t, `{"interfaces": [
 		{"id": 1, "addresses": ["192.0.2.1/24", "2001:db8:1::1/64"]},
 		{"id": 2, "addresses": ["192.0.2.3/24"]},
-		{"id": 1, "n6": true, "addresses": ["192.0.2.2/24"]}]}`)
+		{"id": 1, "n6": true, "output_gate": 4, "addresses": ["192.0.2.2/24"]},
+		{"id": 3, "n6": true, "output_gate": 4, "addresses": ["198.51.100.2/24"]},
+		{"id": 4, "n6": true, "output_gate": 4, "addresses": ["203.0.113.2/24"]},
+		{"id": 5, "n6": true, "output_gate": 4, "addresses": ["100.64.0.2/24"]}],
+		"next_hop_classes": [{"egress_gate": 0, "output_gate": 4}, {"egress_gate": 3, "action": "ENCAP"},
+			{"egress_gate": 4, "output_gate": 5}]}`)
 	got, err := Adapter(Transport)("UpfAppliance", arg)
 	if err != nil {
 		t.Fatal(err)

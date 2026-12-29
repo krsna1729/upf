@@ -114,17 +114,42 @@ func cmpOr(v, fallback uint32) uint32 {
 }
 
 // The transport resolver solicits on the non-n6 interfaces and the inner
-// one on n6, each by the entry's own id: two sides may reuse an id.
+// one on n6, each by the entry's own id: two sides may reuse an id. An inner
+// hop resolved on interface k leaves by next-hop class k-1, so an n6
+// interface serves only when that class outputs on its own gate; otherwise
+// its traffic would drop as bad egress.
 func resolverInterfaces(arg protoreflect.Message, transport bool) (map[uint32][]netip.Prefix, error) {
 	f := arg.Descriptor().Fields().ByName("interfaces")
 	if f == nil || !f.IsList() || f.Message() == nil {
 		return nil, fmt.Errorf("incompatible UpfApplianceArg.interfaces")
 	}
 	md := f.Message().Fields()
-	id, n6, addresses := md.ByName("id"), md.ByName("n6"), md.ByName("addresses")
+	id, n6, addresses, gate := md.ByName("id"), md.ByName("n6"), md.ByName("addresses"), md.ByName("output_gate")
 	if id == nil || id.Kind() != protoreflect.Uint32Kind || n6 == nil || n6.Kind() != protoreflect.BoolKind ||
-		addresses == nil || !addresses.IsList() || addresses.Kind() != protoreflect.StringKind {
+		addresses == nil || !addresses.IsList() || addresses.Kind() != protoreflect.StringKind ||
+		gate == nil || gate.Kind() != protoreflect.Uint32Kind {
 		return nil, fmt.Errorf("incompatible UpfApplianceInterface")
+	}
+	outputs := map[uint64]uint64{} // egress gate -> output gate of an OUTPUT class
+	if !transport {
+		cf := arg.Descriptor().Fields().ByName("next_hop_classes")
+		if cf == nil || !cf.IsList() || cf.Message() == nil {
+			return nil, fmt.Errorf("incompatible UpfApplianceArg.next_hop_classes")
+		}
+		cm := cf.Message().Fields()
+		egress, action, output := cm.ByName("egress_gate"), cm.ByName("action"), cm.ByName("output_gate")
+		if egress == nil || egress.Kind() != protoreflect.Uint32Kind || action == nil || action.Kind() != protoreflect.EnumKind ||
+			action.Enum().Values().ByName("OUTPUT") == nil || output == nil || output.Kind() != protoreflect.Uint32Kind {
+			return nil, fmt.Errorf("incompatible UpfApplianceNextHopClass")
+		}
+		want := action.Enum().Values().ByName("OUTPUT").Number()
+		classes := arg.Get(cf).List()
+		for i := range classes.Len() {
+			c := classes.Get(i).Message()
+			if c.Get(action).Enum() == want {
+				outputs[c.Get(egress).Uint()] = c.Get(output).Uint()
+			}
+		}
 	}
 	out := map[uint32][]netip.Prefix{}
 	list := arg.Get(f).List()
@@ -137,6 +162,9 @@ func resolverInterfaces(arg protoreflect.Message, transport bool) (map[uint32][]
 		addrs := e.Get(addresses).List()
 		if key > math.MaxUint16 || addrs.Len() == 0 {
 			continue // not a resolver interface: the appliance refuses it at Init
+		}
+		if og, ok := outputs[key-1]; !transport && (key == 0 || !ok || og != e.Get(gate).Uint()) {
+			continue
 		}
 		for j := range addrs.Len() {
 			p, err := netip.ParsePrefix(addrs.Get(j).String())

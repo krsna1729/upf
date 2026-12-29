@@ -22,7 +22,7 @@ upfd -bess unix:/run/bessd/control.sock ... \
 | key | meaning |
 |---|---|
 | `module` | the graph's module: a `Router` (the graph UPF's `rt_transport`) or the appliance (`upf`) |
-| `router` | appliances only: `transport` (N3/N9, resolves on the non-N6 interfaces) or `inner` (N6) |
+| `router` | appliances only: `transport` (N3/N9, resolves on the non-N6 interfaces) or `inner` (N6; an interface id `k` serves only when next-hop class `k-1` outputs on that interface's output gate, since a hop resolved there leaves by that class) |
 | `domain` | the router domain the bridge writes; it is the only dynamic writer of it |
 | `ids` | next-hop ids, inclusive, that nothing else uses anywhere in that router: no static `next_hops` entry and no graph `neighbors` binding (the shipped graphs bind ids 1 to 4) |
 | `iface` | a Linux interface and the router interface id it is (repeatable) |
