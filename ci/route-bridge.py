@@ -4,10 +4,14 @@
 
   route-bridge.py render <target> <fixture> <out>   dual-stack resolver interfaces
                                                     and dual-stack defaults in domain 1
-  route-bridge.py routes <tables-prefix>            stdin: `bessctl get -o json`;
-                                                    prints domain 1 as prefix=gateway
-  route-bridge.py rest <tables-prefix>              stdin: the same; a digest of
-                                                    everything but that router's tables
+  route-bridge.py routes <tables> <first> <last>    stdin: `bessctl get -o json`;
+                                                    domain 1 as prefix=gateway@interface
+                                                    (prefix=static<id> for the graph's),
+                                                    and orphan<id> for each owned binding
+                                                    no route names
+  route-bridge.py rest <tables> <first> <last>      stdin: the same; a digest of every
+                                                    resource but the owned routes and
+                                                    bindings (ids first..last)
 """
 
 import hashlib
@@ -60,26 +64,42 @@ def manifest():
     return json.load(sys.stdin).get('resources', {})
 
 
-def routes(tables):
+def owned(tables, first, last):
+    """The manifest, its owned bindings by id, and its owned domain-1 routes."""
     r = manifest()
-    via = {e['key']['id']: e['value'].get('ipv4') or e['value'].get('ipv6') for e in r.get(tables + 'neighbors', [])}
-    out = []
+    first, last = int(first), int(last)
+    bound = {e['key']['id']: e['value'] for e in r.get(tables + 'neighbors', [])
+             if first <= e['key']['id'] <= last}
+    return r, bound, lambda e: e['key'].get('domain', 0) == 1 and e['value'].get('next_hop_id', 0) in bound
+
+
+def routes(tables, first, last):
+    r, bound, mine = owned(tables, first, last)
+    out, named = [], set()
     for e in r.get(tables + 'routes', []):
         k, v = e['key'], e['value']
         if k.get('domain', 0) != 1:
             continue
         hop = v.get('next_hop_id', 0)
-        out.append('%s/%d=%s' % (k.get('ipv4') or k.get('ipv6'), k.get('prefix_length', 0),
-                                 via.get(hop, 'static%d' % hop)))
+        prefix = '%s/%d' % (k.get('ipv4') or k.get('ipv6'), k.get('prefix_length', 0))
+        if mine(e):
+            b = bound[hop]
+            out.append('%s=%s@%d' % (prefix, b.get('ipv4') or b.get('ipv6'), b.get('interface_id', 0)))
+            named.add(hop)
+        else:
+            out.append('%s=static%d' % (prefix, hop))
+    out += ['orphan%d' % i for i in sorted(set(bound) - named)]
     print(' '.join(sorted(out)))
 
 
-def rest(tables):
-    r = manifest()
-    kept = {k: v for k, v in r.items() if k not in (tables + 'routes', tables + 'neighbors')}
+def rest(tables, first, last):
+    r, bound, mine = owned(tables, first, last)
+    kept = dict(r)
+    kept[tables + 'routes'] = [e for e in r.get(tables + 'routes', []) if not mine(e)]
+    kept[tables + 'neighbors'] = [e for e in r.get(tables + 'neighbors', []) if e['key']['id'] not in bound]
     print(hashlib.sha256(json.dumps(kept, sort_keys=True).encode()).hexdigest())
 
 
 if __name__ == '__main__':
-    {'render': lambda: render(*sys.argv[2:5]), 'routes': lambda: routes(sys.argv[2]),
-     'rest': lambda: rest(sys.argv[2])}[sys.argv[1]]()
+    {'render': lambda: render(*sys.argv[2:5]), 'routes': lambda: routes(*sys.argv[2:5]),
+     'rest': lambda: rest(*sys.argv[2:5])}[sys.argv[1]]()

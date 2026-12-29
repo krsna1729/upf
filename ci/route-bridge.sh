@@ -17,7 +17,10 @@
 #   - nothing else in the graph changes (the session tables included);
 #   - on the appliances, internal/routetarget's defaults are the capacities
 #     the daemon states (TestLiveCapacitiesMatchTheDaemon);
-#   - a bridge whose ids overlap the graph's own hop is refused at start.
+#   - a bridge whose ids overlap the graph's own hop, or that maps a router
+#     interface the router does not resolve on, is refused at start;
+#   - every owned binding is named by a route (no orphans), on the interface
+#     Linux uses.
 #
 # It needs a user network namespace (unshare -Urn), not root.
 set -euo pipefail
@@ -40,7 +43,12 @@ cleanup() {
   bessd_stop
 }
 trap cleanup EXIT
-fail() { echo "route-bridge: $TARGET: $*" >&2; [ -f "$WORK/bridge.log" ] && tail -20 "$WORK/bridge.log" >&2; exit 1; }
+fail() {
+  echo "route-bridge: $TARGET: $*" >&2
+  [ -f "$WORK/bridge.log" ] && tail -20 "$WORK/bridge.log" >&2
+  echo "route-bridge: logs in $WORK" >&2
+  exit 1
+}
 
 cd "$ROOT"
 "$GO" build -o "$WORK/upfd" ./cmd/upfd
@@ -55,8 +63,10 @@ ip addr add 2001:db8:1::1/64 dev d1 nodad
 ip addr add 192.0.2.3/24 dev d2
 ip addr add 2001:db8:9::1/64 dev d2 nodad
 
+OWN_FIRST=1024 OWN_LAST=1100
 snapshot() { "$BESSCTL" -s "$SERVER" get -o json 2>/dev/null; }
-routes() { snapshot | python3 ci/route-bridge.py routes "$TABLES"; }
+routes() { snapshot | python3 ci/route-bridge.py routes "$TABLES" "$OWN_FIRST" "$OWN_LAST"; }
+rest() { snapshot | python3 ci/route-bridge.py rest "$TABLES" "$OWN_FIRST" "$OWN_LAST"; }
 expect() { # expect <what> <routes>: the router's domain 1, within 5 s
   local got want
   want=$(tr ' ' '\n' <<<"$2" | LC_ALL=C sort | paste -sd' ')
@@ -67,18 +77,35 @@ expect() { # expect <what> <routes>: the router's domain 1, within 5 s
   done
   fail "$1: router holds '$got', want '$want'"
 }
-start_bridge() { # start_bridge <first-last>
-  local first=${1%-*} last=${1#*-}
+start_bridge() { # start_bridge <first-last> [<d2's router interface>]
+  local first=${1%-*} last=${1#*-} d2=${2:-2}
   if [ "$TARGET" = router ]; then
     "$WORK/routebridge" -bess "$SERVER" -router rt -domain 1 -first-id "$first" -last-id "$last" \
-      -iface d1=1 -iface d2=2 -resync 1s >"$WORK/bridge.log" 2>&1 &
+      -iface d1=1 -iface "d2=$d2" -resync 1s >"$WORK/bridge.log" 2>&1 &
   else
     "$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "$SERVER" -gtpu-path-monitor off \
       -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1" \
-      -metrics "127.0.0.1:$METRICS_PORT" -route-bridge "module=$MODULE${SIDE:+,router=$SIDE},domain=1,ids=$1,iface=d1:1,iface=d2:2,resync=1s" \
+      -metrics "127.0.0.1:$METRICS_PORT" \
+      -route-bridge "module=$MODULE${SIDE:+,router=$SIDE},domain=1,ids=$1,iface=d1:1,iface=d2:$d2,resync=1s" \
       >"$WORK/bridge.log" 2>&1 &
   fi
   BRIDGE_PID=$!
+}
+refused() { # refused <what> <log text> <start_bridge args...>: exits nonzero at start
+  local what=$1 text=$2 rc=0
+  shift 2
+  start_bridge "$@"
+  for _ in $(seq 1 100); do kill -0 "$BRIDGE_PID" 2>/dev/null || break; sleep 0.1; done
+  if kill -0 "$BRIDGE_PID" 2>/dev/null; then
+    kill -9 "$BRIDGE_PID"
+    wait "$BRIDGE_PID" || true
+    BRIDGE_PID=""
+    fail "$what: still running after 10 s"
+  fi
+  wait "$BRIDGE_PID" || rc=$?
+  BRIDGE_PID=""
+  [ "$rc" != 0 ] && grep -q "$text" "$WORK/bridge.log" || fail "$what: not refused (exit $rc)"
+  echo "ok: $TARGET: $what is refused"
 }
 stop_bridge() {
   kill -TERM "$BRIDGE_PID"
@@ -100,11 +127,14 @@ for TARGET in router graph appliance session-major; do
   bessd_start "$WORK/bessd-$TARGET.log" "$WORK/bessd.pid" || exit 1
   bessd_wait 60 0.5 || fail "the daemon did not come up"
   : >"$WORK/fixture.yaml"
-  [ "$FIXTURE" = - ] || sed "s|/tmp/upf-end-marker.sock|$WORK/m-$BESS_PORT.sock|" "$FIXTURE" >"$WORK/fixture.yaml"
+  # Sockets are the base path plus ".<domain>"; sun_path holds 107 bytes.
+  marker=$WORK/m-$BESS_PORT.sock
+  [ "${#marker}" -le 100 ] || fail "socket path $marker is too long; set a shorter TMPDIR"
+  [ "$FIXTURE" = - ] || sed "s|/tmp/upf-end-marker.sock|$marker|" "$FIXTURE" >"$WORK/fixture.yaml"
   TABLES=$(python3 ci/route-bridge.py render "$TARGET" "$WORK/fixture.yaml" "$WORK/graph.yaml")
   bessd_apply "$WORK/graph.yaml"
   expect "the graph's dual-stack default" "$DEFAULTS"
-  BEFORE=$(snapshot | python3 ci/route-bridge.py rest "$TABLES")
+  BEFORE=$(rest)
   if [ -n "$SIDE" ]; then
     # internal/routetarget's copy of the appliance's defaults, against the
     # capacities the running appliance states, for both of its routers.
@@ -118,35 +148,34 @@ for TARGET in router graph appliance session-major; do
   # The applied graph with its worker placement, for the reapply below.
   "$BESSCTL" -s "$SERVER" get -o yaml >"$WORK/applied.yaml" 2>/dev/null
 
-  # The graph's static hop is id 1: a range over it is refused at start.
-  start_bridge 1-8
-  rc=0
-  for _ in $(seq 1 100); do kill -0 "$BRIDGE_PID" 2>/dev/null || break; sleep 0.1; done
-  wait "$BRIDGE_PID" || rc=$?
-  BRIDGE_PID=""
-  [ "$rc" != 0 ] && grep -q 'static next hop 1 is inside the owned range' "$WORK/bridge.log" ||
-    fail "a range over the graph's hop was not refused (exit $rc)"
-  echo "ok: $TARGET: a range over the graph's own hop is refused"
+  # The graph's static hop is id 1; the router resolves on interfaces 1 and 2.
+  refused "a range over the graph's own hop" 'static next hop 1 is inside the owned range' 1-8
+  refused "an interface the router does not resolve on" 'router interface 9' "$OWN_FIRST-$OWN_LAST" 9
 
   ip route add 198.51.100.0/24 via 192.0.2.5 dev d1
   ip -6 route add 2001:db8:5::/48 via 2001:db8:1::5 dev d1
   ip route add 203.0.113.0/24 via 192.0.2.4 dev d2
-  start_bridge 1024-1100
+  start_bridge "$OWN_FIRST-$OWN_LAST"
   expect "IPv4 and IPv6 routes on two interfaces" \
-    "$DEFAULTS 198.51.100.0/24=192.0.2.5 2001:db8:5::/48=2001:db8:1::5 203.0.113.0/24=192.0.2.4"
+    "$DEFAULTS 198.51.100.0/24=192.0.2.5@1 2001:db8:5::/48=2001:db8:1::5@1 203.0.113.0/24=192.0.2.4@2"
   ip route replace 198.51.100.0/24 via 192.0.2.6 dev d1
   ip -6 route replace 2001:db8:5::/48 via 2001:db8:1::6 dev d1
-  expect "replaced gateways" "$DEFAULTS 198.51.100.0/24=192.0.2.6 2001:db8:5::/48=2001:db8:1::6 203.0.113.0/24=192.0.2.4"
+  expect "replaced gateways" \
+    "$DEFAULTS 198.51.100.0/24=192.0.2.6@1 2001:db8:5::/48=2001:db8:1::6@1 203.0.113.0/24=192.0.2.4@2"
   ip route add default via 192.0.2.2 dev d1
   ip -6 route add default via 2001:db8:1::2 dev d1
   ip route del 203.0.113.0/24
   expect "a deleted route falls back; Linux defaults collide, never replace" \
-    "$DEFAULTS 198.51.100.0/24=192.0.2.6 2001:db8:5::/48=2001:db8:1::6"
+    "$DEFAULTS 198.51.100.0/24=192.0.2.6@1 2001:db8:5::/48=2001:db8:1::6@1"
   # Reapplying the graph resets its router's tables to the graph's own
-  # routes; the topology is unchanged, so the next resync puts the mirror back.
+  # routes. The bridge is stopped meanwhile, so the reset is observed; the
+  # topology is unchanged, so its next resync puts the mirror back.
+  kill -STOP "$BRIDGE_PID"
   "$BESSCTL" -s "$SERVER" apply "$WORK/applied.yaml" >/dev/null
+  expect "a graph reapply resets the router" "$DEFAULTS"
+  kill -CONT "$BRIDGE_PID"
   expect "a graph reapply is repaired by the next resync" \
-    "$DEFAULTS 198.51.100.0/24=192.0.2.6 2001:db8:5::/48=2001:db8:1::6"
+    "$DEFAULTS 198.51.100.0/24=192.0.2.6@1 2001:db8:5::/48=2001:db8:1::6@1"
   if [ "$TARGET" != router ]; then
     metrics=$(python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1]).read().decode())' \
       "http://127.0.0.1:$METRICS_PORT/metrics" | grep '^upf_route_bridge_' | tr '\n' ' ')
@@ -159,12 +188,12 @@ for TARGET in router graph appliance session-major; do
   stop_bridge
   ip route del 198.51.100.0/24
   ip -6 route add 2001:db8:7::/48 via 2001:db8:9::7 dev d2
-  start_bridge 1024-1100
+  start_bridge "$OWN_FIRST-$OWN_LAST"
   expect "a restarted bridge withdraws what Linux deleted while it was down" \
-    "$DEFAULTS 2001:db8:5::/48=2001:db8:1::6 2001:db8:7::/48=2001:db8:9::7"
+    "$DEFAULTS 2001:db8:5::/48=2001:db8:1::6@1 2001:db8:7::/48=2001:db8:9::7@2"
   stop_bridge
-  AFTER=$(snapshot | python3 ci/route-bridge.py rest "$TABLES")
-  [ "$BEFORE" = "$AFTER" ] || fail "the bridge changed resources besides its router's routes and neighbors"
+  AFTER=$(rest)
+  [ "$BEFORE" = "$AFTER" ] || fail "the bridge changed resources besides its own routes and bindings"
   echo "ok: $TARGET: nothing else in the graph changed"
   ip route flush table main proto boot
   ip -6 route flush table main proto boot
@@ -172,3 +201,4 @@ for TARGET in router graph appliance session-major; do
   BESSD_PID=""
 done
 echo "route-bridge: ok: all four targets"
+rm -rf "$WORK"

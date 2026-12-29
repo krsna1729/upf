@@ -24,13 +24,15 @@ upfd -bess unix:/run/bessd/control.sock ... \
 | `module` | the graph's module: a `Router` (the graph UPF's `rt_transport`) or the appliance (`upf`) |
 | `router` | appliances only: `transport` (N3/N9, resolves on the non-N6 interfaces) or `inner` (N6) |
 | `domain` | the router domain the bridge writes; it is the only dynamic writer of it |
-| `ids` | next-hop ids, inclusive, that nothing else uses anywhere in that router |
+| `ids` | next-hop ids, inclusive, that nothing else uses anywhere in that router: no static `next_hops` entry and no graph `neighbors` binding (the shipped graphs bind ids 1 to 4) |
 | `iface` | a Linux interface and the router interface id it is (repeatable) |
 | `table` | the Linux table (default `254`, main) |
 | `resync` | the interval of a full readback that repairs drift (default `30s`; `0` disables it) |
 
-upfd discovers and attaches once before it opens N4, so a wrong module or an
-id range over the graph's own hops refuses the start. Afterwards a failed
+upfd discovers and attaches once before it opens N4, so a wrong module, an
+id range over the graph's static hops or an `iface` id the router has no
+resolver interface for refuses the start. It writes routes only once the rest
+of startup has passed. Afterwards a failed
 bridge is logged and started again from fresh discovery; sessions continue.
 On shutdown upfd stops the bridge before it closes its client. With
 `-metrics`, `upf_route_bridge_{synced,linux_routes,installed,routes,neighbors,collisions,quarantined}`
@@ -70,11 +72,18 @@ mirrored.
 ## Ownership
 
 The router stores no owner, so the deployment promises it: the id range is
-nobody else's, and nothing else writes dynamic routes into the domain. A route
+nobody else's, and nothing else writes dynamic routes into the domain. The
+bridge refuses a static next hop in its range, but a graph `neighbors` binding
+in the range looks like one of its own: it is adopted, and unbound when no
+Linux route needs it. Keep the graph's bindings below the range. A route
 already in the domain that names another id is foreign. A Linux route on the
 same key (a Linux default and the graph's default, for example) is withheld
 and counted as a collision. A more specific Linux route still wins by
 longest-prefix match, and withdrawing it falls back to the graph's route.
+
+A graph apply that adds a static route at a key the bridge holds is seen only
+at the bridge's next readback (`resync`); until then the bridge may replace or
+erase it. Stop the bridge (or upfd) before such an apply.
 
 On start, the bridge reads the three tables in one snapshot. It adopts the
 bindings in its range and withdraws only what Linux no longer has. A graph
