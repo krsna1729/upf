@@ -560,10 +560,6 @@ func run() error {
 	if err := srv.Listen(); err != nil {
 		return err
 	}
-	// Routes are written only once startup has passed.
-	if routes != nil {
-		routes.start(ctx)
-	}
 	log.Info("n4 listening", "addr", srv.Addr().String(), "node_id", id)
 
 	go func() {
@@ -626,6 +622,10 @@ func run() error {
 			_ = mux.Close()
 		}()
 		log.Info("metrics listening", "addr", ln.Addr().String())
+	}
+	// Routes are written only once every startup step has passed.
+	if routes != nil {
+		routes.start(ctx)
 	}
 	return srv.Serve()
 }
