@@ -126,7 +126,10 @@ func (b *Bridge) restore(entries map[string][]bess.Entry) error {
 		}
 		rk, ok := b.routeKeyOf(r)
 		if !ok {
-			return fmt.Errorf("routebridge: invalid route %v", key)
+			if reserved(id) {
+				return fmt.Errorf("routebridge: invalid route %v", key)
+			}
+			continue // a foreign prefix Linux routes never map to (::ffff:0:0/96)
 		}
 		if reserved(id) {
 			b.appliedRoutes[rk] = appliedRoute{key, RouteValue{id}}

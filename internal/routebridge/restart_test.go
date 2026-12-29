@@ -336,3 +336,22 @@ func TestWithdrawalsGoShortestFirst(t *testing.T) {
 	}
 	t.Fatal("the /64 was not withdrawn")
 }
+
+// A foreign prefix no Linux route maps to (an IPv4-mapped IPv6 static
+// route) is not the bridge's concern; one at a reserved id still fails.
+func TestAForeignMappedPrefixIsIgnored(t *testing.T) {
+	mapped := func(id string) map[string][]bess.Entry {
+		return map[string][]bess.Entry{"rt/routes": {{
+			Key:   map[string]any{"ipv6": "::ffff:0.0.0.0", "prefixLength": json.Number("96"), "domain": json.Number("1")},
+			Value: map[string]any{"nextHopId": json.Number(id)}}}}
+	}
+	br, _ := smallBridge(t)
+	if err := br.restore(mapped("1")); err != nil {
+		t.Fatal(err)
+	}
+	br, _ = smallBridge(t)
+	br.occupied[7] = true
+	if err := br.restore(mapped("7")); err == nil {
+		t.Fatal("an owned mapped prefix was accepted")
+	}
+}
