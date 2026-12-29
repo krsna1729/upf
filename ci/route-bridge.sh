@@ -39,14 +39,22 @@ GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null 
 BESSCTL=$STAGE/bin/bessctl
 BRIDGE_PID=""
 cleanup() {
-  [ -n "$BRIDGE_PID" ] && kill "$BRIDGE_PID" 2>/dev/null || true
+  local rc=$?
+  if [ -n "$BRIDGE_PID" ]; then
+    # A stopped child ignores SIGTERM until it is resumed.
+    kill -CONT "$BRIDGE_PID" 2>/dev/null || true
+    kill -TERM "$BRIDGE_PID" 2>/dev/null || true
+    for _ in $(seq 1 50); do kill -0 "$BRIDGE_PID" 2>/dev/null || break; sleep 0.1; done
+    kill -KILL "$BRIDGE_PID" 2>/dev/null || true
+    wait "$BRIDGE_PID" 2>/dev/null || true
+  fi
   bessd_stop
+  [ "$rc" = 0 ] || echo "route-bridge: failed ($rc); logs in $WORK" >&2
 }
 trap cleanup EXIT
 fail() {
-  echo "route-bridge: $TARGET: $*" >&2
+  echo "route-bridge: ${TARGET:-}: $*" >&2
   [ -f "$WORK/bridge.log" ] && tail -20 "$WORK/bridge.log" >&2
-  echo "route-bridge: logs in $WORK" >&2
   exit 1
 }
 
@@ -129,7 +137,7 @@ for TARGET in router graph appliance session-major; do
   : >"$WORK/fixture.yaml"
   # Sockets are the base path plus ".<domain>"; sun_path holds 107 bytes.
   marker=$WORK/m-$BESS_PORT.sock
-  [ "${#marker}" -le 100 ] || fail "socket path $marker is too long; set a shorter TMPDIR"
+  [ "$(LC_ALL=C; echo "${#marker}")" -le 100 ] || fail "socket path $marker is too long; set a shorter TMPDIR"
   [ "$FIXTURE" = - ] || sed "s|/tmp/upf-end-marker.sock|$marker|" "$FIXTURE" >"$WORK/fixture.yaml"
   TABLES=$(python3 ci/route-bridge.py render "$TARGET" "$WORK/fixture.yaml" "$WORK/graph.yaml")
   bessd_apply "$WORK/graph.yaml"
@@ -170,12 +178,17 @@ for TARGET in router graph appliance session-major; do
   # Reapplying the graph resets its router's tables to the graph's own
   # routes. The bridge is stopped meanwhile, so the reset is observed; the
   # topology is unchanged, so its next resync puts the mirror back.
+  # Linux withdraws one of the reset routes meanwhile: the bridge's erase
+  # of it is refused, and it rereads the router instead of retrying it.
   kill -STOP "$BRIDGE_PID"
   "$BESSCTL" -s "$SERVER" apply "$WORK/applied.yaml" >/dev/null
   expect "a graph reapply resets the router" "$DEFAULTS"
+  ip route del 198.51.100.0/24
   kill -CONT "$BRIDGE_PID"
-  expect "a graph reapply is repaired by the next resync" \
-    "$DEFAULTS 198.51.100.0/24=192.0.2.6@1 2001:db8:5::/48=2001:db8:1::6@1"
+  expect "a graph reapply is repaired, without what Linux withdrew meanwhile" \
+    "$DEFAULTS 2001:db8:5::/48=2001:db8:1::6@1"
+  ip route add 198.51.100.0/24 via 192.0.2.6 dev d1
+  expect "the route returns" "$DEFAULTS 198.51.100.0/24=192.0.2.6@1 2001:db8:5::/48=2001:db8:1::6@1"
   if [ "$TARGET" != router ]; then
     metrics=$(python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1]).read().decode())' \
       "http://127.0.0.1:$METRICS_PORT/metrics" | grep '^upf_route_bridge_' | tr '\n' ' ')
