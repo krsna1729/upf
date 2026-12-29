@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"strconv"
 	"testing"
@@ -294,4 +295,44 @@ func TestMovesPrecedeWithdrawals(t *testing.T) {
 	if len(first) != 1 || first[0].Value == nil || rk.PrefixLength != 16 {
 		t.Fatalf("first transaction %+v", first)
 	}
+}
+
+// Withdrawals spanning transactions go shortest prefix first: a destination
+// under a withdrawn /48 (via B) and /64 (via A) never takes the /48 alone.
+func TestWithdrawalsGoShortestFirst(t *testing.T) {
+	br, ap := smallBridge(t)
+	br.cfg.NextHopLast = 9
+	route := func(prefix, length, id string) bess.Entry {
+		return bess.Entry{Key: map[string]any{"ipv6": prefix, "prefixLength": json.Number(length), "domain": json.Number("1")},
+			Value: map[string]any{"nextHopId": json.Number(id)}}
+	}
+	routes := []bess.Entry{route("2001:db8::", "32", "7"), route("2001:db8:1234::", "48", "8"), route("2001:db8:1234:1::", "64", "7")}
+	for i := range maxChanges - 1 { // the /64 sorts last in the first transaction by address
+		routes = append(routes, route(fmt.Sprintf("2001:db8:%x::", 0x1000+i), "48", "7"))
+	}
+	if err := br.restore(map[string][]bess.Entry{
+		"rt/neighbors": {
+			{Key: map[string]any{"id": json.Number("7")}, Value: map[string]any{"interfaceId": json.Number("3"), "ipv6": "2001:db8:ff::5"}},
+			{Key: map[string]any{"id": json.Number("8")}, Value: map[string]any{"interfaceId": json.Number("3"), "ipv6": "2001:db8:ff::6"}},
+		},
+		"rt/routes": routes,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := br.Replace(t.Context(), []Route{
+		{Family: 6, Prefix: netip.MustParsePrefix("2001:db8::/32"), Gateway: netip.MustParseAddr("2001:db8:ff::5"), Table: 254, OIF: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i, batch := range ap.batches {
+		for _, c := range batch {
+			if rk, ok := bess.Get[RouteKey](c.Key); ok && rk.PrefixLength == 64 {
+				if i == 0 {
+					t.Fatal("the /64 was withdrawn before the /48 over it")
+				}
+				return
+			}
+		}
+	}
+	t.Fatal("the /64 was not withdrawn")
 }

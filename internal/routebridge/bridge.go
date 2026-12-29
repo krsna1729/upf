@@ -379,8 +379,12 @@ func (b *Bridge) reconcileLocked(ctx context.Context) error {
 			erased = append(erased, rk)
 		}
 	}
+	// Shorter prefixes first: a destination keeps its route until that is
+	// withdrawn and then takes the one it ends on, never a more specific
+	// route that a later transaction withdraws.
 	slices.SortFunc(erased, func(x, y routeKey) int {
-		return strings.Compare(routeSortKey(b.appliedRoutes[x].key), routeSortKey(b.appliedRoutes[y].key))
+		kx, ky := b.appliedRoutes[x].key, b.appliedRoutes[y].key
+		return cmp.Or(cmp.Compare(kx.PrefixLength, ky.PrefixLength), strings.Compare(routeSortKey(kx), routeSortKey(ky)))
 	})
 	for batch := range slices.Chunk(erased, maxChanges) {
 		changes := make([]bess.Change, 0, len(batch))
