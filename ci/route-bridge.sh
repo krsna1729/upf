@@ -1,0 +1,153 @@
+#!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# The dynamic route bridge on all four transport routers: a standalone Router
+# (BESS's routebridge command), and the graph UPF's rt_transport and both
+# appliances' transport router (upfd -route-bridge). Each run mirrors the main
+# Linux table of a private network namespace into domain 1 and checks, IPv4
+# and IPv6:
+#
+#   - routes via gateways on two interfaces are installed with their bindings;
+#   - a replaced gateway moves, a deleted route falls back to the graph's own
+#     default, and a Linux default route never overwrites that default;
+#   - a restarted bridge adopts its ids and withdraws what Linux deleted while
+#     it was down;
+#   - nothing else in the graph changes (the session tables included);
+#   - a bridge whose ids overlap the graph's own hop is refused at start.
+#
+# It needs a user network namespace (unshare -Urn), not root.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+if [ "${ROUTE_BRIDGE_NETNS:-}" != 1 ]; then
+  exec unshare -Urn env ROUTE_BRIDGE_NETNS=1 "$0" "$@"
+fi
+ip link set lo up
+. "$ROOT/ci/bess-env.sh"
+export TMPDIR=${TMPDIR:-$ROOT/build/run}
+mkdir -p "$TMPDIR"
+WORK=$(mktemp -d "$TMPDIR/upf-route-bridge-XXXXXX")
+export GLOG_log_dir=$WORK
+PLUG=${PLUG:-$ROOT/datapath/build}
+GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
+BESSCTL=$STAGE/bin/bessctl
+BRIDGE_PID=""
+cleanup() {
+  [ -n "$BRIDGE_PID" ] && kill "$BRIDGE_PID" 2>/dev/null || true
+  bessd_stop
+}
+trap cleanup EXIT
+fail() { echo "route-bridge: $TARGET: $*" >&2; [ -f "$WORK/bridge.log" ] && tail -20 "$WORK/bridge.log" >&2; exit 1; }
+
+cd "$ROOT"
+"$GO" build -o "$WORK/upfd" ./cmd/upfd
+# The standalone command, at the SDK version go.mod pins.
+"$GO" build -o "$WORK/routebridge" github.com/krsna1729/bess/sdk/go/cmd/routebridge
+
+ip link add d1 type dummy
+ip link add d2 type dummy
+for d in d1 d2; do ip link set "$d" up; done
+ip addr add 192.0.2.1/24 dev d1
+ip addr add 2001:db8:1::1/64 dev d1 nodad
+ip addr add 192.0.2.3/24 dev d2
+ip addr add 2001:db8:9::1/64 dev d2 nodad
+
+snapshot() { "$BESSCTL" -s "$SERVER" get -o json 2>/dev/null; }
+routes() { snapshot | python3 ci/route-bridge.py routes "$TABLES"; }
+expect() { # expect <what> <routes>: the router's domain 1, within 5 s
+  local got want
+  want=$(tr ' ' '\n' <<<"$2" | LC_ALL=C sort | paste -sd' ')
+  for _ in $(seq 1 50); do
+    got=$(routes)
+    [ "$got" = "$want" ] && { echo "ok: $TARGET: $1"; return 0; }
+    sleep 0.1
+  done
+  fail "$1: router holds '$got', want '$want'"
+}
+start_bridge() { # start_bridge <first-last>
+  local first=${1%-*} last=${1#*-}
+  if [ "$TARGET" = router ]; then
+    "$WORK/routebridge" -bess "$SERVER" -router rt -domain 1 -first-id "$first" -last-id "$last" \
+      -iface d1=1 -iface d2=2 -resync 1s >"$WORK/bridge.log" 2>&1 &
+  else
+    "$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "$SERVER" -gtpu-path-monitor off \
+      -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1" \
+      -metrics "127.0.0.1:$METRICS_PORT" -route-bridge "module=$MODULE${SIDE:+,router=$SIDE},domain=1,ids=$1,iface=d1:1,iface=d2:2,resync=1s" \
+      >"$WORK/bridge.log" 2>&1 &
+  fi
+  BRIDGE_PID=$!
+}
+stop_bridge() {
+  kill -TERM "$BRIDGE_PID"
+  local rc=0
+  wait "$BRIDGE_PID" || rc=$?
+  BRIDGE_PID=""
+  [ "$rc" = 0 ] || fail "the bridge exited $rc on SIGTERM"
+}
+
+DEFAULTS="0.0.0.0/0=static1 ::/0=static1"
+METRICS_PORT=$(free_port)
+for TARGET in router graph appliance session-major; do
+  case "$TARGET" in
+    router) FIXTURE=- MODULE=rt SIDE= ;;
+    graph) FIXTURE=deploy/session-path.yaml MODULE=rt_transport SIDE= ;;
+    appliance) FIXTURE=deploy/session-path-appliance.yaml MODULE=upf SIDE=transport ;;
+    session-major) FIXTURE=deploy/session-path-session-major.yaml MODULE=upf SIDE=transport ;;
+  esac
+  bessd_start "$WORK/bessd-$TARGET.log" "$WORK/bessd.pid" || exit 1
+  bessd_wait 60 0.5 || fail "the daemon did not come up"
+  : >"$WORK/fixture.yaml"
+  [ "$FIXTURE" = - ] || sed "s|/tmp/upf-end-marker.sock|$WORK/m-$BESS_PORT.sock|" "$FIXTURE" >"$WORK/fixture.yaml"
+  TABLES=$(python3 ci/route-bridge.py render "$TARGET" "$WORK/fixture.yaml" "$WORK/graph.yaml")
+  bessd_apply "$WORK/graph.yaml"
+  expect "the graph's dual-stack default" "$DEFAULTS"
+  BEFORE=$(snapshot | python3 ci/route-bridge.py rest "$TABLES")
+
+  # The graph's static hop is id 1: a range over it is refused at start.
+  start_bridge 1-8
+  rc=0
+  for _ in $(seq 1 100); do kill -0 "$BRIDGE_PID" 2>/dev/null || break; sleep 0.1; done
+  wait "$BRIDGE_PID" || rc=$?
+  BRIDGE_PID=""
+  [ "$rc" != 0 ] && grep -q 'static next hop 1 is inside the owned range' "$WORK/bridge.log" ||
+    fail "a range over the graph's hop was not refused (exit $rc)"
+  echo "ok: $TARGET: a range over the graph's own hop is refused"
+
+  ip route add 198.51.100.0/24 via 192.0.2.5 dev d1
+  ip -6 route add 2001:db8:5::/48 via 2001:db8:1::5 dev d1
+  ip route add 203.0.113.0/24 via 192.0.2.4 dev d2
+  start_bridge 1024-1100
+  expect "IPv4 and IPv6 routes on two interfaces" \
+    "$DEFAULTS 198.51.100.0/24=192.0.2.5 2001:db8:5::/48=2001:db8:1::5 203.0.113.0/24=192.0.2.4"
+  ip route replace 198.51.100.0/24 via 192.0.2.6 dev d1
+  ip -6 route replace 2001:db8:5::/48 via 2001:db8:1::6 dev d1
+  expect "replaced gateways" "$DEFAULTS 198.51.100.0/24=192.0.2.6 2001:db8:5::/48=2001:db8:1::6 203.0.113.0/24=192.0.2.4"
+  ip route add default via 192.0.2.2 dev d1
+  ip -6 route add default via 2001:db8:1::2 dev d1
+  ip route del 203.0.113.0/24
+  expect "a deleted route falls back; Linux defaults collide, never replace" \
+    "$DEFAULTS 198.51.100.0/24=192.0.2.6 2001:db8:5::/48=2001:db8:1::6"
+  if [ "$TARGET" != router ]; then
+    metrics=$(python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1]).read().decode())' \
+      "http://127.0.0.1:$METRICS_PORT/metrics" | grep '^upf_route_bridge_' | tr '\n' ' ')
+    for want in "upf_route_bridge_synced 1" "upf_route_bridge_collisions 2" "upf_route_bridge_routes 2" \
+      "upf_route_bridge_neighbors 2"; do
+      [[ " $metrics" == *" $want "* ]] || fail "metrics say '$metrics', want '$want'"
+    done
+    echo "ok: $TARGET: upfd's metrics report the mirror and its two collisions"
+  fi
+  stop_bridge
+  ip route del 198.51.100.0/24
+  ip -6 route add 2001:db8:7::/48 via 2001:db8:9::7 dev d2
+  start_bridge 1024-1100
+  expect "a restarted bridge withdraws what Linux deleted while it was down" \
+    "$DEFAULTS 2001:db8:5::/48=2001:db8:1::6 2001:db8:7::/48=2001:db8:9::7"
+  stop_bridge
+  AFTER=$(snapshot | python3 ci/route-bridge.py rest "$TABLES")
+  [ "$BEFORE" = "$AFTER" ] || fail "the bridge changed resources besides its router's routes and neighbors"
+  echo "ok: $TARGET: nothing else in the graph changed"
+  ip route flush table main proto boot
+  ip -6 route flush table main proto boot
+  check_clean_shutdown "$BESSD_PID"
+  BESSD_PID=""
+done
+echo "route-bridge: ok: all four targets"

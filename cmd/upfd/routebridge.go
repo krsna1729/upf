@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/krsna1729/bess/sdk/go/bess"
+	"github.com/krsna1729/bess/sdk/go/routebridge"
+	"github.com/krsna1729/bess/sdk/go/router"
+
+	"github.com/krsna1729/upf/internal/routetarget"
+)
+
+// routeBridgeSpec is -route-bridge: one Linux table mirrored into one domain
+// of one router the graph holds (docs/route-bridge.md).
+type routeBridgeSpec struct {
+	module string
+	side   routetarget.Side
+	own    router.Ownership
+	cfg    routebridge.Config
+}
+
+func parseRouteBridge(spec string) (routeBridgeSpec, error) {
+	s := routeBridgeSpec{cfg: routebridge.Config{Table: 254, Interfaces: map[string]uint32{}, Resync: 30 * time.Second}}
+	seen := map[string]bool{}
+	for _, kv := range strings.Split(spec, ",") {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || v == "" {
+			return s, fmt.Errorf("%q is not key=value", kv)
+		}
+		if seen[k] && k != "iface" {
+			return s, fmt.Errorf("%s is given twice", k)
+		}
+		seen[k] = true
+		var err error
+		switch k {
+		case "module":
+			s.module = v
+		case "router":
+			s.side = routetarget.Side(v)
+			if s.side != routetarget.Inner && s.side != routetarget.Transport {
+				err = errors.New("inner or transport")
+			}
+		case "table":
+			s.cfg.Table, err = parseUint32(v)
+		case "domain":
+			s.cfg.Domain, err = parseUint32(v)
+			s.own.Domains = []uint32{s.cfg.Domain}
+		case "ids":
+			first, last, found := strings.Cut(v, "-")
+			if !found {
+				err = errors.New("want first-last")
+				break
+			}
+			if s.own.FirstID, err = parseUint32(first); err == nil {
+				s.own.LastID, err = parseUint32(last)
+			}
+		case "iface":
+			name, id, found := strings.Cut(v, ":")
+			if !found || name == "" {
+				err = errors.New("want linux-name:router-interface-id")
+				break
+			}
+			if _, dup := s.cfg.Interfaces[name]; dup {
+				err = fmt.Errorf("%s is mapped twice", name)
+				break
+			}
+			s.cfg.Interfaces[name], err = parseUint32(id)
+		case "resync":
+			s.cfg.Resync, err = time.ParseDuration(v)
+		default:
+			return s, fmt.Errorf("unknown key %q", k)
+		}
+		if err != nil {
+			return s, fmt.Errorf("%s: %w", k, err)
+		}
+	}
+	for _, k := range []string{"module", "domain", "ids", "iface"} {
+		if !seen[k] {
+			return s, fmt.Errorf("%s is required", k)
+		}
+	}
+	if s.own.FirstID == 0 || s.own.FirstID > s.own.LastID || s.cfg.Table == 0 || s.cfg.Resync < 0 {
+		return s, errors.New("ids must be 1 <= first <= last, table nonzero, resync not negative")
+	}
+	return s, nil
+}
+
+func parseUint32(v string) (uint32, error) {
+	n, err := strconv.ParseUint(v, 10, 32)
+	return uint32(n), err
+}
+
+// routeBridge runs the bridge beside the session layer on upfd's own BESS
+// client. Routing is not on the session path: a bridge that fails is logged
+// and started again from fresh discovery; sessions continue.
+type routeBridge struct {
+	spec   routeBridgeSpec
+	client *bess.Client
+	log    *slog.Logger
+
+	cancel context.CancelFunc
+	done   chan struct{}
+
+	mu      sync.Mutex
+	current *routebridge.Bridge
+}
+
+// startRouteBridge discovers and attaches once, so a wrong module, side or
+// ownership refuses the start; later failures are retried.
+func startRouteBridge(ctx context.Context, client *bess.Client, spec routeBridgeSpec, log *slog.Logger) (*routeBridge, error) {
+	b, err := spec.attach(ctx, client, log)
+	if err != nil {
+		return nil, fmt.Errorf("-route-bridge: %w", err)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	r := &routeBridge{spec: spec, client: client, log: log, cancel: cancel, done: make(chan struct{}), current: b}
+	go r.run(ctx, b)
+	return r, nil
+}
+
+func (s routeBridgeSpec) attach(ctx context.Context, client *bess.Client, log *slog.Logger) (*routebridge.Bridge, error) {
+	t, err := routetarget.Discover(ctx, client, s.module, s.side)
+	if err != nil {
+		return nil, err
+	}
+	ctl, err := router.Attach(ctx, client, t, s.own)
+	if err != nil {
+		return nil, err
+	}
+	cfg := s.cfg
+	cfg.Logger = log
+	return routebridge.New(ctl, cfg)
+}
+
+func (r *routeBridge) run(ctx context.Context, b *routebridge.Bridge) {
+	defer close(r.done)
+	for backoff := time.Second; ; {
+		r.log.Info("route bridge running", "module", r.spec.module, "router", string(r.spec.side),
+			"table", r.spec.cfg.Table, "domain", r.spec.cfg.Domain)
+		err := b.Run(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		r.log.Error("route bridge stopped; starting again", "error", err, "after", backoff)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			backoff = min(2*backoff, time.Minute)
+			next, err := r.spec.attach(ctx, r.client, r.log)
+			if err == nil {
+				r.mu.Lock()
+				r.current, b, backoff = next, next, time.Second
+				r.mu.Unlock()
+				break
+			}
+			r.log.Error("route bridge attach failed", "error", err, "retry_after", backoff)
+		}
+	}
+}
+
+// stop cancels the bridge and waits for it, before the client closes.
+func (r *routeBridge) stop() {
+	r.cancel()
+	<-r.done
+}
+
+func (r *routeBridge) status() (routebridge.Status, bool) {
+	r.mu.Lock()
+	b := r.current
+	r.mu.Unlock()
+	select {
+	case <-b.Ready():
+		return b.Status(), true
+	default:
+		return b.Status(), false
+	}
+}

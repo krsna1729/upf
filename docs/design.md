@@ -1745,10 +1745,11 @@ it. Unresolved neighbors fail closed in the UPF graph.
 - The graph owns its routes. `upfd` maps PFCP Network Instances to route
   domains, but does not install FIB entries or run a routing protocol. BESS
   provides the FIB, not a RIB. `rt_transport/routes` is static graph
-  configuration unless an operator runs the optional `cmd/routebridge` daemon,
-  which mirrors Linux unicast routes (FRR, BIRD or the kernel) into one Router
-  domain; see [route bridge](route-bridge.md). PFCP still does not update
-  transport routes.
+  configuration unless an operator enables the optional route bridge
+  (`upfd -route-bridge`, or BESS's `routebridge` command), which mirrors Linux
+  unicast routes (FRR, BIRD or the kernel) into one router domain; see
+  [route bridge](route-bridge.md). PFCP still does not update transport
+  routes.
 - No automatic connected or local route is derived from a Vif. The deployment
   writes prefixes explicitly. BESS derives an interface address's connected
   and local routes in both families (`ConnectedRouteFor`, `DerivedRoutes`,

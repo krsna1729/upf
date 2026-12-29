@@ -156,7 +156,7 @@ func TestSteerMetricsExportsPerWorkerSessionsAndSkew(t *testing.T) {
 		t.Fatalf("steer stats = %+v, want one session on worker 0", stats.Steer)
 	}
 	rec := httptest.NewRecorder()
-	metricsHandler(compiler, fakePeer{}, &reportStats{}, newHeapGauge(), nil).ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	metricsHandler(compiler, fakePeer{}, &reportStats{}, newHeapGauge(), nil, nil).ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
 	body := rec.Body.String()
 	for _, want := range []string{
 		`upf_steer_worker_sessions{worker="0"} 1`,
@@ -188,7 +188,7 @@ func TestSteerMetricsEndpointExportsTiersAndSkew(t *testing.T) {
 		t.Fatalf("steer stats = %+v, want one Tier 2 session", stats.Steer)
 	}
 	rec := httptest.NewRecorder()
-	metricsHandler(compiler, fakePeer{}, &reportStats{}, newHeapGauge(), nil).ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	metricsHandler(compiler, fakePeer{}, &reportStats{}, newHeapGauge(), nil, nil).ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
 	body := rec.Body.String()
 	for _, want := range []string{
 		`upf_steer_sessions{tier="1"} 0`,
