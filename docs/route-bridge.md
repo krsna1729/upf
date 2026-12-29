@@ -45,8 +45,11 @@ routebridge -bess /run/bessd/control.sock -router rt -domain 1 \
   -first-id 1024 -last-id 2047 -iface eth0=1 -iface eth1=2
 ```
 
-An appliance has no Router module, so the program needs a target there; upfd
-builds it from the live graph and is the simpler way.
+An appliance's routers are not Router modules, and the program's `-target`
+file pins one daemon epoch and graph generation, so it stops at the next
+restart or topology change. The UPF exports no target file: run the bridge for
+an appliance in upfd, which describes the router from the live graph each time
+it attaches.
 
 ## What it installs
 
