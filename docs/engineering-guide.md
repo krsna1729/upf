@@ -318,6 +318,7 @@ The two `cmd/churnbench` rows were added on 2026-11-07, Go 1.27.2 at
 | `go-race cmd/upfd` | 136 | 85.5 | 108.7 |
 | `go-race internal/steer` | 88 | 60.9 | 68.0 |
 | `go-race internal/bess` | 64 | 34.1 | 49.7 |
+| `go-race internal/routebridge` | 64 | 35.4 | 47.8 |
 | `go cmd/upfd` | 48 | 23.3 | 36.8 |
 | `go-race cmd/nic-qualify` | 48 | 20.6 | 33.8 |
 | `go cmd/nic-qualify` | 48 | 4.6 | 33.8 |
@@ -331,11 +332,10 @@ The two `cmd/churnbench` rows were added on 2026-11-07, Go 1.27.2 at
 | `go-race internal/n4sim` | 32 | 15.1 | 19.9 |
 | `go-race internal/routing` | 32 | 15.5 | 20.8 |
 | `go internal/steer` | 32 | 21.2 | 23.7 |
-| `go-race internal/routebridge` | 32 | 21.4 | not measured (2026-12-16; cgroup peak only) |
 | `go cmd/n4bench` | 24 | 2.7 | 18.4 |
 | `go internal/n4sim` | 24 | 2.4 | 18.6 |
 | `go internal/routing` | 24 | 2.2 | 18.3 |
-| `go internal/routebridge` | 24 | 6.0 | not measured (2026-12-16; cgroup peak only) |
+| `go internal/routebridge` | 40 | 9.8 | 27.2 |
 | `go internal/scaletest` | 24 | 5.8 | 18.4 |
 
 The two rows above the ceiling have their reasons next to them in

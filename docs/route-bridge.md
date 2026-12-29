@@ -15,10 +15,37 @@ For each matching Linux route it writes two BESS resources:
 
 The selected interface is mapped by name to a Router interface id. The default
 Linux table is `254` (main), the default BESS domain is `1`, and the first
-allocated neighbor id is `1024`. A route update in netlink becomes one Router
-transaction: neighbor upserts first, then route upserts and deletes. Hop
-bindings no route references are removed in a second transaction after the
-route deletes land, because Router refuses to unbind a referenced hop.
+allocated neighbor id is `1024`. Reserve `-next-hop-base` through
+`-next-hop-last` (inclusive, default last: Router capacity) exclusively for
+this domain and bridge. If the range already contains bindings, an explicit
+`-next-hop-last` is required to recover them. Do not point it at somebody
+else's bindings. Use one writer for the domain's dynamic prefixes. Do not
+change the range, domain or interface map until the old owner has drained.
+On startup the bridge reads the Router before applying the Linux snapshot:
+it retains matching bindings and withdraws stale routes and unused bindings
+in its reservation. An exact collision with a foreign route is an error,
+including a Linux default route matching a graph default. More-specific
+routes can coexist with that default. A gateway bound at two ids by an older
+bridge is merged: its routes move to one id and the other is released.
+
+A route update in netlink is applied in bounded Router transactions (at most
+256 changes each, in order): installed routes moving to gateways already bound
+first, then route deletes and the bindings those two leave unreferenced, then
+neighbor upserts and the route upserts naming them, and last the bindings
+those leave unreferenced, because Router refuses to unbind a referenced hop.
+Moving to bound gateways first keeps traffic off a covering route while a
+more-specific route is withdrawn; withdrawing before adding gives a full FIB
+or a full reservation room. So a prefix replaced by a new one (a /24 by a
+/23) is withdrawn a transaction before the new one lands, and its traffic
+follows the covering route between the two; changes in different
+transactions are not atomic, so a prefix may take another route between them.
+Withdrawals go shortest prefix first, so withdrawing alone never exposes a
+more-specific route that is itself being withdrawn. Every new gateway of one update is allocated
+before any of it is published: moving prefixes to new gateways needs as many
+free ids in the reservation, and as many free Router neighbor bindings
+(`max_neighbors`, separate from the id range), as there are new gateways.
+A 256-change transaction fits the engine's default
+retire budget (2,048); a daemon started with a budget below 256 refuses it.
 
 ## Supported routes
 
@@ -41,7 +68,7 @@ Not handled by this bridge:
 
 ```sh
 routebridge -bess /run/bessd/control.sock \
-  -router rt_transport -domain 1 -table 254 \
+  -router rt_transport -domain 1 -table 254 -next-hop-base 1024 -next-hop-last 2047 \
   -iface eth0=1 -iface eth1=2
 ```
 
