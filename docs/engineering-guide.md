@@ -293,6 +293,7 @@ The two `cmd/churnbench` rows were added on 2026-11-07, Go 1.27.2 at
 | `go internal/session:TestATickReadsEveryRuleUnderTheMessageBound` | 1736 | 1378.4 | 1387.5 |
 | `lane buffer-path` | 1392 | 1044.2 | 1107.5 |
 | `lane gtpu-path-echo` | 800 | 461.5 | 637.2 |
+| `lane route-bridge` | 800 | 459.4 | 637.4 |
 | `lane pdu-session-type` | 800 | 486.6 | not measured (2026-12-10; declared as the Echo arm) |
 | `lane subscriber-ipv6` | 800 | 485.9 | 636.0 |
 | `lane veth-port` | 728 | 512.7 | 581.2 |
@@ -318,7 +319,6 @@ The two `cmd/churnbench` rows were added on 2026-11-07, Go 1.27.2 at
 | `go-race cmd/upfd` | 136 | 85.5 | 108.7 |
 | `go-race internal/steer` | 88 | 60.9 | 68.0 |
 | `go-race internal/bess` | 64 | 34.1 | 49.7 |
-| `go-race internal/routebridge` | 64 | 35.4 | 47.8 |
 | `go cmd/upfd` | 48 | 23.3 | 36.8 |
 | `go-race cmd/nic-qualify` | 48 | 20.6 | 33.8 |
 | `go cmd/nic-qualify` | 48 | 4.6 | 33.8 |
@@ -330,12 +330,13 @@ The two `cmd/churnbench` rows were added on 2026-11-07, Go 1.27.2 at
 | `go-race cmd/churnbench` | 32 | 16.1 | 20.9 |
 | `go internal/n4` | 32 | 5.2 | 20.0 |
 | `go-race internal/n4sim` | 32 | 15.1 | 19.9 |
+| `go-race internal/routetarget` | 48 | 19.3 | 32.3 |
 | `go-race internal/routing` | 32 | 15.5 | 20.8 |
 | `go internal/steer` | 32 | 21.2 | 23.7 |
 | `go cmd/n4bench` | 24 | 2.7 | 18.4 |
 | `go internal/n4sim` | 24 | 2.4 | 18.6 |
+| `go internal/routetarget` | 40 | 3.8 | 27.6 |
 | `go internal/routing` | 24 | 2.2 | 18.3 |
-| `go internal/routebridge` | 40 | 9.8 | 27.2 |
 | `go internal/scaletest` | 24 | 5.8 | 18.4 |
 
 The two rows above the ceiling have their reasons next to them in

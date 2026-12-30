@@ -105,8 +105,9 @@ lane shortens the resolver timers (reachable lifetime 1 s, three probes
   supports IPv4 and IPv6.
 - Route resources are static graph configuration in this deployment. The UPF
   has no routing protocol, RIB or PFCP-driven route update path. The optional
-  `cmd/routebridge` service mirrors Linux unicast routes (for example routes
-  selected by FRR) into one Router route domain; see
+  route bridge (`upfd -route-bridge`, or BESS's `routebridge` command) mirrors
+  Linux unicast routes (for example routes selected by FRR) into one route
+  domain of a Router or an appliance's router; see
   [route bridge](route-bridge.md).
 - `UpfArpResponder` answers IPv4 ARP for the N6 interface and active UE
   addresses. `Vif` answers Neighbor Solicitations for its own interface
