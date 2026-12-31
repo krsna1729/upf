@@ -25,22 +25,10 @@ N9 = {'id': 2, 'mac_addr': '02:00:00:00:09:01', 'addresses': ['192.0.2.3/24', '2
 
 
 def render(target, fixture, out):
-    g = {}
-    if target != 'router':
-        with open(fixture) as f:
-            g = yaml.safe_load(f)
+    with open(fixture) as f:
+        g = yaml.safe_load(f)
     res = g.setdefault('resources', {})
-    if target == 'router':
-        g['modules'] = [
-            {'name': 'rt', 'mclass': 'Router', 'arg': {
-                'mode': 'ROUTE_MODE_DESTINATION', 'max_domains': 3, 'max_ipv4_routes': 64, 'max_ipv6_routes': 64,
-                'interfaces': [dict(N3, egress_gate=0), dict(N9, egress_gate=1)]}},
-            {'name': 'out', 'mclass': 'Sink'}]
-        g['connections'] = [{'upstream': 'rt', 'downstream': 'out'}, {'upstream': 'rt', 'ogate': 1, 'downstream': 'out'}]
-        tables = 'rt/'
-        res[tables + 'next_hops'] = [{'key': {'id': 1}, 'value': {'egress_gate': 0}}]
-        res[tables + 'routes'] = []
-    elif target == 'graph':
+    if target == 'graph':
         (rt,) = [m for m in g['modules'] if m['name'] == 'rt_transport']
         rt['arg'].update({'max_ipv6_routes': 64, 'interfaces': [dict(N3, egress_gate=0), dict(N9, egress_gate=1)]})
         tables = 'rt_transport/'

@@ -1,9 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# The dynamic route bridge on all four transport routers: a standalone Router
-# (BESS's routebridge command), and the graph UPF's rt_transport and both
-# appliances' transport router (upfd -route-bridge). Each run mirrors the main
+# upfd -route-bridge on the UPF's transport routers: the graph UPF's
+# rt_transport and both appliances' transport router. BESS tests the bridge
+# itself, with packets (its tests/routing). Each run mirrors the main
 # Linux table of a private network namespace into domain 1 and checks, IPv4
 # and IPv6:
 #
@@ -60,8 +60,6 @@ fail() {
 
 cd "$ROOT"
 "$GO" build -o "$WORK/upfd" ./cmd/upfd
-# The standalone command, at the SDK version go.mod pins.
-"$GO" build -o "$WORK/routebridge" github.com/krsna1729/bess/sdk/go/cmd/routebridge
 
 ip link add d1 type dummy
 ip link add d2 type dummy
@@ -86,17 +84,11 @@ expect() { # expect <what> <routes>: the router's domain 1, within 5 s
   fail "$1: router holds '$got', want '$want'"
 }
 start_bridge() { # start_bridge <first-last> [<d2's router interface>]
-  local first=${1%-*} last=${1#*-} d2=${2:-2}
-  if [ "$TARGET" = router ]; then
-    "$WORK/routebridge" -bess "$SERVER" -router rt -domain 1 -first-id "$first" -last-id "$last" \
-      -iface d1=1 -iface "d2=$d2" -resync 1s >"$WORK/bridge.log" 2>&1 &
-  else
-    "$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "$SERVER" -gtpu-path-monitor off \
-      -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1" \
-      -metrics "127.0.0.1:$METRICS_PORT" \
-      -route-bridge "module=$MODULE${SIDE:+,router=$SIDE},domain=1,ids=$1,iface=d1:1,iface=d2:$d2,resync=1s" \
-      >"$WORK/bridge.log" 2>&1 &
-  fi
+  "$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "$SERVER" -gtpu-path-monitor off \
+    -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1" \
+    -metrics "127.0.0.1:$METRICS_PORT" \
+    -route-bridge "module=$MODULE${SIDE:+,router=$SIDE},domain=1,ids=$1,iface=d1:1,iface=d2:${2:-2},resync=1s" \
+    >"$WORK/bridge.log" 2>&1 &
   BRIDGE_PID=$!
 }
 refused() { # refused <what> <log text> <start_bridge args...>: exits nonzero at start
@@ -125,20 +117,18 @@ stop_bridge() {
 
 DEFAULTS="0.0.0.0/0=static1 ::/0=static1"
 METRICS_PORT=$(free_port)
-for TARGET in router graph appliance session-major; do
+for TARGET in graph appliance session-major; do
   case "$TARGET" in
-    router) FIXTURE=- MODULE=rt SIDE= ;;
     graph) FIXTURE=deploy/session-path.yaml MODULE=rt_transport SIDE= ;;
     appliance) FIXTURE=deploy/session-path-appliance.yaml MODULE=upf SIDE=transport ;;
     session-major) FIXTURE=deploy/session-path-session-major.yaml MODULE=upf SIDE=transport ;;
   esac
   bessd_start "$WORK/bessd-$TARGET.log" "$WORK/bessd.pid" || exit 1
   bessd_wait 60 0.5 || fail "the daemon did not come up"
-  : >"$WORK/fixture.yaml"
   # Sockets are the base path plus ".<domain>"; sun_path holds 107 bytes.
   marker=$WORK/m-$BESS_PORT.sock
   [ "$(LC_ALL=C; echo "${#marker}")" -le 100 ] || fail "socket path $marker is too long; set a shorter TMPDIR"
-  [ "$FIXTURE" = - ] || sed "s|/tmp/upf-end-marker.sock|$marker|" "$FIXTURE" >"$WORK/fixture.yaml"
+  sed "s|/tmp/upf-end-marker.sock|$marker|" "$FIXTURE" >"$WORK/fixture.yaml"
   TABLES=$(python3 ci/route-bridge.py render "$TARGET" "$WORK/fixture.yaml" "$WORK/graph.yaml")
   bessd_apply "$WORK/graph.yaml"
   expect "the graph's dual-stack default" "$DEFAULTS"
@@ -189,15 +179,13 @@ for TARGET in router graph appliance session-major; do
     "$DEFAULTS 2001:db8:5::/48=2001:db8:1::6@1"
   ip route add 198.51.100.0/24 via 192.0.2.6 dev d1
   expect "the route returns" "$DEFAULTS 198.51.100.0/24=192.0.2.6@1 2001:db8:5::/48=2001:db8:1::6@1"
-  if [ "$TARGET" != router ]; then
-    metrics=$(python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1]).read().decode())' \
-      "http://127.0.0.1:$METRICS_PORT/metrics" | grep '^upf_route_bridge_' | tr '\n' ' ')
-    for want in "upf_route_bridge_synced 1" "upf_route_bridge_collisions 2" "upf_route_bridge_routes 2" \
-      "upf_route_bridge_neighbors 2"; do
-      [[ " $metrics" == *" $want "* ]] || fail "metrics say '$metrics', want '$want'"
-    done
-    echo "ok: $TARGET: upfd's metrics report the mirror and its two collisions"
-  fi
+  metrics=$(python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1]).read().decode())' \
+    "http://127.0.0.1:$METRICS_PORT/metrics" | grep '^upf_route_bridge_' | tr '\n' ' ')
+  for want in "upf_route_bridge_synced 1" "upf_route_bridge_collisions 2" "upf_route_bridge_routes 2" \
+    "upf_route_bridge_neighbors 2"; do
+    [[ " $metrics" == *" $want "* ]] || fail "metrics say '$metrics', want '$want'"
+  done
+  echo "ok: $TARGET: upfd's metrics report the mirror and its two collisions"
   stop_bridge
   ip route del 198.51.100.0/24
   ip -6 route add 2001:db8:7::/48 via 2001:db8:9::7 dev d2
@@ -213,5 +201,5 @@ for TARGET in router graph appliance session-major; do
   check_clean_shutdown "$BESSD_PID"
   BESSD_PID=""
 done
-echo "route-bridge: ok: all four targets"
+echo "route-bridge: ok: all three targets"
 rm -rf "$WORK"
