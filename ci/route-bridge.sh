@@ -153,8 +153,10 @@ for TARGET in graph appliance session-major; do
     done
     echo "ok: $TARGET: the adapter's capacities are the daemon's, inner and transport"
   fi
-  # The applied graph with its worker placement, for the reapply below.
-  "$BESSCTL" -s "$SERVER" get -o yaml >"$WORK/applied.yaml" 2>/dev/null
+  # The applied graph with its worker placement and the resources the graph
+  # lists, for the reapply below.
+  "$BESSCTL" -s "$SERVER" get -o yaml >"$WORK/live.yaml" 2>/dev/null
+  python3 ci/route-bridge.py manifest "$WORK/live.yaml" "$WORK/graph.yaml" "$WORK/applied.yaml"
 
   # The graph's static hop is id 1; the router resolves on interfaces 1 and 2.
   refused "a range over the graph's own hop" 'static next hop 1 is inside the owned range' 1-8

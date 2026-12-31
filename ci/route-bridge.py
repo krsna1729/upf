@@ -4,6 +4,9 @@
 
   route-bridge.py render <target> <fixture> <out>   dual-stack resolver interfaces
                                                     and dual-stack defaults in domain 1
+  route-bridge.py manifest <applied> <graph> <out>  the applied graph (its workers placed)
+                                                    with only the resources <graph> lists,
+                                                    as an operator's manifest has them
   route-bridge.py routes <tables> <first> <last>    stdin: `bessctl get -o json`;
                                                     domain 1 as prefix=gateway@interface,
                                                     joined by + for a group's members
@@ -46,9 +49,20 @@ def render(target, fixture, out):
     for family, addr in (('ipv4', '0.0.0.0'), ('ipv6', '::')):
         if (addr, 1) not in have:
             routes.append({'key': {family: addr, 'prefix_length': 0, 'domain': 1}, 'value': {'next_hop_id': 1}})
+    # What the bridge writes to must be listed: an apply resets listed tables
+    # only, and refuses to remove a binding that an unlisted group names.
+    res.setdefault(tables + 'neighbors', [])
+    res[tables + 'groups'] = []
     with open(out, 'w') as f:
         yaml.safe_dump(g, f, sort_keys=False)
     print(tables)
+
+
+def authored(applied, graph, out):
+    with open(applied) as f, open(graph) as h:
+        g, resources = yaml.safe_load(f), yaml.safe_load(h)['resources']
+    with open(out, 'w') as f:
+        yaml.safe_dump(dict(g, resources=resources), f, sort_keys=False)
 
 
 def manifest():
@@ -98,5 +112,4 @@ def rest(tables, first, last):
 
 
 if __name__ == '__main__':
-    {'render': lambda: render(*sys.argv[2:5]), 'routes': lambda: routes(*sys.argv[2:5]),
-     'rest': lambda: rest(*sys.argv[2:5])}[sys.argv[1]]()
+    {'render': render, 'manifest': authored, 'routes': routes, 'rest': rest}[sys.argv[1]](*sys.argv[2:5])
