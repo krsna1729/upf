@@ -100,10 +100,11 @@ queues packets meanwhile and lost none at the lane's rate.
 The router's first solicitation waits `neighbor_first_probe_ms`, 1000 by
 default. On `ci/route-veth.sh`'s topology (2026-12-31), a route moved to a new
 gateway lost packets for 1057 ms with the default (one run), and for at most
-4 ms with 0 (five runs). The shipped
-graphs (`deploy/upf.yaml`, `upf-steer.yaml`, `appliance.yaml`,
-`session-major.yaml`) set 0; set it in any other graph whose routes the bridge
-moves.
+4 ms with 0 (five runs). `deploy/upf.yaml`, `upf-steer.yaml`,
+`appliance.yaml` and `session-major.yaml` set 0; set it in any other graph
+whose routes the bridge moves, with `neighbor_max_probe_interval_ms: 1000` and
+`neighbor_max_probes: 8`, so a gateway that comes up late is not found later
+than with the defaults.
 
 ## Tests
 
