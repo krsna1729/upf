@@ -66,7 +66,7 @@ class Ipv6Reassembler {
   // DPDK's rte_ip_frag_table_create allocates align32pow2(kBuckets) *
   // kBucketEntries * 2 entries. With kBuckets=64 that is 512 entries;
   // rte_ip_frag_tbl is 128 bytes and ip_frag_pkt is 256 bytes on cache-line
-  // aligned builds (DPDK 25.11 and 26.11). kMaxFlows bounds concurrent
+  // aligned builds (DPDK 26.11). kMaxFlows bounds concurrent
   // incomplete datagrams per worker; an overrun drops new fragments.
   static constexpr uint32_t kBuckets = 64;
   static constexpr uint32_t kBucketEntries = 4;
