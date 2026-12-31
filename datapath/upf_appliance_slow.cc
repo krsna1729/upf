@@ -98,9 +98,11 @@ std::expected<Resolver::Config, std::string> ResolverConfig(
       error = "invalid neighbor timing";
     return value;
   };
-  const uint64_t first = ms(a.has_neighbor_first_probe_ms(), a.neighbor_first_probe_ms(), 1000, true);
+  // Unset, as BESS's Router (its D-230): at once, then every second, 8 times.
+  const uint64_t first = ms(a.has_neighbor_first_probe_ms(), a.neighbor_first_probe_ms(), 0, true);
   const uint64_t interval = ms(a.has_neighbor_probe_interval_ms(), a.neighbor_probe_interval_ms(), 1000, false);
-  const uint64_t maximum = ms(a.has_neighbor_max_probe_interval_ms(), a.neighbor_max_probe_interval_ms(), 8000, false);
+  const uint64_t maximum = ms(a.has_neighbor_max_probe_interval_ms(), a.neighbor_max_probe_interval_ms(),
+                              std::max<uint64_t>(1000, interval), false);
   const uint64_t lifetime = ms(a.has_neighbor_reachable_lifetime_ms(), a.neighbor_reachable_lifetime_ms(), 30000, true);
   const uint64_t retry = ms(a.has_neighbor_unreachable_retry_ms(), a.neighbor_unreachable_retry_ms(), 8000, true);
   if (maximum < interval) error = "neighbor backoff ceiling is below interval";
@@ -112,7 +114,7 @@ std::expected<Resolver::Config, std::string> ResolverConfig(
   };
   c.timing = {.first_probe = ticks(first), .probe_interval = ticks(interval),
       .max_probe_interval = ticks(maximum),
-      .max_probes = a.has_neighbor_max_probes() ? a.neighbor_max_probes() : 3,
+      .max_probes = a.has_neighbor_max_probes() ? a.neighbor_max_probes() : 8,
       .reachable_lifetime = ticks(lifetime), .unreachable_retry = ticks(retry)};
   return c;
 }

@@ -57,16 +57,12 @@ it attaches.
 
 ## New gateways
 
-On the graph UPF's Router a route that has another way waits, up to 2 s, until
-its new gateway is resolved. The appliances do not report their neighbors, so
-there a route moves at once and drops packets until the gateway answers. How
-long depends on the first solicitation, `neighbor_first_probe_ms`, 1000 by
-default. On a standalone Router with a bridge that did not wait (2026-12-31)
-the loss lasted 1057 ms with the default (one run), and at most 4 ms with 0
-(five runs). `deploy/upf.yaml`, `upf-steer.yaml`, `appliance.yaml` and
-`session-major.yaml` set 0; set it in any other graph whose routes the bridge
-moves, with `neighbor_max_probe_interval_ms: 1000` and `neighbor_max_probes: 8`,
-so a gateway that comes up within the first 8 s is found within about a second.
+On the graph UPF's Router a route that has another way keeps using it until its
+new gateway is resolved, for at most 2 s; then it moves and drops packets until
+the gateway answers. A route with no other way drops them from the start. The
+appliances do not report their neighbors, so there every route moves at once.
+The first solicitation leaves at once and the next ones every second for 8 s, so
+a gateway that is up answers within milliseconds.
 
 ## Tests
 
