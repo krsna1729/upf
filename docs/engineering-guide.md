@@ -304,8 +304,6 @@ The two `cmd/churnbench` rows were added on 2026-11-07, Go 1.27.2 at
 | `lane n4-path` | 664 | 460.9 | 526.1 |
 | `lane session-instances` | 664 | 458.8 | 526.1 |
 | `lane route-path` | 664 | 458.6 | 525.6 |
-| `lane route-veth` | 480 | 243.3 | 381.3 |
-| `lane route-frr` | 480 | 172.8-225.6 | 380.5 |
 | `lane graph-bindings` | 392 | 133.8 | 310.2 |
 | `lane session-path` | 664 | 459.0 | 525.3 |
 | `lane session-live` | 664 | 460.9 | 525.3 |
