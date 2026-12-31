@@ -358,7 +358,7 @@ def compare(linux_file, bess_file):
     print(f"ok: {tally.get('same', 0)} cases forwarded with the bytes Linux sends; "
           f"{tally.get('neither', 0)} dropped by both")
     for kind, name, want in differ:
-        text = {'icmp': 'Linux answers ICMP %s, BESS sends nothing' % '/'.join(map(str, want[1:])),
+        text = {'icmp': 'Linux answers ICMP %s, from BESS nothing arrives' % '/'.join(map(str, want[1:])),
                 'linux': 'Linux forwards it, from BESS nothing arrives',
                 'bess': 'BESS forwards it, Linux drops it'}[kind]
         print(f'known difference: {name}: {text}')
@@ -376,9 +376,10 @@ FRESH_C = {4: '203.0.113.3', 6: '2001:db8:3::3'}  # host c too, by an address no
 
 
 def stream(pids, dsts, steps, seconds):
-    """Sends to each (version, address) in turn, about 1,000 packets a second,
-    and starts each step (time, ip-route verb, prefix, via) when it is due. The
-    packets go on while `ip` runs: a route missing for a moment would lose some.
+    """Sends to each (version, address) in turn, over 1,000 packets a second in
+    all, and starts each step (time, ip-route verb, prefix, via) when it is due.
+    The packets go on while `ip` runs, and faster for the 30 ms after it starts:
+    a route missing for longer than a destination's packet interval loses some.
     Per destination: (sent at, [(host, icmp error)]) of every packet. Also the
     time each step was started."""
     hosts = Hosts(pids)
@@ -396,7 +397,7 @@ def stream(pids, dsts, steps, seconds):
         v, dst = dsts[len(sent) % len(dsts)]
         hosts.send((ip4 if v == 4 else ip6)(len(sent), dst))
         sent.append(time.monotonic() - start)
-        take(0.0005)
+        take(0.0001 if begun and sent[-1] - begun[-1] < 0.03 else 0.0005)
     take(1.0)
     if any(p.wait() for p in running):
         sys.exit('route-veth: a route change failed')

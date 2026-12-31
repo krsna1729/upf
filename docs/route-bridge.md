@@ -95,13 +95,12 @@ A new gateway is unresolved until the router's ARP or ND answers. Until then a
 more specific route through it drops traffic that the covering route would
 have carried. This includes a gateway used before: when the last route through
 it moves away the bridge unbinds it, and the router forgets its MAC. Linux
-queues packets meanwhile and lost none at the lane's 1,000 a second.
+queues packets meanwhile and lost none at the lane's rate.
 
 The router's first solicitation waits `neighbor_first_probe_ms`, 1000 by
 default. On `ci/route-veth.sh`'s topology (2026-12-31), a route moved to a new
 gateway lost packets for 1057 ms with the default (one run), and for at most
-4 ms with 0 (five runs).
-Set it to 0 in a graph whose routes the bridge moves.
+4 ms with 0 (five runs). Set it to 0 in a graph whose routes the bridge moves.
 
 ## Tests
 
