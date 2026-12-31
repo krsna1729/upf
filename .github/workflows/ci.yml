@@ -48,12 +48,12 @@ env:
   # it proves the graph layout alone.
   # Root-backed veth lanes run only through the weekly evidence pass.
   GATING_LANES: >-
-    ci/smoke-gtpu.sh ci/route-path.sh ci/route-bridge.sh ci/iface-path.sh
+    ci/smoke-gtpu.sh ci/route-path.sh ci/route-bridge.sh ci/route-veth.sh ci/iface-path.sh
     ci/atsss-steer.sh
     ci/subscriber-ipv6.sh ci/gtpu-path-echo.sh ci/pdu-session-type.sh
     ci/graph-bindings.sh ci/multiworker.sh ci/cancel-under-load.sh
   CORE_LANES: >-
-    ci/smoke-gtpu.sh ci/route-path.sh ci/route-bridge.sh ci/iface-path.sh
+    ci/smoke-gtpu.sh ci/route-path.sh ci/route-bridge.sh ci/route-veth.sh ci/iface-path.sh
     ci/session-instances.sh ci/session-live.sh
     ci/meter-compose.sh ci/buffer-path.sh ci/atsss-steer.sh
     ci/multiworker.sh
@@ -295,7 +295,7 @@ jobs:
           grep -h 'run_capped:' datapath/build/meson-logs/testlog.txt
           ci/check-test-memory.py --build-dir datapath/build
 
-      # ci/route-bridge.sh runs in an unprivileged user network namespace;
+      # ci/route-bridge.sh and ci/route-veth.sh run in unprivileged user network namespaces;
       # Ubuntu 24.04 confines those to AppArmor profiles by default.
       - name: Allow unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

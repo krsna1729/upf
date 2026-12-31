@@ -93,7 +93,14 @@ target stale; the bridge discovers it again.
 
 A new gateway is unresolved until the router's ARP or ND answers. Until then a
 more specific route through it drops traffic that the covering route would
-have carried.
+have carried. This includes a gateway used before: when the last route through
+it moves away the bridge unbinds it, and the router forgets its MAC. Linux
+queues packets meanwhile and loses none.
+
+The router's first solicitation waits `neighbor_first_probe_ms`, 1000 by
+default. On `ci/route-veth.sh`'s topology (2026-12-31, one run each), a route moved to
+a new gateway lost packets for 1054 ms with the default, and for 2 ms with 0.
+Set it to 0 in a graph whose routes the bridge moves.
 
 ## Tests
 
@@ -105,6 +112,14 @@ have carried.
   resync, a restart that withdraws what Linux deleted
   meanwhile, a range over the graph's own hop refused, upfd's metrics, and
   no change to any other resource.
+- `ci/route-veth.sh` sends packets: a standalone Router between three hosts on
+  veths, its routes mirrored from Linux, compared frame by frame with the
+  Linux forwarder on the same interfaces and routes. With both gateways
+  resolved, routes replaced, withdrawn and restored lose no packet. Its output
+  lists what the Router does unlike Linux: it sends no ICMP errors, drops later
+  fragments and packets above the link's MTU, does not route to a connected
+  host no route names, and does not check the IPv4 header checksum or refuse
+  loopback and multicast sources.
 - `internal/routetarget` pins the appliances' defaults in a unit test, and
   the lane checks them against the next-hop and neighbor capacities each
   running appliance states, for both routers.
