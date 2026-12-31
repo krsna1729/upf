@@ -32,8 +32,15 @@ ip link set lo up
 . "$ROOT/ci/bess-env.sh"
 export TMPDIR=${TMPDIR:-$ROOT/build/run}
 mkdir -p "$TMPDIR"
-WORK=$(mktemp -d "$TMPDIR/upf-route-bridge-XXXXXX")
+WORK=$(mktemp -d "$TMPDIR/upf-rb-XXXXXX")
 export GLOG_log_dir=$WORK
+# DPDK's runtime directory. Without it a bessd that is uid 0 only in its
+# namespace puts its telemetry socket at one fixed path in /tmp, and a second
+# bessd, or one after a crash, does not start.
+export RUNTIME_DIRECTORY=$WORK
+telemetry=$WORK/dpdk/rte/dpdk_telemetry.v2 # sun_path holds 107 bytes
+[ "$(LC_ALL=C; echo "${#telemetry}")" -le 107 ] ||
+  { echo "route-bridge: socket path $telemetry is too long; set a shorter TMPDIR" >&2; exit 1; }
 PLUG=${PLUG:-$ROOT/datapath/build}
 GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
 BESSCTL=$STAGE/bin/bessctl
