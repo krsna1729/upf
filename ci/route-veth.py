@@ -4,6 +4,7 @@
 
   route-veth.py graph <out>                    the BESS router on ra, rb and rc
   route-veth.py wait <hosts> <seconds>         until every probed route forwards
+  route-veth.py silent <hosts>                 no probe reaches any host, nor is answered
   route-veth.py matrix <hosts> <out>           send every case; write what each host received
   route-veth.py changes <hosts>                route changes under a packet stream
   route-veth.py gateway <hosts> <ms>           a route moved to a gateway never resolved
@@ -156,8 +157,8 @@ def ip6(ident, dst, hop=64, proto=17, length=120, src=None, tc=0, flow=0, ext=b'
 # What each arm must do with a case:
 #   same(h)      both forward it to host h, with identical bytes
 #   neither      neither forwards it nor answers
-#   icmp(t, c)   Linux returns this ICMP error; BESS drops it silently
-#   linux(h)     Linux forwards it to host h; BESS drops it
+#   icmp(t, c)   Linux returns this ICMP error; from BESS nothing arrives
+#   linux(h)     Linux forwards it to host h; from BESS nothing arrives
 #   bess(h)      BESS forwards it to host h; Linux drops it
 # The last three are the Router's known differences from a Linux router.
 
@@ -295,6 +296,16 @@ def wait(pids, seconds):
     sys.exit(f'route-veth: not forwarded within {seconds} s: {missing}')
 
 
+def silent(pids):
+    hosts = Hosts(pids)
+    for v, make in ((4, ip4), (6, ip6)):
+        for i, dst in enumerate(DST[v]):
+            hosts.send(make(i, dst))
+    got = [(h, f.hex()[:120]) for _, h, f in hosts.receive(1.0)]
+    if got:
+        sys.exit(f'route-veth: the kernel still forwards or answers: {got}')
+
+
 def matrix(pids, out):
     hosts = Hosts(pids)
     got = {}
@@ -347,8 +358,8 @@ def compare(linux_file, bess_file):
     print(f"ok: {tally.get('same', 0)} cases forwarded with the bytes Linux sends; "
           f"{tally.get('neither', 0)} dropped by both")
     for kind, name, want in differ:
-        text = {'icmp': 'Linux answers ICMP %s, BESS drops it' % '/'.join(map(str, want[1:])),
-                'linux': 'Linux forwards it, BESS drops it',
+        text = {'icmp': 'Linux answers ICMP %s, BESS sends nothing' % '/'.join(map(str, want[1:])),
+                'linux': 'Linux forwards it, from BESS nothing arrives',
                 'bess': 'BESS forwards it, Linux drops it'}[kind]
         print(f'known difference: {name}: {text}')
     if bad:
@@ -366,11 +377,12 @@ FRESH_C = {4: '203.0.113.3', 6: '2001:db8:3::3'}  # host c too, by an address no
 
 def stream(pids, dsts, steps, seconds):
     """Sends to each (version, address) in turn, about 1,000 packets a second,
-    and runs each step (time, ip-route verb, prefix, via) when it is due.
+    and starts each step (time, ip-route verb, prefix, via) when it is due. The
+    packets go on while `ip` runs: a route missing for a moment would lose some.
     Per destination: (sent at, [(host, icmp error)]) of every packet. Also the
-    time each step was done."""
+    time each step was started."""
     hosts = Hosts(pids)
-    got, sent, done, start = {}, [], [], time.monotonic()
+    got, sent, begun, running, start = {}, [], [], [], time.monotonic()
 
     def take(quiet):
         for i, host, frame in hosts.receive(quiet):
@@ -378,17 +390,19 @@ def stream(pids, dsts, steps, seconds):
     while (now := time.monotonic() - start) < seconds or len(sent) % len(dsts):
         if steps and now >= steps[0][0] and len(sent) % len(dsts) == 0:
             _, verb, prefix, via = steps.pop(0)
-            for v in (4, 6):
-                subprocess.run(['ip', f'-{v}', 'route', verb, prefix[v], *(['via', via[v]] if via else [])], check=True)
-            done.append(time.monotonic() - start)
+            begun.append(time.monotonic() - start)
+            running += [subprocess.Popen(['ip', f'-{v}', 'route', verb, prefix[v], *(['via', via[v]] if via else [])])
+                        for v in (4, 6)]
         v, dst = dsts[len(sent) % len(dsts)]
         hosts.send((ip4 if v == 4 else ip6)(len(sent), dst))
         sent.append(time.monotonic() - start)
         take(0.0005)
     take(1.0)
+    if any(p.wait() for p in running):
+        sys.exit('route-veth: a route change failed')
     if hosts.dropped():
         sys.exit('route-veth: the capture lost frames')
-    return [[(sent[i], got.get(i, [])) for i in range(k, len(sent), len(dsts))] for k in range(len(dsts))], done
+    return [[(sent[i], got.get(i, [])) for i in range(k, len(sent), len(dsts))] for k in range(len(dsts))], begun
 
 
 def path(seen):
@@ -409,7 +423,7 @@ def changes(pids):
     for v in (4, 6):
         dst = list(DST[v])
         flows += [(v, dst[0], 'bcb'), (v, dst[1], 'c'), (v, dst[2], 'bcb')]
-    seen, done = stream(pids, [f[:2] for f in flows],
+    seen, begun = stream(pids, [f[:2] for f in flows],
                      [(0.5, 'replace', WIDE, VIA_C), (1.0, 'del', NARROW, None),
                       (1.5, 'replace', WIDE, VIA_B), (2.0, 'add', NARROW, VIA_B)], 2.6)
     good = True
@@ -420,21 +434,21 @@ def changes(pids):
                         f'{dst}: {len(s)} packets, {lost} lost, {extra} repeated, {errors} ICMP errors, '
                         f'hosts {path(s)} (want {want})')
         for t in (t for t, g in s if not g):
-            print(f'  lost at {t:.4f} s; changes done at {" ".join("%.4f" % d for d in done)}', file=sys.stderr)
+            print(f'  lost at {t:.4f} s; changes begun at {" ".join("%.4f" % b for b in begun)}', file=sys.stderr)
     if not good:
         sys.exit(1)
 
 
 def gateway(pids, ms):
     """A gateway never resolved before: packets may be lost only for `ms`
-    after the route moved; from then on, and before, none is."""
-    seen, done = stream(pids, [(v, list(DST[v])[0]) for v in (4, 6)],
+    after the change began; from then on, and before, none is."""
+    seen, begun = stream(pids, [(v, list(DST[v])[0]) for v in (4, 6)],
                         [(0.5, 'replace', WIDE, FRESH_C), (2.5, 'replace', WIDE, VIA_B)], 3.0)
     good = True
     for v, s in zip((4, 6), seen):
         lost = [t for t, g in s if not g]
-        gap = max(lost) - done[0] if lost else 0
-        early = [t for t in lost if t < 0.5]
+        gap = max(lost) - begun[0] if lost else 0
+        early = [t for t in lost if t < begun[0]]
         extra = sum(len(g) > 1 or any(e for _, e in g) for _, g in s)
         good &= verdict(not early and gap <= float(ms) / 1000 and not extra and path(s) == 'bcb',
                         f'v{v} new gateway: {len(lost)} of {len(s)} packets lost, the last {gap * 1000:.0f} ms after '
@@ -444,5 +458,5 @@ def gateway(pids, ms):
 
 
 if __name__ == '__main__':
-    {'graph': graph, 'wait': wait, 'matrix': matrix, 'changes': changes, 'gateway': gateway,
+    {'graph': graph, 'wait': wait, 'silent': silent, 'matrix': matrix, 'changes': changes, 'gateway': gateway,
      'compare': compare}[sys.argv[1]](*sys.argv[2:])

@@ -19,8 +19,9 @@
 #     Ethernet addresses, sizes, options, extension headers: each forwarded
 #     frame has the bytes Linux sends, once, on the host the route names;
 #   - what the Router does unlike Linux is listed case by case and held to
-#     that: it sends no ICMP errors, drops later fragments and packets above
-#     the link's MTU, and does not check the header checksum or the source;
+#     that: it sends no ICMP errors, drops later fragments, and does not check
+#     the header checksum, loopback and multicast sources, or the MTU (the
+#     af_packet port below it loses the oversize frame, uncounted);
 #   - routes replaced, withdrawn and restored under traffic: no packet is lost
 #     or repeated, and every flow moves exactly as the routes did, in both arms;
 #   - a route moved to a gateway never resolved before: Linux queues, BESS drops
@@ -52,6 +53,8 @@ cleanup() {
   [ "$rc" = 0 ] || echo "route-veth: failed ($rc); logs in $WORK" >&2
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 fail() { echo "route-veth: $*" >&2; exit 1; }
 
 cd "$ROOT"
@@ -127,7 +130,7 @@ kernel_forwards 0
 # answer would be the kernel's, not BESS's: drop it behind the main table.
 ip -6 route add blackhole default table 100
 ip -6 rule add pref 40000 table 100
-if python3 ci/route-veth.py wait "$HOSTS" 1 2>/dev/null; then fail "the kernel still forwards"; fi
+python3 ci/route-veth.py silent "$HOSTS"
 echo "ok: with the kernel's forwarding off nothing crosses the router"
 bessd_start "$WORK/bessd.log" "$WORK/bessd.pid" || exit 1
 bessd_wait 60 0.5 || fail "the daemon did not come up"
@@ -136,7 +139,7 @@ bessd_apply "$WORK/graph.yaml"
 "$WORK/routebridge" -bess "$SERVER" -router rt -first-id 1 -last-id 32 \
   -iface ra=1 -iface rb=2 -iface rc=3 -resync 1s >"$WORK/bridge.log" 2>&1 &
 BRIDGE_PID=$!
-arm bess 1000
+arm bess 500
 kill -0 "$BRIDGE_PID" 2>/dev/null || fail "the bridge exited: $(tail -5 "$WORK/bridge.log")"
 
 echo "=== comparison"
