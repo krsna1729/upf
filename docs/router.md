@@ -69,11 +69,9 @@ ring. Its maintenance path validates ARP replies and IPv6 Neighbor
 Advertisements, updates the neighbor state, and publishes a complete next-hop
 record. A Router task emits ARP requests or Neighbor Solicitations. Retries,
 aging and failure are bounded by the configured resolver timers and
-`max_neighbors`. `deploy/upf.yaml`, `upf-steer.yaml`, `appliance.yaml` and
-`session-major.yaml` solicit a new neighbor at once and then every second for
-8 s (`neighbor_first_probe_ms: 0`, `neighbor_max_probe_interval_ms: 1000`,
-`neighbor_max_probes: 8`). The defaults first wait a second, then back off, and
-also give up after 8 s.
+`max_neighbors`. By default a new neighbor is solicited at once and then every
+second, and is unreachable after 8 s without an answer; the appliances have the
+same defaults as the Router (BESS D-230).
 
 Unresolved or unreachable neighbors fail closed in this graph; no punt gate is
 configured. A valid reply or advertisement updates the next-hop adjacency
