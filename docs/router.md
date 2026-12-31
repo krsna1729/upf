@@ -69,7 +69,8 @@ ring. Its maintenance path validates ARP replies and IPv6 Neighbor
 Advertisements, updates the neighbor state, and publishes a complete next-hop
 record. A Router task emits ARP requests or Neighbor Solicitations. Retries,
 aging and failure are bounded by the configured resolver timers and
-`max_neighbors`.
+`max_neighbors`. The shipped graphs set `neighbor_first_probe_ms: 0`, so a new
+neighbor is solicited at once and not after the default second.
 
 Unresolved or unreachable neighbors fail closed in this graph; no punt gate is
 configured. A valid reply or advertisement updates the next-hop adjacency
