@@ -68,7 +68,9 @@ not. To use them:
    `rt_transport/groups: []`, or `upf/transport_groups: []` (`upf/groups: []`
    for `inner`). A graph that lists the router's `neighbors` but not its groups
    cannot be applied again while the bridge has a group: the apply would remove
-   bindings the group names, and BESS refuses it as a whole.
+   bindings the group names, and BESS refuses it as a whole. List the router's
+   `routes` too, since a route names the group (the shipped appliance graphs
+   have no `upf/routes`).
 3. Give the bridge the ids with `groups=1-N`: one more than there are distinct
    sets of next hops, since a changed set is written as a new group before the
    old one goes.
@@ -79,8 +81,9 @@ wait below is over. A member that stops answering later keeps its share until
 Linux changes the route or `<router>/next_hop_state` marks it down.
 
 A bridge started with a smaller range, or without `groups`, leaves the groups
-outside it in place with their routes, counts those as collisions, and logs it.
-To go back, withdraw the multipath routes from Linux first.
+outside it in place with their routes, and logs a warning. With a smaller range
+`upf_route_bridge_collisions` counts the routes that Linux still has; without
+`groups` no metric shows them. To go back, withdraw the multipath routes from Linux first.
 
 BESS's routing.md has the rules for weights and for a range that is too small;
 `upf_route_bridge_starved` counts the routes that lack an id or resolver room.
