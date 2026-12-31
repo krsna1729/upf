@@ -452,6 +452,12 @@ modules:
   - name: rt
     mclass: Router
     arg:
+      # Solicit a new gateway at once, then every second for 8 s: packets to it
+      # are dropped until it answers. The defaults wait a second first, back
+      # off, and give up after the same 8 s.
+      neighbor_first_probe_ms: 0
+      neighbor_max_probe_interval_ms: 1000
+      neighbor_max_probes: 8
       interfaces:
         - {id: 1, egress_gate: 0, mac_addr: "02:00:00:00:06:01", addresses: ["192.0.2.2/24", "2001:db8:6::1/64"]}
   - name: enc
@@ -467,6 +473,9 @@ modules:
       max_ipv4_routes: 64
       max_ipv6_routes: 64
       domain_attr: transport_route_domain
+      neighbor_first_probe_ms: 0
+      neighbor_max_probe_interval_ms: 1000
+      neighbor_max_probes: 8
       interfaces:
         - {id: 1, egress_gate: 0, mac_addr: "02:00:00:00:03:01", addresses: ["192.0.2.1/24", "2001:db8:1::1/64"]}
         - {id: 2, egress_gate: 1, mac_addr: "02:00:00:00:09:01", addresses: ["192.0.2.3/24", "2001:db8:9::1/64"]}
