@@ -61,8 +61,9 @@ def graph(out):
             {'name': 'other', 'mclass': 'Sink'},
             {'name': 'rt', 'mclass': 'Router', 'arg': {
                 'mode': 'ROUTE_MODE_DESTINATION', 'max_ipv4_routes': 64, 'max_ipv6_routes': 64,
-                # A gateway is solicited at once, not after the default second.
-                'neighbor_first_probe_ms': 0,
+                # Late enough that a bridge which moves a route before its
+                # gateway resolved loses packets every time.
+                'neighbor_first_probe_ms': 300,
                 'interfaces': [{'id': i + 1, 'egress_gate': i, 'mac_addr': RMAC[h], 'addresses': ADDRS[h]}
                                for i, h in enumerate(ports)]}}],
         'connections': [{'upstream': 'vif', 'downstream': 'rt'},
