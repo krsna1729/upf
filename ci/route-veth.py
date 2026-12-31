@@ -7,8 +7,8 @@
   route-veth.py silent <hosts>                 no probe reaches any host, nor is answered
   route-veth.py matrix <hosts> <out>           send every case; write what each host received
   route-veth.py changes <hosts>                route changes under a packet stream
-  route-veth.py gateway <hosts> <ms>           a route moved to a gateway never resolved
-                                               before: packets may be lost for <ms>
+  route-veth.py gateway <hosts>                a route moved to a gateway never resolved
+                                               before: no packet is lost
   route-veth.py compare <linux> <bess>         both arms' matrix against the cases, and
                                                each other, byte for byte
 
@@ -61,8 +61,9 @@ def graph(out):
             {'name': 'other', 'mclass': 'Sink'},
             {'name': 'rt', 'mclass': 'Router', 'arg': {
                 'mode': 'ROUTE_MODE_DESTINATION', 'max_ipv4_routes': 64, 'max_ipv6_routes': 64,
-                # A gateway is solicited at once, not after the default second.
-                'neighbor_first_probe_ms': 0,
+                # Late enough that a bridge which moves a route before its
+                # gateway resolved loses packets every time.
+                'neighbor_first_probe_ms': 300,
                 'interfaces': [{'id': i + 1, 'egress_gate': i, 'mac_addr': RMAC[h], 'addresses': ADDRS[h]}
                                for i, h in enumerate(ports)]}}],
         'connections': [{'upstream': 'vif', 'downstream': 'rt'},
@@ -440,20 +441,18 @@ def changes(pids):
         sys.exit(1)
 
 
-def gateway(pids, ms):
-    """A gateway never resolved before: packets may be lost only for `ms`
-    after the change began; from then on, and before, none is."""
+def gateway(pids):
+    """A gateway never resolved before: no packet is lost while it answers."""
     seen, begun = stream(pids, [(v, list(DST[v])[0]) for v in (4, 6)],
                         [(0.5, 'replace', WIDE, FRESH_C), (2.5, 'replace', WIDE, VIA_B)], 3.0)
     good = True
     for v, s in zip((4, 6), seen):
         lost = [t for t, g in s if not g]
-        gap = max(lost) - begun[0] if lost else 0
-        early = [t for t in lost if t < begun[0]]
+        last = f', the last {(max(lost) - begun[0]) * 1000:.0f} ms after the change' if lost else ''
         extra = sum(len(g) > 1 or any(e for _, e in g) for _, g in s)
-        good &= verdict(not early and gap <= float(ms) / 1000 and not extra and path(s) == 'bcb',
-                        f'v{v} new gateway: {len(lost)} of {len(s)} packets lost, the last {gap * 1000:.0f} ms after '
-                        f'the change (allowed: {ms} ms), {extra} repeated or answered, hosts {path(s)} (want bcb)')
+        good &= verdict(not lost and not extra and path(s) == 'bcb',
+                        f'v{v} new gateway: {len(lost)} of {len(s)} packets lost{last}, '
+                        f'{extra} repeated or answered, hosts {path(s)} (want bcb)')
     if not good:
         sys.exit(1)
 

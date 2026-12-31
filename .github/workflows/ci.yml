@@ -237,6 +237,9 @@ jobs:
           got=$(sed -n 's/.*"commit": *"\([0-9a-f]*\)".*/\1/p' build/bess/stage/share/bess/build-info.json | head -1)
           want=$(cat .github/bess.sha)
           test "$got" = "$want" || { echo "vendored BESS is $got, pin is $want" >&2; exit 1; }
+          # A release tag names its own commit; a pseudo-version must name the pin.
+          sdk=$(sed -n 's#^\s*github.com/krsna1729/bess/sdk/go v.*-\([0-9a-f]\{12\}\)$#\1#p' go.mod)
+          test -z "$sdk" || test "$sdk" = "${want:0:12}" || { echo "go.mod has the BESS SDK at $sdk, pin is $want" >&2; exit 1; }
 
       - name: Save vendored BESS
         if: steps.bess-cache.outputs.cache-hit != 'true'
