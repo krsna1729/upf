@@ -34,6 +34,10 @@ export TMPDIR=${TMPDIR:-$ROOT/build/run}
 mkdir -p "$TMPDIR"
 WORK=$(mktemp -d "$TMPDIR/upf-route-bridge-XXXXXX")
 export GLOG_log_dir=$WORK
+# DPDK's runtime directory. Without it a bessd that is uid 0 only in its
+# namespace puts its telemetry socket at one fixed path in /tmp, and a second
+# bessd, or one after a crash, does not start.
+export RUNTIME_DIRECTORY=$WORK
 PLUG=${PLUG:-$ROOT/datapath/build}
 GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
 BESSCTL=$STAGE/bin/bessctl
