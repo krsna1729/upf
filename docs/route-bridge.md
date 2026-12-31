@@ -91,20 +91,30 @@ reapply that lists the router's tables removes dynamic routes without a
 topology change; the next resync puts them back. A topology change makes the
 target stale; the bridge discovers it again.
 
-A new gateway is unresolved until the router's ARP or ND answers. Until then a
-more specific route through it drops traffic that the covering route would
-have carried. This includes a gateway used before: when the last route through
-it moves away the bridge unbinds it, and the router forgets its MAC. Linux
-queues packets meanwhile and lost none at the lane's rate.
+## New gateways
 
-The router's first solicitation waits `neighbor_first_probe_ms`, 1000 by
-default. On `ci/route-veth.sh`'s topology (2026-12-31), a route moved to a new
-gateway lost packets for 1057 ms with the default (one run), and for at most
-4 ms with 0 (five runs). `deploy/upf.yaml`, `upf-steer.yaml`,
+A new gateway is unresolved until the router's ARP or ND answers, and the
+router drops packets to it until then. This includes a gateway used before:
+when the last route through it moves away the bridge unbinds it, and the router
+forgets its MAC. Linux queues packets meanwhile.
+
+On a standalone or graph Router the bridge binds the new gateway first and
+moves the route once the router reports it resolved or unreachable, after 2 s
+at most (BESS D-228). Only a route with another way waits: one that moves from
+another gateway, or one that an installed shorter prefix covers. Other changes
+are written at once. When the resolver or the id range has no room for both
+gateways, the route moves at once.
+
+The appliances do not report their neighbors, so there a route moves at once
+and drops packets until the gateway answers. How long depends on the first
+solicitation, `neighbor_first_probe_ms`, 1000 by default. On
+`ci/route-veth.sh`'s topology (2026-12-31, a standalone Router and a bridge
+that did not wait) the loss lasted 1057 ms with the default (one run), and at
+most 4 ms with 0 (five runs). `deploy/upf.yaml`, `upf-steer.yaml`,
 `appliance.yaml` and `session-major.yaml` set 0; set it in any other graph
 whose routes the bridge moves, with `neighbor_max_probe_interval_ms: 1000` and
-`neighbor_max_probes: 8`, so a gateway
-that comes up within the first 8 s is found within about a second.
+`neighbor_max_probes: 8`, so a gateway that comes up within the first 8 s is
+found within about a second.
 
 ## Tests
 
@@ -118,8 +128,8 @@ that comes up within the first 8 s is found within about a second.
   no change to any other resource.
 - `ci/route-veth.sh` sends packets: a standalone Router between three hosts on
   veths, its routes mirrored from Linux, compared frame by frame with the
-  Linux forwarder on the same interfaces and routes. With both gateways
-  resolved, routes replaced, withdrawn and restored lose no packet. Its output
+  Linux forwarder on the same interfaces and routes. Routes replaced,
+  withdrawn, restored, and moved to an unresolved gateway lose no packet. Its output
   lists what the Router does unlike Linux: it sends no ICMP errors, drops later
   fragments, does not route to a connected host no route names, and does not
   check the MTU, the IPv4 header checksum, or loopback and multicast sources.

@@ -24,8 +24,8 @@
 #     af_packet port below it loses the oversize frame, uncounted);
 #   - routes replaced, withdrawn and restored under traffic: no packet is lost
 #     or repeated, and every flow moves exactly as the routes did, in both arms;
-#   - a route moved to a gateway never resolved before: Linux queues, BESS drops
-#     until its first solicitation is answered; the loss is counted and bounded;
+#   - a route moved to a gateway never resolved before loses nothing either:
+#     Linux queues, and the bridge moves the route once BESS resolved it;
 #   - the router's own addresses answer ping once in both arms.
 #
 # It measures no speed: a veth's rate says nothing about the datapath's.
@@ -108,13 +108,13 @@ kernel_forwards() { # kernel_forwards <0|1>
   echo "$1" >/proc/sys/net/ipv4/ip_forward
   echo "$1" >/proc/sys/net/ipv6/conf/all/forwarding
 }
-arm() { # arm <name> <ms a new gateway may lose>: the same packets, whoever forwards
+arm() { # arm <name>: the same packets, whoever forwards
   local addr out
   echo "=== $1"
   python3 ci/route-veth.py wait "$HOSTS" 15
   python3 ci/route-veth.py matrix "$HOSTS" "$WORK/$1.json"
   python3 ci/route-veth.py changes "$HOSTS"
-  python3 ci/route-veth.py gateway "$HOSTS" "$2"
+  python3 ci/route-veth.py gateway "$HOSTS"
   for addr in 192.0.2.1 2001:db8:1::1; do
     out=$(nsenter -t "${HOST_PIDS[0]}" -n ping -c 3 -i 0.2 -W 2 "$addr") || fail "$1: $addr does not answer ping: $out"
     grep -q ' 3 received' <<<"$out" && ! grep -q 'DUP\|duplicates' <<<"$out" || fail "$1: ping $addr: $out"
@@ -123,7 +123,7 @@ arm() { # arm <name> <ms a new gateway may lose>: the same packets, whoever forw
 }
 
 kernel_forwards 1
-arm linux 0
+arm linux
 
 kernel_forwards 0
 # With no route for a packet, IPv6 answers even while it does not forward. The
@@ -139,7 +139,7 @@ bessd_apply "$WORK/graph.yaml"
 "$WORK/routebridge" -bess "$SERVER" -router rt -first-id 1 -last-id 32 \
   -iface ra=1 -iface rb=2 -iface rc=3 -resync 1s >"$WORK/bridge.log" 2>&1 &
 BRIDGE_PID=$!
-arm bess 500
+arm bess
 kill -0 "$BRIDGE_PID" 2>/dev/null || fail "the bridge exited: $(tail -5 "$WORK/bridge.log")"
 
 echo "=== comparison"
