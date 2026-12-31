@@ -102,14 +102,14 @@ func TestTheAdapterAppliesTheApplianceDefaults(t *testing.T) {
 	}
 
 	arg = applianceArg(t, `{"router": {"route_by_destination": true, "max_ipv4_routes": 16, "max_next_hops": 512, "max_domains": 2},
-		"transport_router": {"max_next_hops": 100, "max_neighbors": 7}, "interfaces": [{"id": 3, "addresses": ["10.0.0.1/24"]}]}`)
+		"transport_router": {"max_next_hops": 100, "max_neighbors": 7, "max_groups": 8}, "interfaces": [{"id": 3, "addresses": ["10.0.0.1/24"]}]}`)
 	inner, err = Adapter(Inner)("UpfAppliance", arg)
 	if err != nil || inner.Mode != router.Destination || inner.MaxIPv4Routes != 16 || inner.MaxIPv6Routes != 0 ||
 		inner.MaxDomains != 2 || inner.MaxNextHops != 512 || inner.MaxNeighbors != 0 || inner.Interfaces != nil {
 		t.Fatalf("inner by destination %+v %v", inner, err)
 	}
 	got, err = Adapter(Transport)("UpfAppliance", arg)
-	if err != nil || got.MaxNextHops != 100 || got.MaxNeighbors != 7 {
+	if err != nil || got.MaxNextHops != 100 || got.MaxNeighbors != 7 || got.MaxGroups != 8 {
 		t.Fatalf("transport %+v %v", got, err)
 	}
 	if _, err := Adapter(Transport)("Router", arg); err == nil {

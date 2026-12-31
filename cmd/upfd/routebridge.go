@@ -55,14 +55,9 @@ func parseRouteBridge(spec string) (routeBridgeSpec, error) {
 			s.cfg.Domain, err = parseUint32(v)
 			s.own.Domains = []uint32{s.cfg.Domain}
 		case "ids":
-			first, last, found := strings.Cut(v, "-")
-			if !found {
-				err = errors.New("want first-last")
-				break
-			}
-			if s.own.FirstID, err = parseUint32(first); err == nil {
-				s.own.LastID, err = parseUint32(last)
-			}
+			s.own.FirstID, s.own.LastID, err = parseIDRange(v)
+		case "groups":
+			s.own.FirstGroup, s.own.LastGroup, err = parseIDRange(v)
 		case "iface":
 			name, id, found := strings.Cut(v, ":")
 			if !found || name == "" {
@@ -88,10 +83,27 @@ func parseRouteBridge(spec string) (routeBridgeSpec, error) {
 			return s, fmt.Errorf("%s is required", k)
 		}
 	}
-	if s.own.FirstID == 0 || s.own.FirstID > s.own.LastID || s.cfg.Table == 0 || s.cfg.Resync < 0 {
-		return s, errors.New("ids must be 1 <= first <= last, table nonzero, resync not negative")
+	if s.cfg.Table == 0 || s.cfg.Resync < 0 {
+		return s, errors.New("table must be nonzero, resync not negative")
 	}
 	return s, nil
+}
+
+func parseIDRange(v string) (first, last uint32, err error) {
+	a, b, found := strings.Cut(v, "-")
+	if !found {
+		return 0, 0, errors.New("want first-last")
+	}
+	if first, err = parseUint32(a); err != nil {
+		return 0, 0, err
+	}
+	if last, err = parseUint32(b); err != nil {
+		return 0, 0, err
+	}
+	if first == 0 || first > last {
+		return 0, 0, errors.New("want 1 <= first <= last")
+	}
+	return first, last, nil
 }
 
 func parseUint32(v string) (uint32, error) {

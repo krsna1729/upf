@@ -3,7 +3,8 @@
 A routing daemon such as FRR or BIRD selects routes into the Linux kernel.
 The route bridge mirrors one Linux table into one domain of a BESS router:
 each route's gateway becomes a neighbor binding (`<router>/neighbors`) and
-the prefix a route to it (`<router>/routes`). The UPF selects no routes.
+the prefix a route to it (`<router>/routes`). A multipath route becomes a
+next-hop group (`<router>/groups`). The UPF selects no routes.
 
 The bridge is BESS's (`github.com/krsna1729/bess/sdk/go`, D-227):
 `router` is the controller that writes the tables, `routebridge` feeds it
@@ -28,6 +29,7 @@ upfd -bess unix:/run/bessd/control.sock ... \
 | `domain` | the router domain the bridge writes; it is the only dynamic writer of it |
 | `ids` | next-hop ids, inclusive, that nothing else uses anywhere in that router: no static `next_hops` entry and no graph `neighbors` binding (the shipped graphs bind ids 1 to 4) |
 | `iface` | a Linux interface and the router interface id it is (repeatable) |
+| `groups` | next-hop group ids, inclusive, that nothing else uses in that router, within its `max_groups`; without it multipath routes are withheld (below) |
 | `table` | the Linux table (default `254`, main) |
 | `resync` | the interval of a full readback that repairs drift (default `30s`; `0` disables it) |
 
@@ -37,7 +39,7 @@ resolver interface for refuses the start. It writes routes only once the rest
 of startup has passed. Afterwards a failed
 bridge is logged and started again from fresh discovery; sessions continue.
 On shutdown upfd stops the bridge before it closes its client. With
-`-metrics`, `upf_route_bridge_{synced,linux_routes,installed,routes,neighbors,collisions,quarantined}`
+`-metrics`, `upf_route_bridge_{synced,linux_routes,installed,routes,neighbors,groups,collisions,starved,quarantined}`
 report it.
 
 The standalone program is for a Router module. An appliance's routers are not
@@ -55,6 +57,17 @@ it attaches.
   bridge's domain: until the next readback (`resync`) it may replace or erase
   them.
 
+## Multipath routes
+
+The Router has no groups unless the graph sets `max_groups` (the appliance:
+`transport_router.max_groups` or `router.max_groups`); the shipped graphs do
+not. Set it, and give the bridge the ids with `groups=1-N`: one more than there
+are distinct sets of next hops, since a changed set is written as a new group
+before the old one goes. A flow stays on one next hop. On the appliances an
+unresolved next hop of a new set drops its share of the flows until it answers.
+BESS's routing.md has the rules for weights and for a range that is too small;
+`upf_route_bridge_starved` counts the routes that lack an id or resolver room.
+
 ## New gateways
 
 On the graph UPF's Router a route that has another way keeps using it until its
@@ -68,7 +81,8 @@ a gateway that is up answers within milliseconds.
 
 - `ci/route-bridge.sh` runs `upfd -route-bridge` in a user network namespace on
   the graph UPF and both appliances. Checks: IPv4 and IPv6 routes on two
-  interfaces, replaced gateways, fallback to the graph's default, collisions
+  interfaces, replaced gateways, multipath routes and their
+  changes, fallback to the graph's default, collisions
   with Linux defaults, a graph reapply repaired by the next resync, a restart
   that withdraws what Linux deleted meanwhile, a range over the graph's own hop
   refused, upfd's metrics, and no change to any other resource. It sends no

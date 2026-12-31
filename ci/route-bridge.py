@@ -5,12 +5,14 @@
   route-bridge.py render <target> <fixture> <out>   dual-stack resolver interfaces
                                                     and dual-stack defaults in domain 1
   route-bridge.py routes <tables> <first> <last>    stdin: `bessctl get -o json`;
-                                                    domain 1 as prefix=gateway@interface
+                                                    domain 1 as prefix=gateway@interface,
+                                                    joined by + for a group's members
                                                     (prefix=static<id> for the graph's),
-                                                    and orphan<id> for each owned binding
-                                                    no route names
+                                                    and orphan<id> or orphangroup<id> for
+                                                    each binding or group no route names
   route-bridge.py rest <tables> <first> <last>      stdin: the same; a digest of every
-                                                    resource but the owned routes and
+                                                    resource but the groups (all are the
+                                                    bridge's) and the owned routes and
                                                     bindings (ids first..last)
 """
 
@@ -30,10 +32,11 @@ def render(target, fixture, out):
     res = g.setdefault('resources', {})
     if target == 'graph':
         (rt,) = [m for m in g['modules'] if m['name'] == 'rt_transport']
-        rt['arg'].update({'max_ipv6_routes': 64, 'interfaces': [dict(N3, egress_gate=0), dict(N9, egress_gate=1)]})
+        rt['arg'].update({'max_ipv6_routes': 64, 'max_groups': 4, 'interfaces': [dict(N3, egress_gate=0), dict(N9, egress_gate=1)]})
         tables = 'rt_transport/'
     else:
         (upf,) = [m for m in g['modules'] if m['mclass'] in ('UpfAppliance', 'UpfSessionAppliance')]
+        upf['arg'].setdefault('transport_router', {})['max_groups'] = 4
         transport = [i for i in upf['arg']['interfaces'] if not i.get('n6')]
         for iface, six in zip(transport, ('2001:db8:1::1/64', '2001:db8:9::1/64')):
             iface['addresses'] = [a for a in iface['addresses'] if ':' not in a] + [six]
@@ -53,17 +56,19 @@ def manifest():
 
 
 def owned(tables, first, last):
-    """The manifest, its owned bindings by id, and its owned domain-1 routes."""
+    """The manifest, its owned bindings and its groups by id, and whether a route is owned."""
     r = manifest()
     first, last = int(first), int(last)
     bound = {e['key']['id']: e['value'] for e in r.get(tables + 'neighbors', [])
              if first <= e['key']['id'] <= last}
-    return r, bound, lambda e: e['key'].get('domain', 0) == 1 and e['value'].get('next_hop_id', 0) in bound
+    groups = {e['key']['id']: e['value']['member_ids'] for e in r.get(tables + 'groups', [])}
+    return r, bound, groups, lambda e: e['key'].get('domain', 0) == 1 and (
+        e['value'].get('next_hop_id', 0) in bound or e['value'].get('group_id', 0) in groups)
 
 
 def routes(tables, first, last):
-    r, bound, mine = owned(tables, first, last)
-    out, named = [], set()
+    r, bound, groups, mine = owned(tables, first, last)
+    out, named, used = [], set(), set()
     for e in r.get(tables + 'routes', []):
         k, v = e['key'], e['value']
         if k.get('domain', 0) != 1:
@@ -71,20 +76,24 @@ def routes(tables, first, last):
         hop = v.get('next_hop_id', 0)
         prefix = '%s/%d' % (k.get('ipv4') or k.get('ipv6'), k.get('prefix_length', 0))
         if mine(e):
-            b = bound[hop]
-            out.append('%s=%s@%d' % (prefix, b.get('ipv4') or b.get('ipv6'), b.get('interface_id', 0)))
-            named.add(hop)
+            hops = groups.get(v.get('group_id', 0), [hop])
+            out.append('%s=%s' % (prefix, '+'.join(
+                '%s@%d' % (b.get('ipv4') or b.get('ipv6'), b.get('interface_id', 0)) for b in (bound[h] for h in hops))))
+            named.update(hops)
+            used.add(v.get('group_id', 0))
         else:
             out.append('%s=static%d' % (prefix, hop))
     out += ['orphan%d' % i for i in sorted(set(bound) - named)]
+    out += ['orphangroup%d' % i for i in sorted(set(groups) - used)]
     print(' '.join(sorted(out)))
 
 
 def rest(tables, first, last):
-    r, bound, mine = owned(tables, first, last)
+    r, bound, _, mine = owned(tables, first, last)
     kept = dict(r)
     kept[tables + 'routes'] = [e for e in r.get(tables + 'routes', []) if not mine(e)]
     kept[tables + 'neighbors'] = [e for e in r.get(tables + 'neighbors', []) if e['key']['id'] not in bound]
+    kept.pop(tables + 'groups', None)
     print(hashlib.sha256(json.dumps(kept, sort_keys=True).encode()).hexdigest())
 
 

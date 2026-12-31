@@ -39,6 +39,9 @@ func TestLiveCapacitiesMatchTheDaemon(t *testing.T) {
 		module + "/" + caps.Prefix + "next_hops": uint64(caps.MaxNextHops),
 		module + "/" + caps.Prefix + "neighbors": uint64(caps.MaxNeighbors),
 	}
+	if caps.MaxGroups != 0 {
+		want[module+"/"+caps.Prefix+"groups"] = uint64(caps.MaxGroups)
+	}
 	for _, r := range st.GetResources() {
 		w, ok := want[r.GetName()]
 		if !ok {

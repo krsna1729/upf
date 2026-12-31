@@ -10,6 +10,8 @@
 #   - routes via gateways on two interfaces are installed with their bindings;
 #   - a replaced gateway moves, a deleted route falls back to the graph's own
 #     default, and a Linux default route never overwrites that default;
+#   - a multipath route is a group of its weighted gateways, a changed set is
+#     another group, and a set of one a plain route;
 #   - a graph reapply, which resets the router's tables, is repaired by the
 #     next resync;
 #   - a restarted bridge adopts its ids and withdraws what Linux deleted while
@@ -17,9 +19,10 @@
 #   - nothing else in the graph changes (the session tables included);
 #   - on the appliances, internal/routetarget's defaults are the capacities
 #     the daemon states (TestLiveCapacitiesMatchTheDaemon);
-#   - a bridge whose ids overlap the graph's own hop, or that maps a router
+#   - a bridge whose ids overlap the graph's own hop, that owns more groups than
+#     the router has, or that maps a router
 #     interface the router does not resolve on, is refused at start;
-#   - every owned binding is named by a route (no orphans), on the interface
+#   - every owned binding and group is named by a route (no orphans), on the interface
 #     Linux uses.
 #
 # It needs a user network namespace (unshare -Urn), not root.
@@ -90,11 +93,11 @@ expect() { # expect <what> <routes>: the router's domain 1, within 5 s
   done
   fail "$1: router holds '$got', want '$want'"
 }
-start_bridge() { # start_bridge <first-last> [<d2's router interface>]
+start_bridge() { # start_bridge <first-last> [<d2's router interface> [<groups>]]
   "$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "$SERVER" -gtpu-path-monitor off \
     -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1" \
     -metrics "127.0.0.1:$METRICS_PORT" \
-    -route-bridge "module=$MODULE${SIDE:+,router=$SIDE},domain=1,ids=$1,iface=d1:1,iface=d2:${2:-2},resync=1s" \
+    -route-bridge "module=$MODULE${SIDE:+,router=$SIDE},domain=1,ids=$1,iface=d1:1,iface=d2:${2:-2},groups=${3:-1-4},resync=1s" \
     >"$WORK/bridge.log" 2>&1 &
   BRIDGE_PID=$!
 }
@@ -156,6 +159,7 @@ for TARGET in graph appliance session-major; do
   # The graph's static hop is id 1; the router resolves on interfaces 1 and 2.
   refused "a range over the graph's own hop" 'static next hop 1 is inside the owned range' 1-8
   refused "an interface the router does not resolve on" 'router interface 9' "$OWN_FIRST-$OWN_LAST" 9
+  refused "more groups than the router has" 'invalid owned group range 1..5' "$OWN_FIRST-$OWN_LAST" 2 1-5
 
   ip route add 198.51.100.0/24 via 192.0.2.5 dev d1
   ip -6 route add 2001:db8:5::/48 via 2001:db8:1::5 dev d1
@@ -172,6 +176,16 @@ for TARGET in graph appliance session-major; do
   ip route del 203.0.113.0/24
   expect "a deleted route falls back; Linux defaults collide, never replace" \
     "$DEFAULTS 198.51.100.0/24=192.0.2.6@1 2001:db8:5::/48=2001:db8:1::6@1"
+  ip route add 203.0.113.0/24 nexthop via 192.0.2.5 dev d1 weight 1 nexthop via 192.0.2.4 dev d2 weight 2
+  ip -6 route add 2001:db8:6::/48 nexthop via 2001:db8:1::5 dev d1 nexthop via 2001:db8:9::7 dev d2
+  expect "multipath routes are weighted groups" "$DEFAULTS 198.51.100.0/24=192.0.2.6@1 2001:db8:5::/48=2001:db8:1::6@1 \
+203.0.113.0/24=192.0.2.5@1+192.0.2.4@2+192.0.2.4@2 2001:db8:6::/48=2001:db8:1::5@1+2001:db8:9::7@2"
+  ip route replace 203.0.113.0/24 nexthop via 192.0.2.6 dev d1 weight 1 nexthop via 192.0.2.4 dev d2 weight 2
+  ip -6 route del 2001:db8:6::/48 via 2001:db8:1::5 dev d1
+  MULTI=203.0.113.0/24=192.0.2.6@1+192.0.2.4@2+192.0.2.4@2
+  expect "a changed set and a set of one" "$DEFAULTS 198.51.100.0/24=192.0.2.6@1 2001:db8:5::/48=2001:db8:1::6@1 \
+$MULTI 2001:db8:6::/48=2001:db8:9::7@2"
+  ip -6 route del 2001:db8:6::/48
   # Reapplying the graph resets its router's tables to the graph's own
   # routes. The bridge is stopped meanwhile, so the reset is observed; the
   # topology is unchanged, so its next resync puts the mirror back.
@@ -183,13 +197,13 @@ for TARGET in graph appliance session-major; do
   ip route del 198.51.100.0/24
   kill -CONT "$BRIDGE_PID"
   expect "a graph reapply is repaired, without what Linux withdrew meanwhile" \
-    "$DEFAULTS 2001:db8:5::/48=2001:db8:1::6@1"
+    "$DEFAULTS $MULTI 2001:db8:5::/48=2001:db8:1::6@1"
   ip route add 198.51.100.0/24 via 192.0.2.6 dev d1
-  expect "the route returns" "$DEFAULTS 198.51.100.0/24=192.0.2.6@1 2001:db8:5::/48=2001:db8:1::6@1"
+  expect "the route returns" "$DEFAULTS $MULTI 198.51.100.0/24=192.0.2.6@1 2001:db8:5::/48=2001:db8:1::6@1"
   metrics=$(python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1]).read().decode())' \
     "http://127.0.0.1:$METRICS_PORT/metrics" | grep '^upf_route_bridge_' | tr '\n' ' ')
-  for want in "upf_route_bridge_synced 1" "upf_route_bridge_collisions 2" "upf_route_bridge_routes 2" \
-    "upf_route_bridge_neighbors 2"; do
+  for want in "upf_route_bridge_synced 1" "upf_route_bridge_collisions 2" "upf_route_bridge_routes 3" \
+    "upf_route_bridge_neighbors 3" "upf_route_bridge_groups 1" "upf_route_bridge_starved 0"; do
     [[ " $metrics" == *" $want "* ]] || fail "metrics say '$metrics', want '$want'"
   done
   echo "ok: $TARGET: upfd's metrics report the mirror and its two collisions"
@@ -198,10 +212,10 @@ for TARGET in graph appliance session-major; do
   ip -6 route add 2001:db8:7::/48 via 2001:db8:9::7 dev d2
   start_bridge "$OWN_FIRST-$OWN_LAST"
   expect "a restarted bridge withdraws what Linux deleted while it was down" \
-    "$DEFAULTS 2001:db8:5::/48=2001:db8:1::6@1 2001:db8:7::/48=2001:db8:9::7@2"
+    "$DEFAULTS $MULTI 2001:db8:5::/48=2001:db8:1::6@1 2001:db8:7::/48=2001:db8:9::7@2"
   stop_bridge
   AFTER=$(rest)
-  [ "$BEFORE" = "$AFTER" ] || fail "the bridge changed resources besides its own routes and bindings"
+  [ "$BEFORE" = "$AFTER" ] || fail "the bridge changed resources besides its own routes, groups and bindings"
   echo "ok: $TARGET: nothing else in the graph changed"
   ip route flush table main proto boot
   ip -6 route flush table main proto boot
