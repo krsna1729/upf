@@ -136,7 +136,8 @@ def parts(text):
 
 
 def used(text, part):
-    """part without the functions that text never calls: defining one starts nothing."""
+    """part without the functions that text never calls: defining one starts nothing.
+    A call counts at the start of a line; any other makes the gate fail, not pass."""
     return re.sub(r'(?ms)^(\w+)\(\) \{(?: *#[^\n]*)?\n.*?^\}\n',
                   lambda m: m[0] if re.search(r'(?m)^\s*%s\b' % m[1], text) else '', part)
 

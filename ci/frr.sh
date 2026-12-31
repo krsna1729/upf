@@ -7,7 +7,7 @@
 #   ci/frr.sh new <dir> <netns pid>       an instance with its own /etc/frr and
 #                                         sockets, in that process's network
 #   ci/frr.sh start <dir> <daemon>...     start these and load <dir>/etc/frr.conf
-#   ci/frr.sh crash <dir> <daemon>...     SIGKILL
+#   ci/frr.sh crash <dir> <daemon>...     SIGKILL; <daemon>.log moves to .crashed.log
 #   ci/frr.sh vtysh <dir> <argument>...
 #   ci/frr.sh end <dir>
 #
@@ -78,6 +78,8 @@ crash)
   for d in "$@"; do
     kill -KILL "$(tr -d '\0' <"$dir/run/$d.pid")"
     rm -f "$dir/run/$d.pid" "$dir/run/$d.vty"
+    cat "$dir/$d.log" >>"$dir/$d.crashed.log" # the next start's log begins empty
+    rm "$dir/$d.log"
   done
   ;;
 vtysh) within vtysh "$@" ;;

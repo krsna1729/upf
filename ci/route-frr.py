@@ -65,13 +65,11 @@ def restart(pids, work):
     # Were c to connect before b, BGP would rightly take c's path until b's comes.
     subprocess.check_call(announce(work, 'c', {v: f'no network {veth.WIDE[v]}' for v in (4, 6)}))
     # 10 s after its start zebra drops the routes BGP did not confirm; the
-    # packets go on past that.
+    # packets go on past that. The crash set the first zebra's log aside.
     log = pathlib.Path(work, 'r', 'zebra.log')
-    swept = lambda: log.read_text().count('Sweeping the RIB')
-    sweeps = swept()
     veth.judge(f, *veth.stream(pids, [x[:2] for x in f], [
         (0.5, [frr(work, 'crash', 'r', *daemons)]), (1.5, [frr(work, 'start', 'r', *daemons)])], 11, fast=2,
-        until=lambda: swept() > sweeps))
+        until=lambda: 'Sweeping the RIB' in log.read_text()))
     subprocess.check_call(announce(work, 'c', {v: f'network {veth.WIDE[v]} route-map P2' for v in (4, 6)}))
     if kernel_routes() != before:
         sys.exit(f'route-frr: the restart changed the table: {before} to {kernel_routes()}')
