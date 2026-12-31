@@ -140,7 +140,8 @@ found within about a second.
   routes through the peers' link-local addresses. No packet is lost or repeated
   while a better path is announced and withdrawn, a more specific prefix is
   withdrawn and announced, a peer crashes and returns, and the router's FRR
-  crashes and restarts with its routes kept (`zebra -K`). A prefix with two
+  crashes and restarts, its routes kept until BGP is back and zebra has dropped
+  what BGP did not confirm (`zebra -K10`). A prefix with two
   equal paths is balanced by Linux and withheld by the bridge: its packets take
   the covering route.
 - `internal/routetarget` pins the appliances' defaults in a unit test, and

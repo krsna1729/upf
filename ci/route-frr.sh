@@ -11,10 +11,11 @@
 #   - a better path announced and withdrawn, a more specific prefix withdrawn
 #     and announced, a peer that crashes and returns: every flow moves as BGP
 #     decided, and no packet is lost or repeated;
-#   - FRR on the router crashes and restarts, keeping its routes (zebra -K): no
-#     flow moves, no packet is lost;
+#   - FRR on the router crashes and restarts, keeping its routes (zebra -K)
+#     until BGP is back and zebra has dropped what BGP did not confirm: no flow
+#     moves, no packet is lost;
 #   - two equal paths: Linux balances. The bridge withholds the prefix, so from
-#     BESS its packets take the covering route.
+#     BESS its packets take the covering route, which only host c announces.
 #
 # It needs unprivileged user namespaces, and docker or podman once, to fetch
 # FRR (ci/frr.sh).
@@ -61,8 +62,8 @@ peer() {
 }
 peer b 65002 198.51.100.1 2001:db8:2::1 "10.9.0.0/16=1 10.9.1.128/25 10.9.3.0/24" \
   "2001:db8:9::/48=1 2001:db8:9:1:8000::/65 2001:db8:9:3::/64"
-peer c 65003 203.0.113.1 2001:db8:3::1 "10.9.0.0/16=2 10.9.1.0/24 10.9.1.129/32 10.9.3.0/24" \
-  "2001:db8:9::/48=2 2001:db8:9:1::/64 2001:db8:9:1:8000::1/128 2001:db8:9:3::/64"
+peer c 65003 203.0.113.1 2001:db8:3::1 "10.9.0.0/16=2 10.9.1.0/24 10.9.1.129/32 10.9.2.0/23 10.9.3.0/24" \
+  "2001:db8:9::/48=2 2001:db8:9:1::/64 2001:db8:9:1:8000::1/128 2001:db8:9:2::/63 2001:db8:9:3::/64"
 mkdir -p "$WORK/r/etc"
 {
   echo "debug bgp neighbor-events

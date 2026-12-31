@@ -62,9 +62,17 @@ def restart(pids, work):
     daemons = ('mgmtd', 'zebra', 'bgpd')
     before = kernel_routes()
     f = flows('b', 'b')
-    # zebra drops what BGP did not confirm 10 s after its start.
+    # Were c to connect before b, BGP would rightly take c's path until b's comes.
+    subprocess.check_call(announce(work, 'c', {v: f'no network {veth.WIDE[v]}' for v in (4, 6)}))
+    # 10 s after its start zebra drops the routes BGP did not confirm; the
+    # packets go on past that.
+    log = pathlib.Path(work, 'r', 'zebra.log')
+    swept = lambda: log.read_text().count('Sweeping the RIB')
+    sweeps = swept()
     veth.judge(f, *veth.stream(pids, [x[:2] for x in f], [
-        (0.5, [frr(work, 'crash', 'r', *daemons)]), (1.5, [frr(work, 'start', 'r', *daemons)])], 15, fast=2))
+        (0.5, [frr(work, 'crash', 'r', *daemons)]), (1.5, [frr(work, 'start', 'r', *daemons)])], 11, fast=2,
+        until=lambda: swept() > sweeps))
+    subprocess.check_call(announce(work, 'c', {v: f'network {veth.WIDE[v]} route-map P2' for v in (4, 6)}))
     if kernel_routes() != before:
         sys.exit(f'route-frr: the restart changed the table: {before} to {kernel_routes()}')
     v6 = [g for p, gs in before.items() if ':' in p for g in gs]
@@ -89,8 +97,8 @@ def equal(pids, arm):
         for i in range(1, 65):
             hosts.send((veth.ip4 if v == 4 else veth.ip6)(i, f'{base}{i}'))
         got = [h for _, h, f in hosts.receive(0.5) if not veth.icmp_error(f)]
-        # Linux spreads the destinations; the /16 goes to b.
-        ok = {*got} == {'b', 'c'} if arm == 'linux' else {*got} == {'b'}
+        # Linux spreads the destinations; the covering route goes to c.
+        ok = {*got} == {'b', 'c'} if arm == 'linux' else {*got} == {'c'}
         good &= veth.verdict(ok and len(got) == 64 and len(routes.get(prefix, [])) == 2,
                              f'{prefix} via {routes.get(prefix)}: of 64 destinations {got.count("b")} reached b, '
                              f'{got.count("c")} c')

@@ -135,6 +135,12 @@ def parts(text):
             if p != 'ci/bess-env.sh']
 
 
+def used(text, part):
+    """part without the functions that text never calls: defining one starts nothing."""
+    return re.sub(r'(?ms)^(\w+)\(\) \{(?: *#[^\n]*)?\n.*?^\}\n',
+                  lambda m: m[0] if re.search(r'(?m)^\s*%s\b' % m[1], text) else '', part)
+
+
 def check(table_text, packages, meson_text, intro, lanes, doc_text, runners=()):
     """lanes: [(path, script text, text of its parts())];
     runners: [(path, text)] of the files that start the Go unit pass."""
@@ -206,7 +212,7 @@ def run(root, build_dir):
                          json.loads((root / 'docs/claims.json').read_text()),
                          (root / 'ci/verify.sh').read_text()):
         text = (root / path).read_text()
-        lanes.append((path, text, ''.join((root / p).read_text() for p in parts(text))))
+        lanes.append((path, text, ''.join(used(text, (root / p).read_text()) for p in parts(text))))
     intro = []
     if build_dir:
         intro = json.loads((build_dir / 'meson-info' / 'intro-tests.json').read_text())
@@ -307,6 +313,10 @@ def self_test():
     got = parts('. "$ROOT/ci/bess-env.sh"\n. "$ROOT/ci/hosts.sh"\n  exec "$ROOT/ci/good.sh"\n# . "$ROOT/ci/no.sh"\n')
     if got != ['ci/hosts.sh', 'ci/good.sh']:
         failures.append(f'parts: {got}')
+    part = 'x=1\ngo() { # starts\n  bessd_start\n}\nend() {\n  bessd_mem_check\n}\n'
+    got = [used(t, part) for t in ('go\n', '# go and end\n', '  go x\n  end\n')]
+    if got != ['x=1\ngo() { # starts\n  bessd_start\n}\n', 'x=1\n', part]:
+        failures.append(f'used: {got}')
     got = ci_lanes(workflow, claims, verify)
     if got != ['ci/a.sh', 'ci/b.sh', 'ci/c.sh', 'ci/d.sh', 'ci/n4.sh']:
         failures.append(f'ci_lanes: {got}')
