@@ -238,7 +238,7 @@ bool FragmentIpv6(bess::PacketHandle input, struct rte_mempool *pool,
       ok = false;
       break;
     }
-    // DPDK 25.11 and 26.11 write id 0 in __fill_ipv6hdr_frag; the source must
+    // DPDK writes id 0 in __fill_ipv6hdr_frag; the source must
     // put a nonzero, per-datagram id into every fragment (RFC 8200 4.5).
     Put32(frag_frame + kEthernetBytes + kIpv6Bytes + 4, fragment_id);
     std::memcpy(rte_mbuf_to_priv(m), private_data.data(), private_data.size());
