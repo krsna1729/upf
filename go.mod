@@ -16,7 +16,7 @@ go 1.27.2
 // The fork's docs/control-sdk.md has the details.
 
 require (
-	github.com/krsna1729/bess/sdk/go v1.2.1-0.20261231181539-31e40e9fdc12
+	github.com/krsna1729/bess/sdk/go v1.2.1-0.20261231225826-82f5e4722250
 	github.com/wmnsk/go-pfcp v0.0.24
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0

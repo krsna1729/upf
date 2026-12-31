@@ -159,9 +159,10 @@ func run() error {
 			"environment, which wins over the file, which wins over the flag's own default")
 	routeBridgeFlag := flag.String("route-bridge", "",
 		"mirror one Linux routing table into one domain of a router the graph holds: "+
-			"module=NAME[,router=inner|transport],domain=N,ids=FIRST-LAST,iface=LINUX:ID[,iface=...][,table=254][,resync=30s]. "+
+			"module=NAME[,router=inner|transport],domain=N,ids=FIRST-LAST,iface=LINUX:ID[,iface=...][,groups=FIRST-LAST][,table=254][,resync=30s]. "+
 			"router= selects an appliance's router; without it NAME is a Router module. The ids are next-hop ids "+
-			"nobody else uses in that router, and upfd is the only dynamic writer of the domain (docs/route-bridge.md). "+
+			"nobody else uses in that router; groups= are its next-hop group ids, without which new multipath routes are "+
+			"withheld; upfd is the only dynamic writer of the domain (docs/route-bridge.md). "+
 			"Empty: no bridge")
 	printConfig := flag.Bool("print-config", false,
 		"print the effective settings -- every flag's value after the command line, the "+

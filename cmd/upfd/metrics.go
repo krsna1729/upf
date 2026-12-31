@@ -56,7 +56,7 @@ type peerState interface {
 //	upf_usage_reports_total{outcome}   sent, refused, held (no answer yet), dropped, cancelled (the session ended first)
 //	upf_pfcp_associated                a CP function is associated (1) or not (0)
 //	upf_pfcp_peer_info{node_id,address}  the associated CP function, if any
-//	upf_route_bridge_{synced,linux_routes,installed,routes,neighbors,collisions,quarantined}
+//	upf_route_bridge_{synced,linux_routes,installed,routes,neighbors,groups,collisions,starved,quarantined}
 //	                                   the -route-bridge mirror, when there is one
 //
 // A session is a cache of what the SMF asked for, so these are the SMF's own
@@ -253,8 +253,10 @@ func metricsHandler(sessions *session.Compiler, pfcp peerState, reports *reportS
 				{"installed", "Prefixes the bridge asks the router for.", s.Installed},
 				{"routes", "Owned routes the router confirmed.", s.Router.Routes},
 				{"neighbors", "Owned neighbor bindings the router confirmed.", s.Router.Neighbors},
+				{"groups", "Owned next-hop groups the router confirmed.", s.Router.Groups},
+				{"starved", "Routes left as they were: no free next-hop id, group id or resolver entry.", s.Router.Starved},
 				{"collisions", "Linux routes withheld: a route the bridge does not own holds the key.", len(s.Router.Collisions)},
-				{"quarantined", "Next-hop ids of an unresolved transaction, never reused.", s.Router.Quarantined},
+				{"quarantined", "Next-hop and group ids of an unresolved transaction, never reused.", s.Router.Quarantined},
 			} {
 				fmt.Fprintf(&b, "# HELP upf_route_bridge_%s %s\n", m.name, m.help)
 				fmt.Fprintf(&b, "# TYPE upf_route_bridge_%s gauge\n", m.name)
