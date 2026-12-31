@@ -80,6 +80,7 @@ lane     multiworker          792     # graph 434.1 / 627.6 (2026-12-20); applia
 lane     route-path           664     # 458.6 / 525.6
 lane     route-bridge         800     # graph 459.4 / 637.4 (2026-12-29)
 lane     route-veth           480     # 243.3 / 381.3 (2026-12-31)
+lane     route-frr            480     # 225.6 / 380.5 (2026-12-31)
 lane     iface-path           664     # 461.5 / 528.2
 lane     session-instances    664     # 458.8 / 526.1
 lane     session-live         664     # 460.9 / 525.3

@@ -128,8 +128,15 @@ def lane_name(path, text):
     return m.group(1) if m else Path(path).name.removesuffix('.sh')
 
 
+def parts(text):
+    """The scripts a lane execs or sources. Not ci/bess-env.sh: it defines the
+    calls check() looks for, so every lane that sources it would pass."""
+    return [p for p in re.findall(r'(?m)(?:\bexec|^\s*\.) "\$ROOT/(ci/[\w-]+\.sh)"', text)
+            if p != 'ci/bess-env.sh']
+
+
 def check(table_text, packages, meson_text, intro, lanes, doc_text, runners=()):
-    """lanes: [(path, script text, exec'd script text or '')];
+    """lanes: [(path, script text, text of its parts())];
     runners: [(path, text)] of the files that start the Go unit pass."""
     table, problems = rows(table_text)
     for kind, name in table:
@@ -199,8 +206,7 @@ def run(root, build_dir):
                          json.loads((root / 'docs/claims.json').read_text()),
                          (root / 'ci/verify.sh').read_text()):
         text = (root / path).read_text()
-        m = re.search(r'exec "\$ROOT/(ci/[\w-]+\.sh)"', text)
-        lanes.append((path, text, (root / m.group(1)).read_text() if m else ''))
+        lanes.append((path, text, ''.join((root / p).read_text() for p in parts(text))))
     intro = []
     if build_dir:
         intro = json.loads((build_dir / 'meson-info' / 'intro-tests.json').read_text())
@@ -298,6 +304,9 @@ def self_test():
             'ci.yml': False}.items():
         if any(p.startswith(needle) for p in problems) != expected:
             failures.append(f'{"missing" if expected else "unexpected"}: {needle}: {problems}')
+    got = parts('. "$ROOT/ci/bess-env.sh"\n. "$ROOT/ci/hosts.sh"\n  exec "$ROOT/ci/good.sh"\n# . "$ROOT/ci/no.sh"\n')
+    if got != ['ci/hosts.sh', 'ci/good.sh']:
+        failures.append(f'parts: {got}')
     got = ci_lanes(workflow, claims, verify)
     if got != ['ci/a.sh', 'ci/b.sh', 'ci/c.sh', 'ci/d.sh', 'ci/n4.sh']:
         failures.append(f'ci_lanes: {got}')

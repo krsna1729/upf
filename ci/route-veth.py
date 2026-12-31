@@ -376,29 +376,40 @@ VIA_C = {4: '203.0.113.2', 6: '2001:db8:3::2'}
 FRESH_C = {4: '203.0.113.3', 6: '2001:db8:3::3'}  # host c too, by an address no route has named
 
 
-def stream(pids, dsts, steps, seconds):
+def ip_route(verb, prefix, via):
+    """The two commands of a route change, one per address family."""
+    return [['ip', f'-{v}', 'route', verb, prefix[v], *(['via', via[v]] if via else [])] for v in (4, 6)]
+
+
+def stream(pids, dsts, steps, seconds, fast=0.03, until=None):
     """Sends to each (version, address) in turn, over 1,000 packets a second in
-    all, and starts each step (time, ip-route verb, prefix, via) when it is due.
-    The packets go on while `ip` runs, and faster for the 30 ms after it starts:
+    all, and starts each step (time, commands) when it is due. The packets go on
+    while they run, and faster for the `fast` seconds after they start:
     a route missing for longer than a destination's packet interval loses some.
-    Per destination: (sent at, [(host, icmp error)]) of every packet. Also the
+    After `seconds` they go on until `until()`, asked every half second, for 30
+    seconds at most. Per destination: (sent at, [(host, icmp error)]) of every packet. Also the
     time each step was started."""
     hosts = Hosts(pids)
-    got, sent, begun, running, start = {}, [], [], [], time.monotonic()
+    got, sent, begun, running, start, limit = {}, [], [], [], time.monotonic(), seconds + 30
 
     def take(quiet):
         for i, host, frame in hosts.receive(quiet):
             got.setdefault(i, []).append((host, icmp_error(frame)))
-    while (now := time.monotonic() - start) < seconds or len(sent) % len(dsts):
+    while (now := time.monotonic() - start) < seconds or len(sent) % len(dsts) or until:
+        if until and now >= seconds and len(sent) % len(dsts) == 0:
+            if until():
+                until, seconds = None, now + 0.5
+            elif now >= limit:
+                sys.exit('route-veth: the routes did not settle')
+            else:
+                seconds = now + 0.5
         if steps and now >= steps[0][0] and len(sent) % len(dsts) == 0:
-            _, verb, prefix, via = steps.pop(0)
             begun.append(time.monotonic() - start)
-            running += [subprocess.Popen(['ip', f'-{v}', 'route', verb, prefix[v], *(['via', via[v]] if via else [])])
-                        for v in (4, 6)]
+            running += [subprocess.Popen(c) for c in steps.pop(0)[1]]
         v, dst = dsts[len(sent) % len(dsts)]
         hosts.send((ip4 if v == 4 else ip6)(len(sent), dst))
         sent.append(time.monotonic() - start)
-        take(0.0001 if begun and sent[-1] - begun[-1] < 0.03 else 0.0005)
+        take(0.0001 if begun and sent[-1] - begun[-1] < fast else 0.0005)
     take(1.0)
     if any(p.wait() for p in running):
         sys.exit('route-veth: a route change failed')
@@ -418,16 +429,9 @@ def verdict(ok, text):
     return ok
 
 
-def changes(pids):
-    """Resolved gateways: no packet is lost, repeated or answered with an
-    error, and each flow moves exactly as the routes did."""
-    flows = []
-    for v in (4, 6):
-        dst = list(DST[v])
-        flows += [(v, dst[0], 'bcb'), (v, dst[1], 'c'), (v, dst[2], 'bcb')]
-    seen, begun = stream(pids, [f[:2] for f in flows],
-                     [(0.5, 'replace', WIDE, VIA_C), (1.0, 'del', NARROW, None),
-                      (1.5, 'replace', WIDE, VIA_B), (2.0, 'add', NARROW, VIA_B)], 2.6)
+def judge(flows, seen, begun):
+    """Each (version, address, hosts) flow: every packet arrived once, no ICMP
+    error came back, and it visited these hosts in order."""
     good = True
     for (_, dst, want), s in zip(flows, seen):
         lost, extra = sum(not g for _, g in s), sum(len(g) > 1 for _, g in s)
@@ -441,10 +445,23 @@ def changes(pids):
         sys.exit(1)
 
 
+def changes(pids):
+    """Resolved gateways: no packet is lost, repeated or answered with an
+    error, and each flow moves exactly as the routes did."""
+    flows = []
+    for v in (4, 6):
+        dst = list(DST[v])
+        flows += [(v, dst[0], 'bcb'), (v, dst[1], 'c'), (v, dst[2], 'bcb')]
+    seen, begun = stream(pids, [f[:2] for f in flows],
+                     [(0.5, ip_route('replace', WIDE, VIA_C)), (1.0, ip_route('del', NARROW, None)),
+                      (1.5, ip_route('replace', WIDE, VIA_B)), (2.0, ip_route('add', NARROW, VIA_B))], 2.6)
+    judge(flows, seen, begun)
+
+
 def gateway(pids):
     """A gateway never resolved before: no packet is lost while it answers."""
     seen, begun = stream(pids, [(v, list(DST[v])[0]) for v in (4, 6)],
-                        [(0.5, 'replace', WIDE, FRESH_C), (2.5, 'replace', WIDE, VIA_B)], 3.0)
+                        [(0.5, ip_route('replace', WIDE, FRESH_C)), (2.5, ip_route('replace', WIDE, VIA_B))], 3.0)
     good = True
     for v, s in zip((4, 6), seen):
         lost = [t for t, g in s if not g]

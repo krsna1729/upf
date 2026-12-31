@@ -135,6 +135,14 @@ found within about a second.
   check the MTU, the IPv4 header checksum, or loopback and multicast sources.
   An oversize packet leaves the Router as sent; the lane's af_packet port loses
   it and counts nothing.
+- `ci/route-frr.sh` runs the same comparison with FRR 10.7.1 choosing the
+  routes: BGP on the router and on two of the hosts, IPv4 and IPv6, the IPv6
+  routes through the peers' link-local addresses. No packet is lost or repeated
+  while a better path is announced and withdrawn, a more specific prefix is
+  withdrawn and announced, a peer crashes and returns, and the router's FRR
+  crashes and restarts with its routes kept (`zebra -K`). A prefix with two
+  equal paths is balanced by Linux and withheld by the bridge: its packets take
+  the covering route.
 - `internal/routetarget` pins the appliances' defaults in a unit test, and
   the lane checks them against the next-hop and neighbor capacities each
   running appliance states, for both routers.
