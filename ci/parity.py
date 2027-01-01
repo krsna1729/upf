@@ -5,9 +5,10 @@
   ci/parity.py            check it, and that docs/parity.md is its rendering
   ci/parity.py --render   write docs/parity.md
 
-A cell fails the check if its lane or Go test does not exist, if no CI run
-executes the lane, if the lane does not name the target in its code, or if it
-does not run the Go test. A target without a test needs a reason: `gap` is work
+A cell fails the check if its lane, Go test or NIC layout does not exist, if no
+CI run executes the lane, or if the lane's loops, or the workflow's over the
+N4_LANES, do not include the target. It reads scripts, not results: a test that
+skips itself passes here. A target without a test needs a reason: `gap` is work
 left, `missing` is a decision.
 """
 
@@ -28,6 +29,25 @@ def code(path):
         return '\n'.join(line for line in f if not line.lstrip().startswith('#'))
 
 
+def runs_on(text, targets):
+    """The targets a script's loops and calls name; its `case` arms do not count."""
+    named = re.findall(r'^\s*for \w+ in ([^;\n]+);', text, re.M)
+    named += re.findall(r'\bUPF_TARGET=([\w-]+)', text)
+    named += re.findall(r'\bgraphs="([^"]+)"', text)
+    words = set(' '.join(named).replace('"', ' ').split())
+    if 'upf' in words:  # deploy/upf.yaml
+        words.add('graph')
+    return words & set(targets) or {'graph'}
+
+
+def layouts(lane):
+    if lane == 'ci/all-modes.sh':
+        with open('ci/all-modes.py') as f:
+            return set(re.findall(r"^    '([\w-]+)': \[\[", f.read(), re.M))
+    found = re.search(r'\|\| set -- (.+)', code(lane))
+    return set(found.group(1).split()) if found else set()
+
+
 def main():
     with open('ci/parity.json') as f:
         matrix = json.load(f)
@@ -39,6 +59,7 @@ def main():
         block = re.search(rf'^  {name}: >-\n((?:    .*\n)+)', workflow, re.M)
         return set(block.group(1).split())
     gating, core, n4 = lanes('GATING_LANES'), lanes('CORE_LANES'), lanes('N4_LANES')
+    (each,) = re.findall(r'for target in ([\w -]+); do\n\s*for lane in \$N4_LANES', workflow)
     tests = set(re.findall(r'^[^:]+:func (Test\w+)\(', subprocess.run(
         ['git', 'grep', '--untracked', '-E', '^func Test', '--', '*_test.go'],
         check=True, capture_output=True, text=True).stdout, re.M))
@@ -54,6 +75,7 @@ def main():
 
     def check(row, target, evidence):
         lane, _, test = evidence.partition(' ')
+        layout, test = (test, '') if test and not test.startswith('Test') else ('', test)
         where = f'{row} / {target}: {evidence}'
         if not os.path.isfile(lane):
             errors.append(f'{where}: no such lane')
@@ -63,7 +85,9 @@ def main():
         text = code(lane)
         # ci/session-path.sh's arms and the lanes that wrap it run its tests.
         inner = text + (code('ci/session-path.sh') if 'ci/session-path.sh' in text else '')
-        if target != 'graph' and not re.search(rf'(?<![\w/-]){target}(?![\w-])', text):
+        if layout and layout not in layouts(lane):
+            errors.append(f'{where}: the lane has no such layout')
+        if target not in (each.split() if lane in n4 else runs_on(text, targets)):
             errors.append(f'{where}: the lane does not run {target}')
         if test and test not in tests:
             errors.append(f'{where}: no such test')

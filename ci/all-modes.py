@@ -163,21 +163,25 @@ def csum(data):
     return ~s & 0xffff
 
 
-def udp(src, dst, sport, dport, payload):
+def udp(src, dst, sport, dport, payload, ttl=64, flags=0):
     """An IPv4 UDP packet; no UDP checksum."""
     body = struct.pack('!4H', sport, dport, 8 + len(payload), 0) + payload
-    head = struct.pack('!BBHHHBBH', 0x45, 0, 20 + len(body), 0, 0, 64, 17, 0) + \
+    head = struct.pack('!BBHHHBBH', 0x45, 0, 20 + len(body), 0, flags, ttl, 17, 0) + \
         socket.inet_aton(src) + socket.inet_aton(dst)
     return head[:10] + struct.pack('!H', csum(head)) + head[12:] + body
 
 
 class Flow:
     """One stream: what arrives on `at`, and what must leave, `out`: None, the N6
-    gateway ('n6',), or a tunnel (endpoint, peer, TEID)."""
+    gateway ('n6',), or a tunnel (endpoint, peer, TEID). 5G VN traffic passes
+    the inner router twice: into the group and out of it."""
 
-    def __init__(self, name, at, teid, src, dst, sport, dport, out):
+    def __init__(self, name, at, teid, src, dst, sport, dport, out, hops=1):
         self.name, self.at, self.teid, self.inner = name, at, teid, (src, dst, sport, dport)
-        self.out = out
+        self.out, self.ttl = out, 64 - hops
+
+    def packet(self, n, ttl=64):
+        return udp(*self.inner, MARK + struct.pack('!I', n), ttl)
 
 
 def flows(chosen, switched, released):
@@ -197,9 +201,9 @@ def flows(chosen, switched, released):
         down('mode3 downlink', 'n6', None, 9, ('n9', UPF2, 0x5566778a)),
         up('mode4 uplink', 'n9', 0x1122334e, 11, ('n9', UPF, 0x5566778c)),
         down('mode4 downlink', 'n9', 0x1122334f, 11, ('n9', UPF2, 0x5566778d)),
-        Flow('mode5 local switching', 'n3', 0x11223347, ue % 5, ue % 6, 5000, 5000, ('n3', GNB, 0x55667789)),
-        Flow('mode5 N19 in', 'n9', 0x11223350, REMOTE, ue % 6, 5000, 5000, ('n3', GNB, 0x55667789)),
-        Flow('mode5 N19 out', 'n3', 0x11223347, ue % 5, REMOTE, 5000, 5000, ('n9', UPF, 0x5566778e)),
+        Flow('mode5 local switching', 'n3', 0x11223347, ue % 5, ue % 6, 5000, 5000, ('n3', GNB, 0x55667789), 2),
+        Flow('mode5 N19 in', 'n9', 0x11223350, REMOTE, ue % 6, 5000, 5000, ('n3', GNB, 0x55667789), 2),
+        Flow('mode5 N19 out', 'n3', 0x11223347, ue % 5, REMOTE, 5000, 5000, ('n9', UPF, 0x5566778e), 2),
         up('mode6 source uplink', 'n3', 0x1122334d, 10, None if released else ('n9', UPF, 0x5566778f)),
         down('mode6 source downlink', 'n9', 0x11223351, 10, None if released else ('n3', GNB, 0x5566778b)),
         up('mode6 target uplink', 'n3', 0x11223352, 13, ('n9', UPF, 0x55667790)),
@@ -233,6 +237,7 @@ class Peers:
                     self.at.setdefault(n, []).append(s)
         os.setns(own, os.CLONE_NEWNET)
         self.n, self.got, self.control, self.arp = 0, {}, [], []
+        self.sent = []  # (flow, number) of every judged packet
 
     def send(self, endpoint, l3, port=0):
         self.at[endpoint][port % len(self.at[endpoint])].send(
@@ -246,7 +251,7 @@ class Peers:
     def packet(self, f, port):
         """Sends one packet of f and returns its number."""
         self.n += 1
-        inner = udp(*f.inner, MARK + struct.pack('!I', self.n))
+        inner = f.packet(self.n)
         if f.teid is None:
             self.send(f.at, inner, port)
         else:
@@ -283,88 +288,87 @@ class Peers:
                     s.send(frame[6:12] + m + b'\x08\x06\0\x01\x08\0\x06\x04\0\x02' + m + frame[38:42] + frame[22:32])
         elif (at := frame.find(MARK)) >= 0:
             self.got.setdefault(struct.unpack('!I', frame[at + 4:at + 8])[0], []).append((s, frame))
-            self.control.append(('gpdu', frame))
+            self.control.append(('gpdu', s, frame))
         elif len(frame) >= 50 and frame[36:38] == b'\x08\x68' and frame[43] == 254:
-            self.control.append(('end marker', frame))
+            self.control.append(('end marker', s, frame))
 
-    def tunnel(self, s, frame, out):
-        """What is wrong with an outer header toward `out`."""
-        endpoint, peer, teid = out
-        want = {'port': (s, self.at[endpoint][0]), 'destination MAC': (frame[:6], mac(GATEWAY_MAC[endpoint])),
-                'source MAC': (frame[6:12], mac(self.macs[endpoint])),
-                'source': (socket.inet_ntoa(frame[26:30]), LOCAL[endpoint]),
-                'destination': (socket.inet_ntoa(frame[30:34]), peer),
-                'TEID': (frame[46:50].hex(), '%08x' % teid), 'checksum': (csum(frame[14:34]), 0)}
-        return [f'{k} {a}, want {b}' for k, (a, b) in want.items() if a != b]
+    def fault(self, s, frame, out, kind, payload):
+        """What is wrong with a frame that must leave by `out`, as GTP-U message
+        `kind` around `payload`, or as `payload` itself on N6; '' when nothing is.
+        Every byte counts but the outer UDP source port, a hash of the flow."""
+        endpoint = out[0]
+        want = mac(GATEWAY_MAC[endpoint]) + mac(self.macs[endpoint]) + b'\x08\0'
+        if endpoint == 'n6':
+            want += payload
+        else:
+            want += udp(LOCAL[endpoint], out[1], struct.unpack('!H', frame[34:36])[0], 2152,
+                        struct.pack('!BBHI', 0x30, kind, len(payload), out[2]) + payload, 63, 0x4000)  # Don't Fragment
+        want = want.ljust(60, b'\0') if len(frame) == 60 else want
+        bad = [] if s is self.at[endpoint][0] else [f'left by {s.getsockname()[0]}']
+        if frame != want:
+            bad.append(f'{frame.hex()}, want {want.hex()}')
+        return '; '.join(bad)
 
-    def fault(self, f, n):
+    def judge(self, f, n):
         """What is wrong with what packet n of f became; '' when nothing is."""
         got = self.got.get(n, [])
         if len(got) != (f.out is not None):
             return f'left {len(got)} times'
-        if not got:
-            return ''
-        s, frame = got[0]
-        if f.out == ('n6',):
-            bad = [] if s is self.at['n6'][0] else ['left by another port']
-            if frame[:12] != mac(GATEWAY_MAC['n6']) + mac(self.macs['n6']):
-                bad.append('MACs ' + frame[:12].hex())
-            inner = frame[14:]
-            if inner[8] != 63:
-                bad.append(f'TTL {inner[8]}')
-        else:
-            bad, inner = self.tunnel(s, frame, f.out), frame[frame.find(MARK) - 28:]
-        want = udp(*f.inner, MARK + struct.pack('!I', n))
-        if csum(inner[:20]) or inner[12:len(want)] != want[12:]:
-            bad.append('inner packet ' + inner.hex())
-        return '; '.join(bad)
+        return self.fault(*got[0], f.out, 0xff, f.packet(n, f.ttl)) if got else ''
+
+    def check(self, name):
+        """Every packet so far, those of earlier phases too: a packet that was
+        held or copied may leave at any later step."""
+        faults = {}
+        for f, n in self.sent:
+            if fault := self.judge(f, n):
+                faults.setdefault(f.name, []).append(fault)
+        for stream, bad in faults.items():
+            print(f'FAIL: {name}: {stream}: {len(bad)} packets: {bad[0]}')
+        if faults:
+            sys.exit(1)
 
     def phase(self, name, streams, rounds=50):
         """Every stream at once, a packet of each in turn, on every port it may
         arrive on."""
-        sent = []
-        for r in range(rounds):
+        before = len(self.sent)
+        for _ in range(rounds):
             for f in streams:
                 for port in range(len(self.at[f.at])):
-                    sent.append((f, self.packet(f, port)))
+                    self.sent.append((f, self.packet(f, port)))
             self.receive(0.002)
         self.receive(0.3)
-        faults = {}
-        for f, n in sent:
-            if fault := self.fault(f, n):
-                faults.setdefault(f.name, []).append(fault)
-        for f in streams:
-            total = sum(g is f for g, _ in sent)
-            if f.name in faults:
-                print(f'FAIL: {name}: {f.name}: {len(faults[f.name])} of {total}: {faults[f.name][0]}')
-        if faults:
-            sys.exit(1)
+        self.check(name)
         kept = sum(f.out is not None for f in streams)
-        print(f'ok: {name}: {kept} streams at once, {len(sent)} packets: each left once, by its own exit; '
-              f'{len(streams) - kept} streams left nothing', flush=True)
+        print(f'ok: {name}: {kept} streams at once, {len(self.sent) - before} packets: each left once, by its own '
+              f'exit; {len(streams) - kept} streams left nothing', flush=True)
 
-    def end_markers(self, chosen):
-        """TS 23.502 4.9.1.3.3 step 10b: each marker leaves once, through its tunnel."""
+    def end_markers(self, chosen, streams):
+        """TS 23.502 4.9.1.3.3 step 10b: each marker leaves once, through its
+        tunnel, from every port it may arrive on."""
         cases = [('n9', 0x11223351, ('n3', GNB, 0x5566778b)), ('n3', chosen['s10fwd'], ('n3', GNB2, 0x55aa55aa)),
                  ('n3', chosen['s13fwd'], ('n3', GNB2, 0x55aa55ab)), ('n9', 0x1122334f, ('n9', UPF2, 0x5566778d)),
                  ('n3', 0x11223344, None)]  # S1's tunnel ends at N6
         for at, teid, out in cases:
-            self.control = []
-            self.gtp(at, 254, teid, b'')
-            self.receive(0.2)
-            left = [f for k, f in self.control if k == 'end marker']
-            if len(left) != (out is not None) or (left and self.tunnel(self.at[out[0]][0], left[0], out)):
-                sys.exit(f'FAIL: the End Marker on {at} TEID {teid:#x} left {len(left)} times: {[f.hex() for f in left]}')
+            for port in range(len(self.at[at])):
+                self.control = []
+                self.gtp(at, 254, teid, b'', port)
+                self.receive(0.2)
+                left = [(s, frame) for k, s, frame in self.control if k == 'end marker']
+                if len(left) != (out is not None) or (left and self.fault(*left[0], out, 254, b'')):
+                    sys.exit(f'FAIL: the End Marker on {at} port {port} TEID {teid:#x} left {len(left)} times: '
+                             f'{[frame.hex() for _, frame in left]}')
         # 16 G-PDUs and the marker, back to back: the marker leaves last.
-        self.control = []
-        inner = udp(DN, '10.45.0.11', 53, 53, MARK + bytes(4))
-        for _ in range(16):
-            self.gtp('n9', 0xff, 0x1122334f, inner)
-        self.gtp('n9', 254, 0x1122334f, b'')
-        self.receive(0.3)
-        order = [k for k, _ in self.control]
-        if order != ['gpdu'] * 16 + ['end marker']:
-            sys.exit(f'FAIL: 16 G-PDUs and an End Marker left as {order}')
+        (relayed,) = [f for f in streams if f.name == 'mode4 downlink']
+        for port in range(len(self.at['n9'])):
+            self.control = []
+            self.sent += [(relayed, self.packet(relayed, port)) for _ in range(16)]
+            self.gtp('n9', 254, relayed.teid, b'', port)
+            self.receive(0.3)
+            order = [k for k, _, _ in self.control]
+            if order != ['gpdu'] * 16 + ['end marker']:
+                sys.exit(f'FAIL: 16 G-PDUs and an End Marker left as {order}')
+        self.check('G-PDUs ahead of an End Marker')
         print('ok: End Markers: each relayed once through its tunnel, none past N6, and last behind 16 G-PDUs', flush=True)
 
     def arp_requests(self):
@@ -405,12 +409,15 @@ def run(layout, pid, handshake):
     p.phase('mode6 forwarding (steps 11b, 11d, 3b)', flows(chosen, False, False))
     go('forward')
     reached('switched')
-    p.phase('mode6 target switched (8a)', flows(chosen, True, False))
-    p.end_markers(chosen)
+    switched = flows(chosen, True, False)
+    p.phase('mode6 target switched (8a)', switched)
+    p.end_markers(chosen, switched)
     go('switched')
     reached('released')
     p.phase('mode6 released (13a, 15a)', flows(chosen, True, True))
     go('released')
+    p.receive(1)
+    p.check('a second after the last phase')
     for s in p.socks:
         if struct.unpack('II', s.getsockopt(SOL_PACKET, PACKET_STATISTICS, 8))[1]:
             sys.exit('FAIL: the capture lost frames')

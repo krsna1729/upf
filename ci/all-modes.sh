@@ -7,8 +7,7 @@
 # their ports replaced by veths, the appliances on every NIC layout; upfd, and an SMF (ci/modesmf) that holds every mode's
 # sessions and runs Mode 6's handover. ci/all-modes.py plays every host
 # behind the ports and checks each packet: it leaves once, by its own port,
-# with its tunnel's addresses and TEID and its inner packet unchanged, or not at
-# all. At each step of Mode 6 every stream of every mode is sent.
+# every byte of it as it must be, or not at all, then or later. At each step of Mode 6 every stream of every mode is sent.
 #
 # Layouts: one NIC shared by MAC or by VLAN, each pair of endpoints on one of two
 # NICs, three NICs, and four with every endpoint on two. An appliance input
@@ -115,6 +114,10 @@ one() { # one <graph> <layout> <ports> [<VLAN>...]
   BESSD_PID=""
 }
 mapfile -t LAYOUTS < <(python3 ci/all-modes.py links)
+for layout in "$@"; do
+  printf '%s\n' "${LAYOUTS[@]}" | grep "^$layout " >/dev/null ||
+    { echo "all-modes: no such layout: $layout" >&2; exit 2; }
+done
 for row in "${LAYOUTS[@]}"; do
   read -r layout links <<<"$row"
   [ $# = 0 ] || [[ " $* " == *" $layout "* ]] || continue
@@ -125,6 +128,5 @@ for row in "${LAYOUTS[@]}"; do
     one "$graph" "$layout" $links
   done
 done
-[ -n "${RUN:-}" ] || { echo "all-modes: no such layout: $*" >&2; exit 2; }
 echo "all-modes: ok: every mode at once"
 rm -rf "$WORK"

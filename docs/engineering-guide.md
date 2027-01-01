@@ -298,8 +298,8 @@ The two `cmd/churnbench` rows were added on 2026-11-07, Go 1.27.2 at
 | `lane pdu-session-type` | 800 | 486.6 | not measured (2026-12-10; declared as the Echo arm) |
 | `lane subscriber-ipv6` | 800 | 485.9 | 636.0 |
 | `lane veth-port` | 728 | 512.7 | 581.2 |
-| `lane veth-layouts` | 808 | not measured | 646.5 (2027-01-01) |
-| `lane all-modes` | 808 | 471.6 | 643.6 (2027-01-01) |
+| `lane veth-layouts` | 808 | 461.0 (one layout) | 646.5 (2027-01-01) |
+| `lane all-modes` | 808 | 477.5 | 643.6 (2027-01-01) |
 | `lane veth-transport` | 720 | 510.7 | 575.0 |
 | `lane iface-path` | 664 | 461.5 | 528.2 |
 | `lane session-report` | 664 | 462.5 | 526.2 |

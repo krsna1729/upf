@@ -65,7 +65,11 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 if [ "${VETH_LAYOUTS_NETNS:-}" != 1 ]; then
   exec unshare -Urnm env VETH_LAYOUTS_NETNS=1 "$0" "$@"
 fi
+# This namespace's devices, and the cgroups as they were: the daemon's memory is
+# read there.
+mount --bind /sys/fs/cgroup /mnt
 mount -t sysfs sysfs /sys
+mount --move /mnt /sys/fs/cgroup
 ip link set lo up
 # Several devices hold addresses of one subnet: a strict reverse path check
 # would drop the ARP of all but one.

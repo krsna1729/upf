@@ -1,5 +1,5 @@
 {
- "about": "Which test proves each behavior on each target. ci/parity.py checks it and renders docs/parity.md. A cell lists lanes, each optionally followed by the Go test it runs; an empty cell needs a reason.",
+ "about": "Which test proves each behavior on each target. ci/parity.py checks it and renders docs/parity.md. A cell lists lanes, each optionally followed by the Go test or the NIC layout it runs; an empty cell needs a reason.",
  "targets": ["graph", "appliance", "session-major"],
  "groups": [
   {"name": "Traffic modes", "rows": [
@@ -14,12 +14,12 @@
     "missing": "The values are judged by the compiler all targets share; the modes above send packets for those an SMF uses."}
   ]},
   {"name": "NIC layouts, every mode at once on each", "rows": [
-   {"row": "One NIC, N3, N9 and N6 told apart by MAC", "graph": ["ci/veth-layouts.sh"], "appliance": ["ci/all-modes.sh"], "session-major": ["ci/all-modes.sh"]},
-   {"row": "One NIC, told apart by VLAN", "graph": ["ci/veth-layouts.sh"], "appliance": ["ci/all-modes.sh"], "session-major": ["ci/all-modes.sh"]},
-   {"row": "Two NICs, N3 and N9 on one (as shipped)", "graph": ["ci/all-modes.sh", "ci/veth-layouts.sh"], "appliance": ["ci/all-modes.sh"], "session-major": ["ci/all-modes.sh"]},
-   {"row": "Two NICs, the other two pairings", "graph": ["ci/veth-layouts.sh"], "appliance": ["ci/all-modes.sh"], "session-major": ["ci/all-modes.sh"]},
-   {"row": "Three NICs", "graph": ["ci/veth-layouts.sh"], "appliance": ["ci/all-modes.sh"], "session-major": ["ci/all-modes.sh"]},
-   {"row": "Four NICs, endpoints arriving on two", "graph": ["ci/veth-layouts.sh"], "appliance": ["ci/all-modes.sh"], "session-major": ["ci/all-modes.sh"]}
+   {"row": "One NIC, N3, N9 and N6 told apart by MAC", "graph": ["ci/veth-layouts.sh one-mac"], "appliance": ["ci/all-modes.sh one-mac"], "session-major": ["ci/all-modes.sh one-mac"]},
+   {"row": "One NIC, told apart by VLAN", "graph": ["ci/veth-layouts.sh one-vlan"], "appliance": ["ci/all-modes.sh one-vlan"], "session-major": ["ci/all-modes.sh one-vlan"]},
+   {"row": "Two NICs, N3 and N9 on one (as shipped)", "graph": ["ci/all-modes.sh two-n3n9-n6", "ci/veth-layouts.sh two-n3n9-n6"], "appliance": ["ci/all-modes.sh two-n3n9-n6"], "session-major": ["ci/all-modes.sh two-n3n9-n6"]},
+   {"row": "Two NICs, the other two pairings", "graph": ["ci/veth-layouts.sh two-n3n6-n9", "ci/veth-layouts.sh two-n6n9-n3"], "appliance": ["ci/all-modes.sh two-n3n6-n9", "ci/all-modes.sh two-n6n9-n3"], "session-major": ["ci/all-modes.sh two-n3n6-n9", "ci/all-modes.sh two-n6n9-n3"]},
+   {"row": "Three NICs", "graph": ["ci/veth-layouts.sh three-vif", "ci/veth-layouts.sh three-direct"], "appliance": ["ci/all-modes.sh three"], "session-major": ["ci/all-modes.sh three"]},
+   {"row": "Four NICs, endpoints arriving on two", "graph": ["ci/veth-layouts.sh four-fanin"], "appliance": ["ci/all-modes.sh four-fanin"], "session-major": ["ci/all-modes.sh four-fanin"]}
   ]},
   {"name": "Sessions", "rows": [
    {"row": "PFCP establishment to packets, restart and replay", "all": ["ci/n4-path.sh"]},
@@ -29,7 +29,10 @@
    {"row": "Usage reports and quota", "all": ["ci/session-report.sh TestLiveUsageReportReachesTheSMF", "ci/session-path.sh TestLiveQuotaEvaluationStopsTheTraffic"]},
    {"row": "Downlink buffering and its report", "all": ["ci/buffer-path.sh TestLiveDownlinkReportReachesTheSMF"]},
    {"row": "End Markers sent, and relayed behind their G-PDUs", "all": ["ci/session-path.sh TestLiveSessionSendsTheEndMarkerOnSNDEM", "ci/all-modes.sh"]},
-   {"row": "PDU Session Container on every tunnel", "all": ["ci/pdu-session-type.sh TestLivePduSessionContainerType"]},
+   {"row": "PDU Session Container, with its QFI, on N3, N9 and forwarding tunnels", "all": ["ci/pdu-session-type.sh TestLivePduSessionContainerType"]},
+   {"row": "Sessions established, modified and deleted; stale ones swept at start", "all": ["ci/session-live.sh TestLiveSessionProgramsTheDaemon", "ci/session-live.sh TestLiveStartupSweepErasesStaleSessions"]},
+   {"row": "Error Indications and End Markers reported to the SMF", "all": ["ci/session-path.sh TestLiveErrorIndicationBecomesAnERIRReport", "ci/session-path.sh TestLiveEndMarkerBecomesAnEMRRReport"]},
+   {"row": "ATSSS: a MAR's access tunnel", "all": ["ci/pdu-session-type.sh TestLivePduSessionContainerType"]},
    {"row": "Two workers", "all": ["ci/multiworker.sh"]},
    {"row": "ATSSS failover when an access goes down", "graph": ["ci/atsss-steer.sh"],
     "gap": "The appliances steer by a policy, but no test takes an access down under them."},
@@ -42,6 +45,8 @@
    {"row": "Downlink to an IPv6 gNB, its gateway found by Neighbor Discovery", "graph": ["ci/veth-transport.sh"], "appliance": ["ci/route-bridge-packets.sh"], "session-major": ["ci/route-bridge-packets.sh"]},
    {"row": "Packets larger than the MTU fragmented in an IPv6 tunnel", "graph": ["ci/veth-transport.sh"],
     "gap": "No test on the appliances."},
+   {"row": "The inner router by destination, and the TTL", "all": ["ci/route-path.sh"]},
+   {"row": "A gateway that does not answer: packets to it dropped", "graph": ["ci/veth-transport.sh"], "appliance": ["ci/route-bridge-packets.sh"], "session-major": ["ci/route-bridge-packets.sh"]},
    {"row": "A gateway changes its MAC address", "graph": ["ci/veth-transport.sh"],
     "gap": "No test on the appliances."},
    {"row": "Linux routes mirrored by -route-bridge", "all": ["ci/route-bridge.sh"]},

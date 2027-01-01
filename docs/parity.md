@@ -41,7 +41,10 @@ executes it. All of it runs on virtual links; no row is a result on a physical N
 | Usage reports and quota | `ci/session-report.sh` (pull request)<br>`ci/session-path.sh` (pull request) | `ci/session-report.sh` (pull request)<br>`ci/session-path.sh` (pull request) | `ci/session-report.sh` (pull request)<br>`ci/session-path.sh` (pull request) |
 | Downlink buffering and its report | `ci/buffer-path.sh` (nightly) | `ci/buffer-path.sh` (nightly) | `ci/buffer-path.sh` (nightly) |
 | End Markers sent, and relayed behind their G-PDUs | `ci/session-path.sh` (pull request)<br>`ci/all-modes.sh` (pull request) | `ci/session-path.sh` (pull request)<br>`ci/all-modes.sh` (pull request) | `ci/session-path.sh` (pull request)<br>`ci/all-modes.sh` (pull request) |
-| PDU Session Container on every tunnel | `ci/pdu-session-type.sh` (pull request) | `ci/pdu-session-type.sh` (pull request) | `ci/pdu-session-type.sh` (pull request) |
+| PDU Session Container, with its QFI, on N3, N9 and forwarding tunnels | `ci/pdu-session-type.sh` (pull request) | `ci/pdu-session-type.sh` (pull request) | `ci/pdu-session-type.sh` (pull request) |
+| Sessions established, modified and deleted; stale ones swept at start | `ci/session-live.sh` (nightly) | `ci/session-live.sh` (nightly) | `ci/session-live.sh` (nightly) |
+| Error Indications and End Markers reported to the SMF | `ci/session-path.sh` (pull request) | `ci/session-path.sh` (pull request) | `ci/session-path.sh` (pull request) |
+| ATSSS: a MAR's access tunnel | `ci/pdu-session-type.sh` (pull request) | `ci/pdu-session-type.sh` (pull request) | `ci/pdu-session-type.sh` (pull request) |
 | Two workers | `ci/multiworker.sh` (pull request) | `ci/multiworker.sh` (pull request) | `ci/multiworker.sh` (pull request) |
 | ATSSS failover when an access goes down | `ci/atsss-steer.sh` (pull request) | **gap** | **gap** |
 | A Branching Point's IPv6 multi-homing | **gap** | **gap** | **gap** |
@@ -57,6 +60,8 @@ executes it. All of it runs on virtual links; no row is a result on a physical N
 | GTP-U path Echo | `ci/gtpu-path-echo.sh` (pull request) | `ci/gtpu-path-echo.sh` (pull request) | `ci/gtpu-path-echo.sh` (pull request) |
 | Downlink to an IPv6 gNB, its gateway found by Neighbor Discovery | `ci/veth-transport.sh` (weekly) | `ci/route-bridge-packets.sh` (pull request) | `ci/route-bridge-packets.sh` (pull request) |
 | Packets larger than the MTU fragmented in an IPv6 tunnel | `ci/veth-transport.sh` (weekly) | **gap** | **gap** |
+| The inner router by destination, and the TTL | `ci/route-path.sh` (pull request) | `ci/route-path.sh` (pull request) | `ci/route-path.sh` (pull request) |
+| A gateway that does not answer: packets to it dropped | `ci/veth-transport.sh` (weekly) | `ci/route-bridge-packets.sh` (pull request) | `ci/route-bridge-packets.sh` (pull request) |
 | A gateway changes its MAC address | `ci/veth-transport.sh` (weekly) | **gap** | **gap** |
 | Linux routes mirrored by -route-bridge | `ci/route-bridge.sh` (pull request) | `ci/route-bridge.sh` (pull request) | `ci/route-bridge.sh` (pull request) |
 | No packet lost while those routes change | **gap** | `ci/route-bridge-packets.sh` (pull request) | `ci/route-bridge-packets.sh` (pull request) |
