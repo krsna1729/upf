@@ -182,11 +182,14 @@ router bgp 65001
  no bgp ebgp-requires-policy
  no bgp network import-check
  neighbor 198.51.100.2 remote-as 65002
+ neighbor 198.51.100.2 update-source 198.51.100.1
  neighbor 198.51.100.2 bfd profile fast
  address-family ipv4 unicast
   network 10.45.0.0/16
 ```
 
+- `update-source` is the UPF's own N6 address. Without it FRR replaces the BFD session
+  when BGP comes up, and until the new one is up BFD protects nothing.
 - `no bgp network import-check`: Linux has no route to the pool, BESS has the sessions.
 - `no bgp ebgp-requires-policy` accepts and announces everything. In production keep
   the policy, and announce the pool alone.
