@@ -112,6 +112,7 @@ enum class Reason : size_t {
   kReassemblyCopyFailed,
   // Not dropped: handed to Linux, whole or as a copy.
   kPunted,
+  kPuntCopyFailed,
   kCount
 };
 inline Reason RouteFailureReason(RouteFailure failure) {
@@ -205,7 +206,8 @@ class UpfAppliance : public Module {
   // not one, or the interface has none. PuntCopy sends a copy.
   bool Punt(bess::PacketRef, State &);
   void PuntCopy(Context *, bess::PacketRef, const upf::appliance::Interface &);
-  // A copy of a multicast or broadcast IP frame to each interface it reached.
+  // A copy of a multicast or broadcast frame to each interface it reached: IP
+  // that is not GTP-U, or an ARP reply.
   void PuntGroup(Context *, bess::PacketRef, uint16_t ingress, uint16_t vlan);
   void Transport(bess::PacketBatch *, State *, size_t);
   // The relays of the burst's End Markers (`markers`, positions in the burst

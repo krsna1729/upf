@@ -15,20 +15,25 @@ flowchart LR
   L -->|what Linux sends| NIC2[N3 NIC]
 ```
 
-Set `punt_gate` on an interface to an output gate of its own. What goes there:
+Set `punt_gate` on an interface to an output gate that no interface and no
+`OUTPUT` class uses; the module refuses others. Without it, nothing is handed
+over. What goes there:
 
 | Frame | Handed to Linux |
 |---|---|
 | to the interface's IPv4 or IPv6 address, or an IPv6 link-local one, and its MAC | yes, unless it is GTP-U |
-| UDP fragments on N3 and N9 | no: a later fragment does not say whether it is GTP-U |
-| an IP multicast or broadcast frame | a copy to each interface with that input and VLAN |
-| an ARP or Neighbor Discovery reply | a copy; the UPF's resolver takes the original |
+| on N3 and N9, a fragment of UDP, or of any IPv6 packet | no: it may be GTP-U. A 1,700-byte IPv6 ping to them is not answered; on N6, and in IPv4, it is |
+| an IP multicast or broadcast frame, unless it is GTP-U | a copy to each interface with that input and VLAN |
+| an ARP or Neighbor Discovery reply from a neighbor | a copy; the UPF's resolver takes the original |
+| a broadcast ARP reply (a neighbor announces a new MAC) | a copy |
 | an ARP request or a Neighbor Solicitation for the interface's address | no: the UPF answers |
 | a packet that matches a PDR, or a tunnel | no |
 | anything else | no: dropped and counted as before |
 
-`get_drops` counts handed frames as `punted`. The check runs only on a frame that
-has already missed the F-TEID or PDR lookup, or is ARP, ND or multicast.
+`get_drops` counts handed frames as `punted`, and a copy that could not be made as
+`punt_copy_failed`. No packet of a session runs any of this: the check is on a
+frame that is not valid GTP-U (N3, N9), has missed the PDR lookup (N6), or is ARP,
+ND or multicast.
 
 ## Set it up
 
@@ -43,7 +48,8 @@ ip link set bess-n3 up && ip link set upf-n3 up
 ```
 
 Each interface needs a subnet of its own, as on any Linux router; the shipped
-graphs put all three in 192.0.2.0/24, so change that first. In the graph, add to
+graphs put all three in 192.0.2.0/24, so change that first. An N6 address is in two
+places: the interface, and `upf/entries`, which answers ARP. In the graph, add to
 the N3 interface `punt_gate: 10`, and:
 
 ```yaml
@@ -87,9 +93,10 @@ goes to `n3_out` too when they share a NIC.
 
 - **Keep the two queues.** Anyone who can reach the UPF's address can fill the
   ordinary one. In the test, with one queue for both, 7 of 600 BFD packets got
-  through a flood; with two, all did. The filter takes only what a neighbor can
-  send: TTL 255, or a source on the link. For an iBGP or multihop peer, add its
-  address.
+  through a flood; with two, all did. The filter takes BFD and ND only with TTL 255,
+  which no router passes on. For BGP it trusts the source address, which can be
+  forged: drop packets from outside with a source on the link at the edge. For an
+  iBGP or multihop peer, add its address.
 - **Keep the rate limits.** Each packet to Linux costs the worker time it would
   spend on user traffic.
 - **Firewall the interface in Linux** (nftables), and leave forwarding off on it
@@ -107,7 +114,8 @@ well. This is that interface: `iface=upf-n3:1`.
   sends it back. Firewall it with the rest.
 - Not tested: a routing daemon (the test opens TCP to port 179 and sends BFD
   packets itself), a VLAN interface (the frame is handed over without its tag),
-  more than one worker, and a physical NIC.
+  more than one worker, a physical NIC, an empty packet pool, and a 5G VN packet
+  for the N6 address (it is dropped, by reading the code).
 
 ## Tests
 

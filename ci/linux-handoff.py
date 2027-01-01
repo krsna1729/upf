@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """ci/linux-handoff.sh's graph, Linux stacks and packets.
 
-  linux-handoff.py render <graph> <marker prefix> <out>
+  linux-handoff.py render <graph> <marker prefix> <out> [interface|class: share N9's gate with one]
   linux-handoff.py checksums <pid>   <pid> is in the router's namespace
   linux-handoff.py run <pid>
 """
@@ -32,7 +32,7 @@ LINKS = {
 }
 
 
-def render(graph, marker, out):
+def render(graph, marker, out, bad=None):
     """The shipped graph on veths, a subnet per interface, with the handoff."""
     with open(graph) as f:
         text = f.read()
@@ -78,6 +78,12 @@ def render(graph, marker, out):
         g['tasks'] += [{'module': f'lx_{name}_{c}', 'parent': c + '_rr'} for c in ('routing', 'other')]
     g['resources']['upf/neighbors'] = [{'key': {'id': 1}, 'value': {'interface_id': 1, 'ipv4': '198.51.100.2'}}]
     g['resources']['upf/entries'] = [{'key': {'ip': '198.51.100.1'}, 'value': {'mac_addr': LINKS['n6'][1]}}]
+    if bad == 'interface':
+        g['connections'] = [c for c in g['connections'] if c.get('ogate') != 2]
+        (n9,) = [i for i in upf['arg']['interfaces'] if i['id'] == 2]
+        n9['output_gate'] = n9['punt_gate']
+    elif bad == 'class':
+        upf['arg']['next_hop_classes'][0]['output_gate'] = 11
     with open(out, 'w') as f:
         yaml.safe_dump(g, f, sort_keys=False)
 
@@ -127,6 +133,11 @@ def ip4(src, dst, proto, body, frag=0, ttl=64):
 
 def udp(src, dst, sport, dport, payload, frag=0, ttl=64):
     return ip4(src, dst, 17, struct.pack('!4H', sport, dport, 8 + len(payload), 0) + payload, frag, ttl)
+
+
+def ip6(src, dst, proto, body, hops=1):
+    return struct.pack('!IHBB', 6 << 28, len(body), proto, hops) + socket.inet_pton(socket.AF_INET6, src) + \
+        socket.inet_pton(socket.AF_INET6, dst) + body
 
 
 def gtp(kind, teid, payload):
@@ -246,6 +257,11 @@ def run(pid):
         b = mac(m)
         local = 'fe80::%x:%xff:fe%02x:%x' % ((b[0] ^ 2) << 8 | b[1], b[2] << 8, b[3], b[4] << 8 | b[5])
         ping(name, enter, [f'{local}%host-{wire}'])
+        # Asked again by unicast, as a host does before it forgets a neighbor.
+        neigh = [*enter, 'ip', '-6', 'neigh']
+        subprocess.run([*neigh, 'replace', local, 'lladdr', m, 'dev', 'host-' + wire, 'nud', 'probe'], check=True)
+        if not within(10, lambda: b'REACHABLE' in subprocess.run([*neigh, 'show', local], capture_output=True).stdout):
+            fail(f'{name}: no answer to a unicast Neighbor Solicitation for {local}')
         print(f'ok: {name}: ping, TCP 179 and BFD both ways, IPv4 and IPv6, and ping to its link-local address', flush=True)
 
     taps = {n: tap('upf-' + n) for n in LINKS}
@@ -254,6 +270,11 @@ def run(pid):
     router = mac('02:00:00:00:33:01')
 
     def send(wire, to, l3):
+        if l3 is None:  # an ARP reply
+            l3 = b'\0\x01\x08\0\x06\x04\0\x02' + router + socket.inet_aton('198.51.100.66') + to + \
+                socket.inet_aton('198.51.100.67') + MARK
+            wires[wire].send(to + router + b'\x08\x06' + l3)
+            return
         wires[wire].send(to + router + (b'\x86\xdd' if l3[0] >> 4 == 6 else b'\x08\0') + l3)
 
     def reached(seconds=0.5):
@@ -265,6 +286,12 @@ def run(pid):
     send('n3', bytes.fromhex('01005e000005'), ip4('192.0.2.2', '224.0.0.5', 89, MARK, ttl=1))  # OSPF's hello
     if (got := reached()) != {'n3': 1, 'n9': 1}:
         fail(f'a multicast packet on the N3/N9 wire reached {got}')
+    send('n3', bytes.fromhex('333300000005'), ip6('fe80::2', 'ff02::5', 89, MARK))
+    if (got := reached()) != {'n3': 1, 'n9': 1}:
+        fail(f'an IPv6 multicast packet on the N3/N9 wire reached {got}')
+    send('n6', bytes.fromhex('01005e000005'), ip4('198.51.100.2', '224.0.0.5', 89, MARK, ttl=1))
+    if (got := reached()) != {'n6': 1}:
+        fail(f'a multicast packet on the N6 wire reached {got}')
     print('ok: a multicast packet reaches each interface of its wire, once', flush=True)
 
     n3, n6 = mac(LINKS['n3'][1]), mac(LINKS['n6'][1])
@@ -276,6 +303,13 @@ def run(pid):
             ('the first fragment of a UDP packet', 'n3', n3,
              udp('10.20.30.2', '192.0.2.1', 2152, 3784, MARK + bytes(4), 0x2000)),
             ('a later fragment of a UDP packet', 'n3', n3, ip4('10.20.30.2', '192.0.2.1', 17, MARK + bytes(12), 2)),
+            ('a broadcast G-PDU of a live session', 'n3', b'\xff' * 6,
+             udp('10.20.30.2', '192.0.2.1', 2152, 2152, gtp(0xff, 0x1000, udp(UE, '198.51.100.99', 1, 1, MARK)))),
+            ('a later IPv6 fragment whose protocol is hidden', 'n3', n3,
+             ip6('2001:db8:1::2', '2001:db8:1::1', 0, bytes([44, 0, 1, 4, 0, 0, 0, 0, 60, 0, 0, 8]) + bytes(4) + MARK + bytes(4))),
+            ('a routed Neighbor Advertisement', 'n6', n6,
+             ip6('2001:db8:77::1', '2001:db8:45::1', 58, b'\x88\0\0\0' + bytes(20) + MARK, 60)),
+            ("another station's ARP reply", 'n6', mac('02:00:00:00:77:77'), None),
             ("another host's packet on N3", 'n3', n3, udp('10.20.30.2', '192.0.2.77', 1, 3784, MARK)),
             ('a packet for no UE', 'n6', n6, udp(DN, '10.45.200.200', 1, 3784, MARK)),
             ("another station's frame", 'n6', mac('02:00:00:00:77:77'), udp(DN, '198.51.100.1', 1, 3784, MARK))):
@@ -286,6 +320,16 @@ def run(pid):
     send('n6', n6, udp(DN, '198.51.100.1', 1, 2152, MARK))  # N6 serves no GTP-U
     if (got := reached()) != {'n6': 1}:
         fail(f'a packet for the N6 address reached {got}')
+    for what, to in (('a broadcast', b'\xff' * 6), ('a', n3)):
+        send('n3', to, None)
+        if (got := reached()) != ({'n3': 1, 'n9': 1} if to != n3 else {'n3': 1}):
+            fail(f'{what} ARP reply on N3 reached {got}')
+    enter_ping = [*enter, 'ping', '-n', '-c1', '-W1', '-s', '1700']
+    for a, answered in (('192.0.2.1', True), ('198.51.100.1', True), ('2001:db8:6::1', True), ('2001:db8:1::1', False)):
+        if (subprocess.run([*enter_ping, a], capture_output=True).returncode == 0) != answered:
+            fail(f'a ping of 1,700 bytes to {a} was {"not " if answered else ""}answered')
+    for t in taps.values():
+        drain(t)
     print('ok: no GTP-U, fragment of UDP on N3, or packet for another address reaches Linux', flush=True)
 
     flood(send, taps, wires, n3, n6)

@@ -535,9 +535,9 @@ message UpfApplianceInterface {
   uint32 route_domain = 11;
   uint32 transport_route_domain = 12;
   // Where frames for this interface's own addresses that the UPF does not serve
-  // go (BGP, BFD, ICMP: docs/linux-handoff.md): an output gate, or 0
-  // (the default) or 8192 to drop them. No interface's output_gate.
-  uint64 punt_gate = 13;
+  // go (BGP, BFD, ICMP: docs/linux-handoff.md): an output gate that no
+  // interface and no OUTPUT class uses. Unset, or 8192: they are dropped.
+  optional uint64 punt_gate = 13;
 }
 message UpfApplianceMarkerInput {
   uint32 ingress_gate = 1;

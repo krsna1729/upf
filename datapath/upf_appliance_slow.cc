@@ -546,9 +546,11 @@ bool UpfAppliance::SlowIngress(Context *ctx, bess::PacketRef pkt, uint16_t ingre
   }
   if (!slow_) { Drop(s, Reason::kNeighborInputFull); return true; }
   auto &side = base->n6 ? slow_->inner : slow_->transport;
-  // A reply resolves for both: the resolver here, and Linux's own neighbors.
+  // A reply resolves for both: the resolver here, and Linux's own neighbors,
+  // which see only what a neighbor sent to them.
   const auto queue = [&] {
-    PuntCopy(ctx, pkt, *base);
+    if (nd ? bytes[21] == 255 : eth->dst_addr == base->mac || (eth->dst_addr.bytes[0] & 1))
+      PuntCopy(ctx, pkt, *base);
     if (!side.rx.Push(RxFrame{pkt.handle(), base->id})) { Drop(s, Reason::kNeighborInputFull); return; }
     Count(Reason::kNeighborConsumed);
     s.lane = Lane::kHeld;

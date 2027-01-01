@@ -80,6 +80,7 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
       s.lane = Lane::kDl; s.direction = 1;
       continue;
     }
+    bool reassembled = false;
     if (upf::datapath::IsOuterIpv6Fragment(p)) {
       bess::PacketHandle out = nullptr;
       const auto result = reassembler.Process(batch->handles()[i], ctx->current_tsc, &out);
@@ -94,11 +95,12 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
       if (result == upf::datapath::ReassemblyResult::kReassembled) {
         batch->handles()[i] = out;
         p = bess::PacketRef(out);
+        reassembled = true;  // may no longer fit Linux's port
       }
     }
     switch (gtpu::ParseGtpuAdmission(Bytes(p), p.total_len(), port_, s.endpoint_id, &parsed[i])) {
       case gtpu::GtpuParseKind::kMalformed:
-        if (!Punt(p, s)) Drop(s, Reason::kMalformedGtpu);
+        if (reassembled || !Punt(p, s)) Drop(s, Reason::kMalformedGtpu);
         break;
       case gtpu::GtpuParseKind::kControl:
         // An End Marker is looked up too: its F-TEID's entry names the
@@ -212,9 +214,9 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
 }
 
 [[gnu::noinline]] void UpfAppliance::PuntCopy(Context *ctx, bess::PacketRef p, const Interface &iface) {
-  if (iface.punt_gate == DROP_GATE || !p.is_linear()) return;
-  const auto handle = current_worker.packet_pool()->Alloc(p.head_len());
-  if (handle == nullptr) return;
+  if (iface.punt_gate == DROP_GATE) return;
+  const auto handle = p.is_linear() ? current_worker.packet_pool()->Alloc(p.head_len()) : nullptr;
+  if (handle == nullptr) { Count(Reason::kPuntCopyFailed); return; }
   bess::PacketRef copy(handle);
   std::memcpy(copy.head_data<uint8_t *>(), p.head_data<const uint8_t *>(), p.head_len());
   Count(Reason::kPunted);
@@ -222,10 +224,15 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
 }
 
 [[gnu::noinline]] void UpfAppliance::PuntGroup(Context *ctx, bess::PacketRef p, uint16_t ingress, uint16_t vlan) {
-  const auto type = gtpu::GetWire16(p.head_data<const uint8_t *>() + 12);
-  if (type != 0x0800 && type != 0x86dd) return;  // ARP is answered here alone
+  const auto bytes = Bytes(p);
+  // A request is answered here alone.
+  const bool arp_reply = bytes.size() >= 42 && gtpu::GetWire16(bytes.data() + 12) == 0x0806 &&
+      gtpu::GetWire16(bytes.data() + 20) == 2;
+  bess::packet::ParsedFrame parsed;
   for (const auto &iface : interfaces_)
-    if (iface.ingress_gate == ingress && iface.vlan == vlan) PuntCopy(ctx, p, iface);
+    if (iface.ingress_gate == ingress && iface.vlan == vlan &&
+        (arp_reply || upf::appliance::ParseNotGtpu(bytes, p.total_len(), iface.n6 ? 0 : port_, parsed)))
+      PuntCopy(ctx, p, iface);
 }
 
 bool UpfAppliance::ControlGtpu(Context *ctx, bess::PacketRef p, State &s) {

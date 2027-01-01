@@ -12,6 +12,7 @@
 #   - a BFD packet (UDP 3784) each way, its TTL still 255 (RFC 5881 5);
 #   - multicast reaches each interface of its wire, once;
 #   - GTP-U, its fragments and other hosts' packets never reach Linux;
+#   - a punt gate that user traffic leaves by is refused;
 #   - a flood at the UPF's address reaches Linux at the graph's rate, and no
 #     user packet beside it is lost, repeated or changed, nor a BFD packet lost.
 #
@@ -91,6 +92,15 @@ for graph in appliance session-major; do
   bessd_start "$WORK/bessd.log" "$WORK/bessd.pid" || exit 1
   bessd_wait 60 0.5 || { tail -20 "$WORK/bessd.log" >&2; exit 1; }
   python3 ci/linux-handoff.py render "deploy/$graph.yaml" "$WORK/em" "$WORK/graph.yaml"
+  for bad in interface class; do # a punt gate that user traffic leaves by
+    python3 ci/linux-handoff.py render "deploy/$graph.yaml" "$WORK/em" "$WORK/bad.yaml" "$bad"
+    if "$BESSCTL" -s "$SERVER" apply "$WORK/bad.yaml" >"$WORK/bad.log" 2>&1 ||
+        ! grep -q 'is also an output_gate of user traffic' "$WORK/bad.log"; then
+      echo "a punt_gate shared with an $bad's output gate was not refused:" >&2
+      cat "$WORK/bad.log" >&2
+      exit 1
+    fi
+  done
   bessd_apply "$WORK/graph.yaml"
   "$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "$SERVER" -gtpu-path-monitor off \
     -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1" \

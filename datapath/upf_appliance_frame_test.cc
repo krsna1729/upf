@@ -137,4 +137,15 @@ TEST(ApplianceFrame, OwnStackTakesLocalTrafficAndNeverGtpu) {
   EXPECT_TRUE(for_stack(six, 2152));
   six[39] = 0xc0;  // fec0::/10 is not
   EXPECT_FALSE(for_stack(six, 2152));
+
+  // A later fragment of ICMP is handed over in IPv4, and of anything in IPv6 only
+  // where no GTP-U arrives: here its Destination Options would hide UDP.
+  auto ping = Ipv4Frame();
+  ping[23] = 1; ping[21] = 3;
+  EXPECT_TRUE(for_stack(ping, 2152));
+  auto part = Ipv6Frame();
+  part[54] = 44;  // Hop-by-Hop, then Fragment
+  part[62] = 60; part[63] = 0; part[64] = 0; part[65] = 8;
+  EXPECT_FALSE(for_stack(part, 2152));
+  EXPECT_TRUE(for_stack(part, 0));
 }
