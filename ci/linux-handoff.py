@@ -336,8 +336,7 @@ def run(pid):
         drain(t)
     print('ok: no GTP-U, fragment of UDP on N3, or packet for another address reaches Linux', flush=True)
 
-    for _ in range(40):  # TEMPORARY: find the loss seen in CI
-        flood(send, taps, wires, n3, n6)
+    flood(send, taps, wires, n3, n6)
 
 
 def flood(send, taps, wires, n3, n6):
@@ -348,7 +347,7 @@ def flood(send, taps, wires, n3, n6):
     sent, got, flooded, to_linux, bfd_sent, bfd_got = {}, {}, 0, 0, 0, 0
     flood4 = udp('192.0.2.2', '192.0.2.1', 9, 3784, MARK)
     flood6 = udp('198.51.100.2', '198.51.100.1', 9, 3784, MARK)
-    began = time.monotonic()
+    began = next_round = time.monotonic()
 
     def receive():
         for w, s in wires.items():
@@ -365,6 +364,11 @@ def flood(send, taps, wires, n3, n6):
                 to_linux += not beat
 
     for n in range(3000):
+        # The session's MBR is 1,000 kbit/s uplink (internal/n4sim), which the UPF
+        # enforces: an uplink packet, every other one, at most each millisecond.
+        while time.monotonic() < next_round:
+            pass
+        next_round = time.monotonic() + 0.0005
         for _ in range(32):
             send('n3', n3, flood4)
             send('n6', n6, flood6)
