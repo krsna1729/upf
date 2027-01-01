@@ -19,7 +19,7 @@ import (
 	"github.com/krsna1729/upf/internal/routetarget"
 )
 
-// routeBridgeSpec is -route-bridge: one Linux table mirrored into one domain
+// routeBridgeSpec is one -route-bridge: one Linux table mirrored into one domain
 // of one router the graph holds (docs/route-bridge.md).
 type routeBridgeSpec struct {
 	module string
@@ -89,6 +89,38 @@ func parseRouteBridge(spec string) (routeBridgeSpec, error) {
 	return s, nil
 }
 
+// parseRouteBridges is every -route-bridge. Bridges on one router share its
+// next-hop and group ids, and BESS's controllers trust that no one else uses
+// theirs, so an overlap is refused here.
+func parseRouteBridges(entries entryList) ([]routeBridgeSpec, error) {
+	var specs []routeBridgeSpec
+	for _, entry := range entries {
+		s, err := parseRouteBridge(entry)
+		if err != nil {
+			return nil, fmt.Errorf("-route-bridge %q: %w", entry, err)
+		}
+		for _, o := range specs {
+			if o.module != s.module || o.side != s.side {
+				continue
+			}
+			switch {
+			case o.cfg.Domain == s.cfg.Domain:
+				err = fmt.Errorf("domain %d has a bridge already", s.cfg.Domain)
+			case o.own.FirstID <= s.own.LastID && s.own.FirstID <= o.own.LastID:
+				err = fmt.Errorf("ids %d-%d are also domain %d's", s.own.FirstID, s.own.LastID, o.cfg.Domain)
+			case o.own.FirstGroup != 0 && s.own.FirstGroup != 0 &&
+				o.own.FirstGroup <= s.own.LastGroup && s.own.FirstGroup <= o.own.LastGroup:
+				err = fmt.Errorf("groups %d-%d are also domain %d's", s.own.FirstGroup, s.own.LastGroup, o.cfg.Domain)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("-route-bridge %q: %w", entry, err)
+			}
+		}
+		specs = append(specs, s)
+	}
+	return specs, nil
+}
+
 func parseIDRange(v string) (first, last uint32, err error) {
 	a, b, found := strings.Cut(v, "-")
 	if !found {
@@ -132,7 +164,7 @@ type routeBridge struct {
 func attachRouteBridge(ctx context.Context, client *bess.Client, spec routeBridgeSpec, log *slog.Logger) (*routeBridge, error) {
 	b, err := spec.attach(ctx, client, log)
 	if err != nil {
-		return nil, fmt.Errorf("-route-bridge: %w", err)
+		return nil, fmt.Errorf("-route-bridge, domain %d: %w", spec.cfg.Domain, err)
 	}
 	return &routeBridge{spec: spec, client: client, log: log, done: make(chan struct{}), current: b}, nil
 }
@@ -175,7 +207,7 @@ func (r *routeBridge) run(ctx context.Context, b *routebridge.Bridge) {
 		r.mu.Lock()
 		r.current = nil // not synced until a replacement has synced
 		r.mu.Unlock()
-		r.log.Error("route bridge stopped; starting again", "error", err, "after", backoff)
+		r.log.Error("route bridge stopped; starting again", "domain", r.spec.cfg.Domain, "error", err, "after", backoff)
 		for {
 			select {
 			case <-ctx.Done():
@@ -190,7 +222,7 @@ func (r *routeBridge) run(ctx context.Context, b *routebridge.Bridge) {
 				r.mu.Unlock()
 				break
 			}
-			r.log.Error("route bridge attach failed", "error", err, "retry_after", backoff)
+			r.log.Error("route bridge attach failed", "domain", r.spec.cfg.Domain, "error", err, "retry_after", backoff)
 		}
 	}
 }

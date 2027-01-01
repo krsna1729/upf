@@ -7,8 +7,9 @@
   route-bridge.py manifest <applied> <graph> <out>  the applied graph (its workers placed)
                                                     with only the resources <graph> lists,
                                                     as an operator's manifest has them
-  route-bridge.py routes <tables> <first> <last>    stdin: `bessctl get -o json`;
-                                                    domain 1 as prefix=gateway@interface,
+  route-bridge.py routes <tables> <first> <last> <domain>
+                                                    stdin: `bessctl get -o json`;
+                                                    the domain as prefix=gateway@interface,
                                                     joined by + for a group's members
                                                     (prefix=static<id> for the graph's),
                                                     and orphan<id> or orphangroup<id> for
@@ -85,27 +86,27 @@ def owned(tables, first, last):
     bound = {e['key']['id']: e['value'] for e in r.get(tables + 'neighbors', [])
              if first <= e['key']['id'] <= last}
     groups = {e['key']['id']: e['value']['member_ids'] for e in r.get(tables + 'groups', [])}
-    return r, bound, groups, lambda e: e['key'].get('domain', 0) == 1 and (
+    return r, bound, groups, lambda e: (
         e['value'].get('next_hop_id', 0) in bound or e['value'].get('group_id', 0) in groups)
 
 
-def routes(tables, first, last):
+def routes(tables, first, last, domain):
     r, bound, groups, mine = owned(tables, first, last)
     out, named, used = [], set(), set()
     for e in r.get(tables + 'routes', []):
         k, v = e['key'], e['value']
-        if k.get('domain', 0) != 1:
-            continue
         hop = v.get('next_hop_id', 0)
         prefix = '%s/%d' % (k.get('ipv4') or k.get('ipv6'), k.get('prefix_length', 0))
         if mine(e):
             hops = groups.get(v.get('group_id', 0), [hop])
-            out.append('%s=%s' % (prefix, '+'.join(
-                '%s@%d' % (b.get('ipv4') or b.get('ipv6'), b.get('interface_id', 0)) for b in (bound[h] for h in hops))))
+            text = '+'.join('%s@%d' % (b.get('ipv4') or b.get('ipv6'), b.get('interface_id', 0))
+                            for b in (bound[h] for h in hops))
             named.update(hops)
             used.add(v.get('group_id', 0))
         else:
-            out.append('%s=static%d' % (prefix, hop))
+            text = 'static%d' % hop
+        if k.get('domain', 0) == int(domain):
+            out.append(prefix + '=' + text)
     out += ['orphan%d' % i for i in sorted(set(bound) - named)]
     out += ['orphangroup%d' % i for i in sorted(set(groups) - used)]
     print(' '.join(sorted(out)))

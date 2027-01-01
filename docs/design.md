@@ -1747,7 +1747,7 @@ it. Unresolved neighbors fail closed in the UPF graph.
   provides the FIB, not a RIB. `rt_transport/routes` is static graph
   configuration unless an operator enables the optional route bridge
   (`upfd -route-bridge`, or BESS's `routebridge` command), which mirrors Linux
-  unicast routes (FRR, BIRD or the kernel) into one router domain; see
+  unicast routes (FRR, BIRD or the kernel) into one router domain per bridge; see
   [route bridge](route-bridge.md). PFCP still does not update transport
   routes.
 - No automatic connected or local route is derived from a Vif. The deployment

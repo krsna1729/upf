@@ -45,3 +45,29 @@ func TestRouteBridgeSpec(t *testing.T) {
 		}
 	}
 }
+
+func TestRouteBridgesOnOneRouterDoNotOverlap(t *testing.T) {
+	const n3 = "module=upf,router=transport,domain=1,ids=1024-1099,groups=1-4,iface=n3:1"
+	specs, err := parseRouteBridges(entryList{n3,
+		"module=upf,router=transport,domain=2,ids=1100-1199,groups=5-8,iface=n9:2",
+		"module=upf,router=inner,domain=0,ids=1024-1099,groups=1-4,iface=n6:1", // a router of its own
+		"module=rt_transport,domain=1,ids=1024-1099,groups=1-4,iface=n3:1",     // another module
+	})
+	if err != nil || len(specs) != 4 {
+		t.Fatalf("%d bridges, %v", len(specs), err)
+	}
+	for name, second := range map[string]string{
+		"one domain":  "module=upf,router=transport,domain=1,ids=1100-1199,iface=n9:2",
+		"one id":      "module=upf,router=transport,domain=2,ids=1099-1199,iface=n9:2",
+		"ids inside":  "module=upf,router=transport,domain=2,ids=1030-1040,iface=n9:2",
+		"one group":   "module=upf,router=transport,domain=2,ids=1100-1199,groups=4-5,iface=n9:2",
+		"a bad entry": "module=upf",
+	} {
+		if _, err := parseRouteBridges(entryList{n3, second}); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if _, err := parseRouteBridges(entryList{second, n3}); err == nil {
+			t.Errorf("%s, the other way round: accepted", name)
+		}
+	}
+}

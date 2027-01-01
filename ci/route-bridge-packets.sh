@@ -79,16 +79,18 @@ link() { # link <name> <MAC> <address>...
 link n3 02:00:00:00:03:01 192.0.2.1/24 2001:db8:1::1/64
 link n6 02:00:00:00:06:01 192.0.2.2/24
 
-for RUN in "appliance transport" "appliance inner" "session-major transport" "session-major inner"; do
-  read -r graph side <<<"$RUN"
+# One bridge on the graph as shipped, then one for each router in one upfd.
+for RUN in "appliance transport" "appliance inner transport" "session-major transport" "session-major inner transport"; do
+  read -r graph sides <<<"$RUN"
   bessd_start "$WORK/bessd.log" "$WORK/bessd.pid" || exit 1
   bessd_wait 60 0.5 || { tail -20 "$WORK/bessd.log" >&2; exit 1; }
-  python3 ci/route-bridge-packets.py render "deploy/$graph.yaml" "$side" "$WORK/em" "$WORK/graph.yaml"
+  python3 ci/route-bridge-packets.py render "deploy/$graph.yaml" "${sides%% *}" "$WORK/em" "$WORK/graph.yaml"
   bessd_apply "$WORK/graph.yaml"
-  if [ "$side" = transport ]; then bridge=domain=1,iface=rn3:1; else bridge=domain=0,iface=rn6:1; fi
+  bridges=(-route-bridge "module=upf,router=transport,ids=1024-1100,domain=1,iface=rn3:1")
+  [ "$sides" = transport ] || bridges+=(-route-bridge "module=upf,router=inner,ids=1024-1100,domain=0,iface=rn6:1")
   "$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "$SERVER" -gtpu-path-monitor off \
     -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1,ipv6=2001:db8:1::1" \
-    -route-bridge "module=upf,router=$side,ids=1024-1100,$bridge" >"$WORK/upfd.log" 2>&1 &
+    "${bridges[@]}" >"$WORK/upfd.log" 2>&1 &
   UPFD_PID=$!
   for _ in $(seq 1 100); do grep -q 'n4 listening' "$WORK/upfd.log" && break; sleep 0.1; done
   "$WORK/n4bench" -upf "127.0.0.1:$N4_PORT" -mode establish -sessions 2 -workers 1 -fteid 0x1000 \
@@ -97,7 +99,7 @@ for RUN in "appliance transport" "appliance inner" "session-major transport" "se
   for _ in $(seq 1 100); do grep -q '^holding the association' "$WORK/n4bench.log" && break; sleep 0.1; done
   grep -q '^holding the association' "$WORK/n4bench.log" || { echo "no sessions" >&2; exit 1; }
   echo "=== $RUN"
-  python3 ci/route-bridge-packets.py run "$side" "$HOST_PID"
+  for side in $sides; do python3 ci/route-bridge-packets.py run "$side" "$HOST_PID"; done
   stop "$N4BENCH_PID"
   N4BENCH_PID=""
   stop "$UPFD_PID"
@@ -105,5 +107,5 @@ for RUN in "appliance transport" "appliance inner" "session-major transport" "se
   check_clean_shutdown "$BESSD_PID"
   BESSD_PID=""
 done
-echo "route-bridge-packets: ok: both appliances, transport and inner"
+echo "route-bridge-packets: ok: both appliances, transport, and inner with transport"
 rm -rf "$WORK"

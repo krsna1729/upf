@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/krsna1729/bess/sdk/go/routebridge"
 	"github.com/krsna1729/upf/internal/session"
 )
 
@@ -57,12 +58,12 @@ type peerState interface {
 //	upf_pfcp_associated                a CP function is associated (1) or not (0)
 //	upf_pfcp_peer_info{node_id,address}  the associated CP function, if any
 //	upf_route_bridge_{synced,linux_routes,installed,routes,neighbors,groups,collisions,starved,quarantined}
-//	                                   the -route-bridge mirror, when there is one
+//	                                   each -route-bridge mirror, by module, router and domain
 //
 // A session is a cache of what the SMF asked for, so these are the SMF's own
 // view of this node rather than the dataplane's; the usage a report carries is
 // the graph's, and `ci/bench-n4.sh` measures the wire.
-func metricsHandler(sessions *session.Compiler, pfcp peerState, reports *reportStats, heap *heapGauge, admission *heapAdmissionRecovery, routes *routeBridge) http.Handler {
+func metricsHandler(sessions *session.Compiler, pfcp peerState, reports *reportStats, heap *heapGauge, admission *heapAdmissionRecovery, routes []*routeBridge) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var b strings.Builder
 		stats := sessions.Stats()
@@ -238,31 +239,7 @@ func metricsHandler(sessions *session.Compiler, pfcp peerState, reports *reportS
 			}
 		}
 
-		if routes != nil {
-			s, ready := routes.status()
-			synced := 0
-			if ready && s.LastError == "" {
-				synced = 1
-			}
-			for _, m := range []struct {
-				name, help string
-				value      int
-			}{
-				{"synced", "1 once the first Linux table is installed and the last update succeeded, else 0.", synced},
-				{"linux_routes", "Routes held from the mirrored Linux table.", s.LinuxRoutes},
-				{"installed", "Prefixes the bridge asks the router for.", s.Installed},
-				{"routes", "Owned routes the router confirmed.", s.Router.Routes},
-				{"neighbors", "Owned neighbor bindings the router confirmed.", s.Router.Neighbors},
-				{"groups", "Owned next-hop groups the router confirmed.", s.Router.Groups},
-				{"starved", "Routes left as they were: no free next-hop id, group id or resolver entry.", s.Router.Starved},
-				{"collisions", "Linux routes withheld: a route the bridge does not own holds the key.", len(s.Router.Collisions)},
-				{"quarantined", "Next-hop and group ids of an unresolved transaction, never reused.", s.Router.Quarantined},
-			} {
-				fmt.Fprintf(&b, "# HELP upf_route_bridge_%s %s\n", m.name, m.help)
-				fmt.Fprintf(&b, "# TYPE upf_route_bridge_%s gauge\n", m.name)
-				fmt.Fprintf(&b, "upf_route_bridge_%s %d\n", m.name, m.value)
-			}
-		}
+		writeRouteBridges(&b, routes)
 
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		if _, err := w.Write([]byte(b.String())); err != nil {
@@ -289,4 +266,45 @@ func metricsServer(addr string, handler http.Handler) (*http.Server, net.Listene
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 	}, ln, nil
+}
+
+// writeRouteBridges is every bridge's state, one series per bridge.
+func writeRouteBridges(b *strings.Builder, routes []*routeBridge) {
+	type state struct {
+		labels string
+		synced int
+		routebridge.Status
+	}
+	states := make([]state, 0, len(routes))
+	for _, r := range routes {
+		s, ready := r.status()
+		st := state{Status: s, labels: fmt.Sprintf("module=%q,router=%q,domain=\"%d\"",
+			r.spec.module, string(r.spec.side), r.spec.cfg.Domain)}
+		if ready && s.LastError == "" {
+			st.synced = 1
+		}
+		states = append(states, st)
+	}
+	if len(states) == 0 {
+		return
+	}
+	for _, m := range []struct {
+		name, help string
+		value      func(state) int
+	}{
+		{"synced", "1 once the first Linux table is installed and the last update succeeded, else 0.", func(s state) int { return s.synced }},
+		{"linux_routes", "Routes held from the mirrored Linux table.", func(s state) int { return s.LinuxRoutes }},
+		{"installed", "Prefixes the bridge asks the router for.", func(s state) int { return s.Installed }},
+		{"routes", "Owned routes the router confirmed.", func(s state) int { return s.Router.Routes }},
+		{"neighbors", "Owned neighbor bindings the router confirmed.", func(s state) int { return s.Router.Neighbors }},
+		{"groups", "Owned next-hop groups the router confirmed.", func(s state) int { return s.Router.Groups }},
+		{"starved", "Routes left as they were: no free next-hop id, group id or resolver entry.", func(s state) int { return s.Router.Starved }},
+		{"collisions", "Linux routes withheld: a route the bridge does not own holds the key.", func(s state) int { return len(s.Router.Collisions) }},
+		{"quarantined", "Next-hop and group ids of an unresolved transaction, never reused.", func(s state) int { return s.Router.Quarantined }},
+	} {
+		fmt.Fprintf(b, "# HELP upf_route_bridge_%s %s\n# TYPE upf_route_bridge_%s gauge\n", m.name, m.help, m.name)
+		for _, s := range states {
+			fmt.Fprintf(b, "upf_route_bridge_%s{%s} %d\n", m.name, s.labels, m.value(s))
+		}
+	}
 }
