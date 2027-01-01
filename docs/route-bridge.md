@@ -57,27 +57,32 @@ transport router (N3 and N9):
 upfd -bess ... -route-bridge module=upf,router=transport,domain=1,ids=1024-2047,iface=n3:1
 ```
 
-Domain 1 and interface 1 are N3 there, 2 and 2 are N9; `n3` is the Linux
-interface that holds the N3 address. One bridge writes one domain. Without a
-Linux route the graph's own default gateway is used.
+Domain 1 and interface 1 are N3 there, domain 2 and interface 2 are N9; `n3` is
+the Linux interface that holds the N3 address. upfd runs one bridge and a bridge
+writes one domain: mirror N3 or N9, and leave the other to the graph's own
+default gateway, which is also used where Linux has no route.
 
 The inner router (N6) selects by next-hop id in those graphs, so it has no
 routes to write. To use it, set in the module's argument
 
 ```yaml
-router: {route_by_destination: true, max_ipv4_routes: 1024}   # max_ipv6_routes for IPv6
+router: {route_by_destination: true, max_ipv4_routes: 1024, max_ipv6_routes: 1024}
 ```
 
-and give it the graph's own routes, here N6 through hop 1 and the UE pool to the
-N3 tunnels:
+and give it the graph's own routes, for both families: N6 through hop 1, and
+your UE pools to the N3 tunnels through hop 2. A family without its
+`max_*_routes` or its routes is dropped (`no_next_hop`, `get_drops`).
 
 ```yaml
 upf/routes:
   - {key: {ipv4: '0.0.0.0', prefix_length: 0}, value: {next_hop_id: 1}}
+  - {key: {ipv6: '::', prefix_length: 0}, value: {next_hop_id: 1}}
   - {key: {ipv4: '10.45.0.0', prefix_length: 16}, value: {next_hop_id: 2}}
+  - {key: {ipv6: '2001:db8:45::', prefix_length: 48}, value: {next_hop_id: 2}}
 ```
 
-Then `router=inner,domain=0,ids=1024-2047,iface=n6:1`.
+Then `router=inner,domain=0,ids=1024-2047,iface=n6:1`. With this setting upfd
+refuses a rule that forwards into another network instance.
 
 ## Keep the graph out of its way
 

@@ -41,12 +41,14 @@ def render(graph, side, marker, out):
             p['arg'] = {'vdev': 'net_af_packet%d,iface=r%s,qpairs=1' % (p['arg']['port_id'], p['name'])}
         else:
             p['arg']['path'] = p['arg']['path'].replace('/tmp/upf-end-marker.sock', marker)
-    if side == 'inner':
+    if side == 'inner':  # as docs/route-bridge.md, "On an appliance"
         (upf,) = [m for m in g['modules'] if m['name'] == 'upf']
-        upf['arg']['router'] = {'route_by_destination': True, 'max_ipv4_routes': 16}
+        upf['arg']['router'] = {'route_by_destination': True, 'max_ipv4_routes': 1024, 'max_ipv6_routes': 1024}
         g['resources']['upf/routes'] = [
             {'key': {'ipv4': '0.0.0.0', 'prefix_length': 0}, 'value': {'next_hop_id': 1}},
-            {'key': {'ipv4': '10.45.0.0', 'prefix_length': 16}, 'value': {'next_hop_id': 2}}]
+            {'key': {'ipv6': '::', 'prefix_length': 0}, 'value': {'next_hop_id': 1}},
+            {'key': {'ipv4': '10.45.0.0', 'prefix_length': 16}, 'value': {'next_hop_id': 2}},
+            {'key': {'ipv6': '2001:db8:45::', 'prefix_length': 48}, 'value': {'next_hop_id': 2}}]
     with open(out, 'w') as f:
         yaml.safe_dump(g, f, sort_keys=False)
 
@@ -85,7 +87,6 @@ class Gateways:
             s.bind(('h' + name, 0))
             s.setblocking(False)
         os.setns(own, os.CLONE_NEWNET)
-        self.ours = mac(N3_MAC if self.link == 'n3' else N6_MAC)
         self.at, self.name = {}, {}  # address -> MAC, MAC -> gateway
         for v, (_, gateways) in self.routes.items():
             for i, (name, addr) in enumerate(gateways.items()):
@@ -162,9 +163,12 @@ class Gateways:
         return None
 
     def change(self, verb, gateway=None):
-        for v, (prefix, gateways) in self.routes.items():
-            subprocess.check_call(['ip', f'-{v}', 'route', verb, prefix] +
-                                  (['via', gateways[gateway], 'dev', 'r' + self.link] if gateway else []))
+        """Changes the route of each family while packets go on."""
+        running = [subprocess.Popen(['ip', f'-{v}', 'route', verb, prefix] +
+                                    (['via', gateways[gateway], 'dev', 'r' + self.link] if gateway else []))
+                   for v, (prefix, gateways) in self.routes.items()]
+        if not self.pump(5, lambda: all(p.poll() is not None for p in running)) or any(p.returncode for p in running):
+            sys.exit(f'FAIL: ip route {verb} {gateway or ""}')
 
     def case(self, what, want, change=(), delay=0.0, settle=6.0):
         """Traffic across one change. `want` is the gateways in order; no packet
@@ -187,7 +191,7 @@ class Gateways:
             path = [g[0][0] for _, g in seen if g]
             hops = [h for i, h in enumerate(path) if i == 0 or path[i - 1] != h]
             moved = next((t - begun for t, g in seen if g and g[0][0] == want[-1]), float('inf')) if change else 0
-            ok = not lost and not extra and hops == list(want) and (not change or delay <= moved + 0.005 <= delay + 1)
+            ok = len(seen) >= 300 and not lost and not extra and hops == list(want) and (not change or delay <= moved + 0.005 <= delay + 1)
             good &= ok
             text = f'{what}: IPv{v}: {len(seen)} packets, {lost} lost, {extra} repeated, gateways {" ".join(hops)}'
             if change:
@@ -211,9 +215,11 @@ class Gateways:
         self.next = time.monotonic()
         for v in self.routes:
             seen = [(t, self.got.get(n, [])) for n, (w, t) in enumerate(self.sent[first:], first) if w == v]
+            # Packets before the last one to the old gateway all arrived.
             until = max((t - begun for t, g in seen if g and g[0][0] == 'b'), default=0)
-            held = all(g for t, g in seen if t - begun < 1.8)
-            silent = not any(g for t, g in seen if begun + 2.6 < t < again)
+            held = all(g for t, g in seen if t - begun < until)
+            after = [g for t, g in seen if begun + 2.6 < t < again]
+            silent = len(after) >= 300 and not any(after)
             ok = back and held and silent and 1.8 <= until <= 2.6
             print(('ok: ' if ok else 'FAIL: ') + f'a gateway that does not answer: IPv{v}: the old one is used for '
                   f'{until:.2f} s more, then none until the route names one that answers', flush=True)
