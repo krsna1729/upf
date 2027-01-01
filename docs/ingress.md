@@ -94,7 +94,8 @@ addresses must agree with these mappings and with the Router resolver
 interfaces.
 
 For an incoming F-TEID, the compiler selects an endpoint using the PDR's source
-interface, instance, and requested address families. Config order is the
+interface, instance, and requested address families. A mapping that names the
+instance goes before one that serves all of them; then config order is the
 CHOOSE preference. A pinned F-TEID address must match the configured local
 address. For CHOOSE, PDRs in one session that reuse a CHID share one allocated
 TEID and endpoint; distinct CHIDs can allocate independently. The compiler

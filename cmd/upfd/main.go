@@ -67,7 +67,7 @@ func run() error {
 	bessTLSKey := flag.String("bess-tls-key", "", "PEM private key for -bess-tls-cert")
 	var fteidAddresses entryList
 	flag.Var(&fteidAddresses, "fteid-address",
-		"repeatable endpoint=<id>,reference=<n3|n9>,transport-domain=<id>,source=<access|core>,instance=<name>,ipv4=<addr>,ipv6=<addr>; config/environment entries are ';'-separated")
+		"repeatable endpoint=<id>,reference=<n3|n9>,transport-domain=<id>,source=<access|core>[,instance=<name>][,ipv4=<addr>][,ipv6=<addr>]; without instance it serves every -instances entry; config/environment entries are ';'-separated")
 	maxPDRs := flag.Uint("max-pdrs", 64,
 		"the most PDRs one session may hold: an establishment or a modification "+
 			"that would grow past it is refused; a drop PDR takes no action id, so "+
