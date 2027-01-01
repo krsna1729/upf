@@ -111,7 +111,7 @@ well. This is that interface: `iface=upf-n3:1`.
 BESS's `HostPunt` module takes what the graph would drop. It picks the interface by
 MAC and address, and the first rule that matches decides: a drop, or a packet rate
 for that interface. So the rules do what the classifier, the queues and the rate
-limits do on an appliance. BESS makes the Linux interface itself, a TAP; give it its
+limits do on an appliance, and the notes above on BGP's source address hold here too. BESS makes the Linux interface itself, a TAP; give it its
 addresses once `bessd` runs:
 
 ```sh
@@ -135,9 +135,10 @@ modules:
         - {name: arp, ethertype: 0x0806, packets_per_second: 500}
         - {name: nd, protocol: 58, hop_limit: 255, packets_per_second: 500}
         - {name: bfd, protocol: 17, dst_port: 3784, hop_limit: 255, packets_per_second: 1000}
-        - {name: bgp_in, protocol: 6, dst_port: 179, packets_per_second: 2000}
-        - {name: bgp_out, protocol: 6, src_port: 179, packets_per_second: 2000}
-        - {name: rest, packets_per_second: 1000}
+        - {name: bgp_in, protocol: 6, dst_port: 179, source: 192.0.2.0/24, packets_per_second: 2000}
+        - {name: bgp_out, protocol: 6, src_port: 179, source: 192.0.2.0/24, packets_per_second: 2000}
+        # ... the same two for each other subnet on the wire: 2001:db8:1::/64, and N9's
+        - {name: rest, packets_per_second: 1000, burst: 512}
   - {name: lx_n3_out, mclass: PortOut, arg: {port: lx_n3}}
   - {name: lx_n3_in, mclass: PortInc, arg: {port: lx_n3}}
 connections:
@@ -147,7 +148,9 @@ connections:
 
 N9 gets a port the same way. N6 gets a `HostPunt` of its own, `punt_n6`, without the
 first three rules: no GTP-U arrives there. **Keep those three on N3 and N9**, and
-first: without them GTP-U of no session goes to Linux.
+first: without them malformed and broadcast GTP-U, and fragments that may hide it,
+go to Linux. **Keep `source` on the BGP rules**: all senders share a rule's rate, and
+without it a flood at port 179 from anywhere takes the peer's.
 
 Then connect what `deploy/upf.yaml` drops:
 
@@ -156,13 +159,45 @@ Then connect what `deploy/upf.yaml` drops:
 | `decap0` gate 4 | `punt_n3` | what is not GTP-U |
 | `pdr_dl` gate 1, with `default_gate: 1` | `punt_n6` | what no PDR matches |
 | `vif_n3n9`, `vif_n6` gate 0, instead of `sink_other` | `punt_n3`, `punt_n6` | multicast and broadcast |
-| `n3_arp_opcode`, `n3_nd_type`, `n6_nd_type` gate 0, instead of `sink_other` | `punt_n3`, `punt_n6` | requests no responder answered |
-| `rt_transport`, `rt` gate 10, with `copy_neighbor_reply_gate: 10` and `punt_neighbor_gate: 10` | `punt_n3`, `punt_n6` | ARP and ND from neighbors |
+| `n3_nd_type`, `n6_nd_type` gate 0, instead of `sink_other` | `punt_n3`, `punt_n6` | solicitations no responder answered |
+| `rt_transport`, `rt` gate 10, with `copy_neighbor_reply_gate: 10` | `punt_n3`, `punt_n6` | a copy of ARP and ND replies |
+| `rt`, with `punt_neighbor_gate: 10` too | `punt_n6` | ARP requests on N6 that announce a neighbor |
 
 `ci/linux-handoff.py` (`graph_upf`) makes these changes. Left out, the graph drops
 as before. `n3_arp_sender_sort/rules` hold the UPF's own IPv4 addresses, and
 `arp_n6/entries` N6's: change them with the interfaces. `bessctl metrics` has what
 each rule handed over, limited and dropped.
+
+## Announce the UE pool with FRR
+
+With the handoff on N6, FRR in Linux can tell the router there where the UEs are. With
+the addresses of `ci/linux-handoff.py`, and the router's AS 65002:
+
+```
+bfd
+ profile fast
+  transmit-interval 100
+  receive-interval 100
+router bgp 65001
+ no bgp ebgp-requires-policy
+ no bgp network import-check
+ neighbor 198.51.100.2 remote-as 65002
+ neighbor 198.51.100.2 bfd profile fast
+ address-family ipv4 unicast
+  network 10.45.0.0/16
+```
+
+- `no bgp network import-check`: Linux has no route to the pool, BESS has the sessions.
+- `no bgp ebgp-requires-policy` accepts and announces everything. In production keep
+  the policy, and announce the pool alone.
+- [The route bridge](route-bridge.md) gives the UPF the routes FRR learns.
+- When a neighbor or link fails, what is sent to it is lost until BFD sees it: about
+  three intervals, 300 to 400 ms here.
+- FRR does not know whether `upfd` runs or the N3 side works: it announces the pool
+  while its own session is up.
+
+BESS's `live_routing_host_frr` runs FRR this way on a plain BESS router. It has not
+been run on the UPF.
 
 ## Limits
 
@@ -173,7 +208,8 @@ each rule handed over, limited and dropped.
 - On the graph UPF, a tunnelled or 5G VN packet that no downlink PDR matches keeps
   the MAC it came to, so `punt_n6` drops it. This is from reading the code.
 - Not tested: a routing daemon (the test opens TCP to port 179 and sends BFD
-  packets itself), a VLAN interface (the frame is handed over without its tag),
+  packets itself), a VLAN interface (on the graph, broadcast and multicast on a VLAN do not
+  arrive: `HostPunt` drops tagged frames),
   more than one worker, a physical NIC, an empty packet pool, and a 5G VN packet
   for the N6 address (it is dropped, by reading the code).
 

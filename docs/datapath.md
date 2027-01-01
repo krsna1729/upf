@@ -545,7 +545,8 @@ false for ordinary IPv4 and unfragmented IPv6 frames.
 key, and performs one batched exact lookup. A hit decapsulates an IPv4/IPv6
 inner packet. A miss or pending reservation leaves a valid G-PDU on gate 2;
 parser-classified control also leaves on gate 2. Malformed outer/GTP-U
-packets and non-IP inner payloads drop. The responder is connected to gate 2;
+packets leave on gate 4, which the shipped graph does not connect, so they drop;
+so do non-IP inner payloads. The responder is connected to gate 2;
 there is no default TEID rule.
 
 The module reads the tagged `endpoint_id` and writes `fteid_context` (BE32, the

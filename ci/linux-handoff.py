@@ -112,15 +112,18 @@ def graph_upf(g, args, bad):
     rules = [{'name': 'arp', 'ethertype': 0x0806, 'packets_per_second': 500},
              {'name': 'nd', 'protocol': 58, 'hop_limit': 255, 'packets_per_second': 500},
              {'name': 'bfd', 'protocol': 17, 'dst_port': 3784, 'hop_limit': 255, 'packets_per_second': 1000},
-             {'name': 'bgp_in', 'protocol': 6, 'dst_port': 179, 'packets_per_second': 2000},
-             {'name': 'bgp_out', 'protocol': 6, 'src_port': 179, 'packets_per_second': 2000},
              {'name': 'rest', 'packets_per_second': RATE // 2, 'burst': QUEUE}]
+
+    def bgp(names):  # from the link's own subnets, or a flood from anywhere takes the peer's room
+        nets = [str(ipaddress.ip_interface(f'{a}/{64 if ":" in a else 24}').network) for n in names for a in LINKS[n][2]]
+        return [{'name': f'bgp_{way}_{i}', 'protocol': 6, port: 179, 'source': net, 'packets_per_second': 2000}
+                for i, net in enumerate(nets) for way, port in (('in', 'dst_port'), ('out', 'src_port'))]
     for wire, names in (('n3', ('n3', 'n9')), ('n6', ('n6',))):
         punt = 'punt_' + wire
         g['modules'].append({'name': punt, 'mclass': 'HostPunt', 'arg': {
             'interfaces': [{'mac_addr': LINKS[n][1], 'addresses': list(LINKS[n][2]), 'gate': k}
                            for k, n in enumerate(names)],
-            'rules': (gtpu if wire == 'n3' else []) + rules}})
+            'rules': (gtpu if wire == 'n3' else []) + bgp(names) + rules}})
         for k, n in enumerate(names):
             g['ports'].append({'name': 'lx_' + n, 'driver': 'PMDPort', 'num_rx_queues': 1,
                                'arg': {'vdev': f'net_tap{GATES[n]},iface=upf-{n},mac={LINKS[n][1]}'}})
@@ -129,14 +132,14 @@ def graph_upf(g, args, bad):
             g['connections'] += [{'upstream': punt, 'ogate': k, 'downstream': f'lx_{n}_out'},
                                  {'upstream': f'lx_{n}_in', 'downstream': wire + '_out'}]
     # Every frame that missed: its MAC, GTP-U or the PDRs; and what no responder answered.
-    for module, wire in (('vif_n3n9', 'n3'), ('n3_arp_opcode', 'n3'), ('n3_nd_type', 'n3'),
-                         ('vif_n6', 'n6'), ('n6_nd_type', 'n6')):
+    for module, wire in (('vif_n3n9', 'n3'), ('n3_nd_type', 'n3'), ('vif_n6', 'n6'), ('n6_nd_type', 'n6')):
         (c,) = [c for c in g['connections'] if c['upstream'] == module and not c.get('ogate')]
         c['downstream'] = 'punt_' + wire
     args['pdr_dl']['default_gate'] = 1
     # A Router takes the replies its resolver needs: Linux gets a copy.
-    for router in ('rt', 'rt_transport'):
-        args[router].update(copy_neighbor_reply_gate=10, punt_neighbor_gate=10)
+    # Only N6's gets requests: N3's are sorted out before it.
+    args['rt_transport']['copy_neighbor_reply_gate'] = 10
+    args['rt'].update(copy_neighbor_reply_gate=10, punt_neighbor_gate=10)
     g['connections'] += [{'upstream': 'decap0', 'ogate': 4, 'downstream': 'punt_n3'},
                          {'upstream': 'pdr_dl', 'ogate': 1, 'downstream': 'punt_n6'},
                          {'upstream': 'rt', 'ogate': 10, 'downstream': 'punt_n6'},
@@ -328,6 +331,10 @@ def run(pid):
         kind = {0: b'\x08\x06', 4: b'\x08\0', 6: b'\x86\xdd'}[l3[0] >> 4]
         wires[wire].send(to + router + kind + l3)
 
+    def tagged(wire, to, l3):
+        """On VLAN 100, which no interface has."""
+        wires[wire].send(to + router + b'\x81\0\0\x64' + {0: b'\x08\x06', 4: b'\x08\0'}[l3[0] >> 4] + l3)
+
     def arp(opcode, to, target):
         return b'\0\x01\x08\0\x06\x04' + struct.pack('!H', opcode) + router + \
             socket.inet_aton('198.51.100.66') + to + socket.inet_aton(target) + MARK
@@ -379,6 +386,14 @@ def run(pid):
                 send(wire, to, part)
         if got := reached(0.2):
             fail(f'{what} reached Linux: {got}')
+    for what, wire, to, l3 in (
+            ('a packet for the N3 address', 'n3', n3, udp('192.0.2.2', '192.0.2.1', 9, 9, MARK)),
+            ('a packet for the N6 address', 'n6', n6, udp('198.51.100.2', '198.51.100.1', 9, 9, MARK)),
+            ('a multicast packet', 'n3', bytes.fromhex('01005e000005'), ip4('192.0.2.2', '224.0.0.5', 89, MARK, ttl=1)),
+            ('an ARP reply', 'n6', n6, arp(2, n6, '198.51.100.67'))):
+        tagged(wire, to, l3)
+        if got := reached(0.2):
+            fail(f'{what} on another VLAN reached Linux: {got}')
     send('n6', n6, udp(DN, '198.51.100.1', 1, 2152, MARK))  # N6 serves no GTP-U
     if (got := reached()) != {'n6': 1}:
         fail(f'a packet for the N6 address reached {got}')
@@ -405,6 +420,19 @@ def run(pid):
         drain(t)
     print('ok: no GTP-U, fragment of UDP on N3, or packet for another address reaches Linux', flush=True)
 
+    # BGP packets from elsewhere, which a router passed on, take no room of the peer's.
+    def bgp(src, mark, hops):
+        return ip4(src, '192.0.2.1', 6, struct.pack('!HHIIBBHHH', 50000, 179, 1, 1, 5 << 4, 16, 1024, 0, 0) + mark, ttl=hops)
+    for _ in range(60):
+        for _ in range(100):
+            send('n3', n3, bgp('10.66.0.9', MARK, 60))
+        send('n3', n3, bgp('192.0.2.2', MARK + b'p', 64))
+        time.sleep(0.005)
+    time.sleep(1)
+    got = [MARK + b'p' in f for f in drain(taps['n3']) if MARK in f]
+    if sum(got) != 60 or len(got) > 60 + QUEUE + RATE * 3:
+        fail(f'{sum(got)} of 60 BGP packets of the peer and {len(got) - sum(got)} of 6000 from elsewhere reached Linux')
+    print('ok: a flood at TCP 179 from off the link takes none of the peer\'s packets', flush=True)
     flood(send, taps, wires, n3, n6)
 
 

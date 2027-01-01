@@ -12,6 +12,8 @@
 #   - a BFD packet (UDP 3784) each way, its TTL still 255 (RFC 5881 5);
 #   - multicast reaches each interface of its wire, once;
 #   - GTP-U, its fragments and other hosts' packets never reach Linux;
+#   - nor does a frame on a VLAN no interface has;
+#   - BGP packets from off the link do not take the room of the peer's;
 #   - a punt gate that user traffic leaves by is refused;
 #   - a flood at the UPF's address reaches Linux at the graph's rate, and no
 #     user packet beside it is lost, repeated or changed, nor a BFD packet lost.
