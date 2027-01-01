@@ -13,6 +13,10 @@
                                                     (prefix=static<id> for the graph's),
                                                     and orphan<id> or orphangroup<id> for
                                                     each binding or group no route names
+  route-bridge.py neighbors                         stdin: a get_neighbors answer; its
+                                                    neighbors as address=state
+  route-bridge.py answer <socket> <address> <mac>   answers for address by ARP toward
+                                                    N3's mac, every 10 ms until killed
   route-bridge.py rest <tables> <first> <last>      stdin: the same; a digest of every
                                                     resource but the groups (all are the
                                                     bridge's) and the owned routes and
@@ -21,7 +25,9 @@
 
 import hashlib
 import json
+import socket
 import sys
+import time
 
 import yaml
 
@@ -44,6 +50,9 @@ def render(target, fixture, out):
         for iface, six in zip(transport, ('2001:db8:1::1/64', '2001:db8:9::1/64')):
             iface['addresses'] = [a for a in iface['addresses'] if ':' not in a] + [six]
         tables = upf['name'] + '/transport_'
+        # An inner binding, so that each router's neighbors can be told apart.
+        res.setdefault(upf['name'] + '/neighbors', []).append(
+            {'key': {'id': 9}, 'value': {'interface_id': 1, 'ipv4': '192.0.2.77'}})
     routes = res.setdefault(tables + 'routes', [])
     have = {(r['key'].get('ipv4') or r['key'].get('ipv6'), r['key'].get('domain', 0)) for r in routes}
     for family, addr in (('ipv4', '0.0.0.0'), ('ipv6', '::')):
@@ -102,6 +111,23 @@ def routes(tables, first, last):
     print(' '.join(sorted(out)))
 
 
+def neighbors():
+    print(' '.join(sorted('%s=%s' % (n.get('ipv4') or n.get('ipv6'), n['state'].rsplit('_', 1)[-1].lower())
+                          for n in json.load(sys.stdin).get('neighbors', []))))
+
+
+def answer(path, address, mac):
+    peer, us = bytes.fromhex('0200000000aa'), bytes.fromhex(mac.replace(':', ''))
+    frame = (us + peer + bytes.fromhex('0806' '0001' '0800' '0604' '0002') + peer + socket.inet_aton(address) +
+             us + socket.inet_aton('192.0.2.1')).ljust(60, b'\0')
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    s.connect(path)
+    s.recv(16)  # the port confirms
+    while True:
+        s.send(frame)
+        time.sleep(0.01)
+
+
 def rest(tables, first, last):
     r, bound, _, mine = owned(tables, first, last)
     kept = dict(r)
@@ -112,4 +138,5 @@ def rest(tables, first, last):
 
 
 if __name__ == '__main__':
-    {'render': render, 'manifest': authored, 'routes': routes, 'rest': rest}[sys.argv[1]](*sys.argv[2:5])
+    {'render': render, 'manifest': authored, 'routes': routes, 'neighbors': neighbors, 'answer': answer,
+     'rest': rest}[sys.argv[1]](*sys.argv[2:])

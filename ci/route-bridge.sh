@@ -8,6 +8,9 @@
 # and IPv6:
 #
 #   - routes via gateways on two interfaces are installed with their bindings;
+#   - a route keeps its old gateway while a new one does not answer, for about
+#     2 s, and moves at once to one that does (ARP, the appliances only; BESS
+#     tests its Router);
 #   - a replaced gateway moves, a deleted route falls back to the graph's own
 #     default, and a Linux default route never overwrites that default;
 #   - a multipath route is a group of its weighted gateways, a changed set is
@@ -47,9 +50,10 @@ telemetry=$WORK/dpdk/rte/dpdk_telemetry.v2 # sun_path holds 107 bytes
 PLUG=${PLUG:-$ROOT/datapath/build}
 GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
 BESSCTL=$STAGE/bin/bessctl
-BRIDGE_PID=""
+BRIDGE_PID="" ANSWER_PID=""
 cleanup() {
   local rc=$?
+  [ -z "$ANSWER_PID" ] || kill "$ANSWER_PID" 2>/dev/null || true
   if [ -n "$BRIDGE_PID" ]; then
     # A stopped child ignores SIGTERM until it is resumed.
     kill -CONT "$BRIDGE_PID" 2>/dev/null || true
@@ -82,6 +86,7 @@ ip addr add 2001:db8:9::1/64 dev d2 nodad
 OWN_FIRST=1024 OWN_LAST=1100
 snapshot() { "$BESSCTL" -s "$SERVER" get -o json 2>/dev/null; }
 routes() { snapshot | python3 ci/route-bridge.py routes "$TABLES" "$OWN_FIRST" "$OWN_LAST"; }
+neighbors() { "$BESSCTL" -s "$SERVER" action "$MODULE" "$1" | python3 ci/route-bridge.py neighbors; }
 rest() { snapshot | python3 ci/route-bridge.py rest "$TABLES" "$OWN_FIRST" "$OWN_LAST"; }
 expect() { # expect <what> <routes>: the router's domain 1, within 5 s
   local got want
@@ -169,7 +174,35 @@ for TARGET in graph appliance session-major; do
   start_bridge "$OWN_FIRST-$OWN_LAST"
   expect "IPv4 and IPv6 routes on two interfaces" \
     "$DEFAULTS 198.51.100.0/24=192.0.2.5@1 2001:db8:5::/48=2001:db8:1::5@1 203.0.113.0/24=192.0.2.4@2"
+  if [ -n "$SIDE" ]; then
+    python3 ci/route-bridge.py answer "$marker.relay" 192.0.2.8 02:00:00:00:00:02 &
+    ANSWER_PID=$!
+    ip route replace 198.51.100.0/24 via 192.0.2.8 dev d1
+    began=$(date +%s%N)
+    until [[ " $(routes) " == *" 198.51.100.0/24=192.0.2.8@1 "* ]]; do
+      [ $(($(date +%s%N) - began)) -lt 1900000000 ] || fail "a gateway that answers was waited for: $(neighbors get_transport_neighbors)"
+    done
+    took=$((($(date +%s%N) - began) / 1000000))
+    # A read that began late would see the end of a 2 s wait.
+    [ "$took" -lt 1900 ] || fail "a gateway that answers was used only after $took ms"
+    echo "ok: $TARGET: a gateway that answers is used after $took ms, bessctl's reads included"
+    # Nothing answers for the inner one: incomplete, or unreachable between attempts.
+    inner=$(neighbors get_neighbors) transport=$(neighbors get_transport_neighbors)
+    [[ " $inner" =~ \ 192\.0\.2\.77=(incomplete|unreachable) && $inner != *192.0.2.8=* ]] || fail "get_neighbors says '$inner'"
+    [[ " $transport " == *" 192.0.2.8=resolved "* && $transport != *192.0.2.77=* ]] ||
+      fail "get_transport_neighbors says '$transport'"
+    echo "ok: $TARGET: each router reports its own neighbors"
+    kill "$ANSWER_PID"
+    wait "$ANSWER_PID" 2>/dev/null || true
+    ANSWER_PID=""
+  fi
+  old=$(routes | tr ' ' '\n' | grep '^198.51.100.0/24=')
   ip route replace 198.51.100.0/24 via 192.0.2.6 dev d1
+  began=$(date +%s%N)
+  while [ $(($(date +%s%N) - began)) -lt 1200000000 ]; do
+    [[ " $(routes) " == *" $old "* ]] || fail "a gateway that does not answer was not waited for: $(routes)"
+  done
+  echo "ok: $TARGET: a route keeps its gateway while the new one does not answer"
   ip -6 route replace 2001:db8:5::/48 via 2001:db8:1::6 dev d1
   expect "replaced gateways" \
     "$DEFAULTS 198.51.100.0/24=192.0.2.6@1 2001:db8:5::/48=2001:db8:1::6@1 203.0.113.0/24=192.0.2.4@2"

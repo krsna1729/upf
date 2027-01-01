@@ -88,7 +88,7 @@ func TestTheAdapterAppliesTheApplianceDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.Prefix != "transport_" || got.Mode != router.Destination || got.MaxNextHops != 4096 || got.MaxDomains != 3 ||
-		got.MaxIPv4Routes != 64 || got.MaxIPv6Routes != 64 || got.MaxNeighbors != 1024 ||
+		got.MaxIPv4Routes != 64 || got.MaxIPv6Routes != 64 || got.MaxNeighbors != 1024 || got.NeighborAction != "get_transport_neighbors" ||
 		fmt.Sprint(got.Interfaces) != "map[1:[192.0.2.1/24 2001:db8:1::1/64] 2:[192.0.2.3/24]]" {
 		t.Fatalf("transport %+v", got)
 	}
@@ -96,7 +96,7 @@ func TestTheAdapterAppliesTheApplianceDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if inner.Prefix != "" || inner.Mode != router.NextHop || inner.MaxDomains != 1 || inner.MaxIPv4Routes != 0 ||
+	if inner.Prefix != "" || inner.Mode != router.NextHop || inner.MaxDomains != 1 || inner.MaxIPv4Routes != 0 || inner.NeighborAction != "get_neighbors" ||
 		fmt.Sprint(inner.Interfaces) != "map[1:[192.0.2.2/24]]" {
 		t.Fatalf("inner %+v", inner)
 	}

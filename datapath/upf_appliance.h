@@ -171,6 +171,8 @@ class UpfAppliance : public Module {
   CommandResponse CommandClearStatus(const bess::pb::PacketStoreCommandClearArg &);
   CommandResponse CommandSelfTest(const bess::pb::EmptyArg &);
   CommandResponse CommandGetDrops(const bess::pb::EmptyArg &);
+  CommandResponse CommandGetNeighbors(const bess::pb::EmptyArg &);
+  CommandResponse CommandGetTransportNeighbors(const bess::pb::EmptyArg &);
 
  protected:
   explicit UpfAppliance(bool session_layout);
