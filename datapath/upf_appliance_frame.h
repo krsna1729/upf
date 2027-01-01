@@ -71,6 +71,13 @@ inline bool IsForOwnStack(std::span<const uint8_t> frame, size_t total, std::spa
       ? std::memcmp(dst, ipv4.data(), 4) == 0
       : std::memcmp(dst, ipv6.data(), 16) == 0 || (dst[0] == 0xfe && (dst[1] & 0xc0) == 0x80);
 }
+// Whether an ARP frame tells its receivers the sender's MAC without asking them:
+// a reply, or a gratuitous request (RFC 5227 2.3), which asks for its own sender.
+inline bool IsArpAnnouncement(std::span<const uint8_t> frame) noexcept {
+  if (frame.size() < 42 || upf::datapath::GetWire16(frame.data() + 12) != 0x0806) return false;
+  const uint16_t opcode = upf::datapath::GetWire16(frame.data() + 20);
+  return opcode == 2 || (opcode == 1 && std::memcmp(frame.data() + 28, frame.data() + 38, 4) == 0);
+}
 inline uint64_t UsageOctets(std::span<const uint8_t> frame, size_t total) noexcept {
   if (frame.size() < 14) return total;
   size_t l3 = 14;

@@ -115,6 +115,17 @@ TEST(ApplianceFrame, OwnStackTakesLocalTrafficAndNeverGtpu) {
   EXPECT_FALSE(for_stack(tcp, 2152));
   EXPECT_FALSE(for_stack(tcp, 0));
 
+  std::vector<uint8_t> arp(42);
+  arp[12] = 8; arp[13] = 6; arp[21] = 1;
+  arp[28] = arp[38] = 192; arp[31] = arp[41] = 2;
+  EXPECT_TRUE(IsArpAnnouncement(arp));  // a gratuitous request
+  arp[41] = 1;
+  EXPECT_FALSE(IsArpAnnouncement(arp));  // a request for another address
+  arp[21] = 2;
+  EXPECT_TRUE(IsArpAnnouncement(arp));  // a reply
+  EXPECT_FALSE(IsArpAnnouncement(std::span(arp).first(41)));
+  EXPECT_FALSE(IsArpAnnouncement(tcp));
+
   auto udp = Ipv4Frame();
   udp[23] = 17; udp[36] = 0x0e; udp[37] = 0xc8;  // BFD, 3784
   udp[38] = 0; udp[39] = 30;

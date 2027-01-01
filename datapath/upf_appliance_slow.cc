@@ -560,6 +560,7 @@ bool UpfAppliance::SlowIngress(Context *ctx, bess::PacketRef pkt, uint16_t ingre
     const auto *message = reinterpret_cast<const bess::utils::Arp *>(bytes.data() + sizeof(Ethernet));
     if (base->n6) {
       if (message->opcode.value() == bess::utils::Arp::kRequest) {
+        if (eth->dst_addr.bytes[0] & 1) PuntGroup(ctx, pkt, ingress, vlan);  // before the answer is written
         ArpCopy original; original.interface = base->id;
         std::memcpy(original.frame.data(), bytes.data(), original.frame.size());
         if (!side.arp.Push(original)) Count(Reason::kNeighborInputFull);

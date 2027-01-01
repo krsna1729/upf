@@ -225,13 +225,12 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
 
 [[gnu::noinline]] void UpfAppliance::PuntGroup(Context *ctx, bess::PacketRef p, uint16_t ingress, uint16_t vlan) {
   const auto bytes = Bytes(p);
-  // A request is answered here alone.
-  const bool arp_reply = bytes.size() >= 42 && gtpu::GetWire16(bytes.data() + 12) == 0x0806 &&
-      gtpu::GetWire16(bytes.data() + 20) == 2;
+  // Any other request is answered here alone.
+  const bool announced = upf::appliance::IsArpAnnouncement(bytes);
   bess::packet::ParsedFrame parsed;
   for (const auto &iface : interfaces_)
     if (iface.ingress_gate == ingress && iface.vlan == vlan &&
-        (arp_reply || upf::appliance::ParseNotGtpu(bytes, p.total_len(), iface.n6 ? 0 : port_, parsed)))
+        (announced || upf::appliance::ParseNotGtpu(bytes, p.total_len(), iface.n6 ? 0 : port_, parsed)))
       PuntCopy(ctx, p, iface);
 }
 
