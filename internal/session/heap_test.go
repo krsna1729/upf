@@ -109,6 +109,7 @@ func measureFootprint(n int, build func()) footprint {
 		return m.HeapAlloc, samples[0].Value.Uint64(), samples[1].Value.Uint64()
 	}
 	defer debug.SetGCPercent(debug.SetGCPercent(100))
+	read() // a process's first reading leaves objects of its own (32 on Go 1.27)
 	a0, s0, o0 := read()
 	build()
 	a1, s1, o1 := read()
