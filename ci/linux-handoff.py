@@ -307,6 +307,9 @@ def run(pid):
              udp('10.20.30.2', '192.0.2.1', 2152, 2152, gtp(0xff, 0x1000, udp(UE, '198.51.100.99', 1, 1, MARK)))),
             ('a later IPv6 fragment whose protocol is hidden', 'n3', n3,
              ip6('2001:db8:1::2', '2001:db8:1::1', 0, bytes([44, 0, 1, 4, 0, 0, 0, 0, 60, 0, 0, 8]) + bytes(4) + MARK + bytes(4))),
+            ('a small UDP packet in two IPv6 fragments', 'n3', n3, [
+                ip6('2001:db8:1::2', '2001:db8:1::1', 44, struct.pack('!BBHI', 17, 0, at | more, 77) + part)
+                for at, more, part in ((0, 1, struct.pack('!4H', 1, 3784, 24, 0) + MARK + bytes(4)), (16, 0, MARK + bytes(4)))]),
             ('a routed Neighbor Advertisement', 'n6', n6,
              ip6('2001:db8:77::1', '2001:db8:45::1', 58, b'\x88\0\0\0' + bytes(20) + MARK, 60)),
             ("another station's ARP reply", 'n6', mac('02:00:00:00:77:77'), None),
@@ -314,7 +317,8 @@ def run(pid):
             ('a packet for no UE', 'n6', n6, udp(DN, '10.45.200.200', 1, 3784, MARK)),
             ("another station's frame", 'n6', mac('02:00:00:00:77:77'), udp(DN, '198.51.100.1', 1, 3784, MARK))):
         for _ in range(3):
-            send(wire, to, l3)
+            for part in l3 if isinstance(l3, list) else [l3]:
+                send(wire, to, part)
         if got := reached(0.2):
             fail(f'{what} reached Linux: {got}')
     send('n6', n6, udp(DN, '198.51.100.1', 1, 2152, MARK))  # N6 serves no GTP-U

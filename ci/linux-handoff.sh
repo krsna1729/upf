@@ -94,7 +94,7 @@ for graph in appliance session-major; do
   python3 ci/linux-handoff.py render "deploy/$graph.yaml" "$WORK/em" "$WORK/graph.yaml"
   for bad in interface class; do # a punt gate that user traffic leaves by
     python3 ci/linux-handoff.py render "deploy/$graph.yaml" "$WORK/em" "$WORK/bad.yaml" "$bad"
-    if "$BESSCTL" -s "$SERVER" apply "$WORK/bad.yaml" >"$WORK/bad.log" 2>&1 ||
+    if "$STAGE/bin/bessctl" -s "$SERVER" apply "$WORK/bad.yaml" >"$WORK/bad.log" 2>&1 ||
         ! grep -q 'is also an output_gate of user traffic' "$WORK/bad.log"; then
       echo "a punt_gate shared with an $bad's output gate was not refused:" >&2
       cat "$WORK/bad.log" >&2
