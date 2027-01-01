@@ -12,7 +12,8 @@ flowchart LR
     decap -->|"gate 0 · known UL"| ul["UL PDR table"]
     decap -->|"gate 1 · known DL"| dl["DL PDR table"]
     decap -->|"gate 2 · unknown G-PDU or control"| rsp["GtpuResponder"]
-    decap -->|"malformed or unsupported inner payload"| drop(("drop"))
+    decap -->|"gate 4 · malformed"| lx(("drop, or the<br/>Linux handoff"))
+    decap -->|"unsupported inner payload"| drop(("drop"))
 ```
 
 The endpoint tag must be nonzero and must match the local endpoint identity the
@@ -52,8 +53,9 @@ the endpoint tag and parsed outer destination, and performs a batched exact
 lookup. A known UL G-PDU leaves gate 0; a known DL G-PDU leaves gate 1. Both are
 decapsulated to an inner Ethernet frame. An unknown G-PDU leaves gate 2 whole.
 A non-G-PDU frame classified by BESS as GTP-U control also leaves gate 2 whole.
-Malformed outer/GTP-U frames, a zero endpoint tag, and admitted packets whose
-inner payload does not start with IPv4 or IPv6 are dropped.
+Malformed outer/GTP-U frames leave gate 4, and drop unless it is connected
+([linux-handoff.md](linux-handoff.md)). A zero endpoint tag, and admitted packets whose
+inner payload does not start with IPv4 or IPv6 are dropped here.
 
 On successful decapsulation the module writes `fteid_context` (BE32, the
 matched entry's `context_id`) and QFI (U8); it reads the input `endpoint_id`.

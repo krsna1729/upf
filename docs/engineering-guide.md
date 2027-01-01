@@ -295,7 +295,7 @@ The two `cmd/churnbench` rows were added on 2026-11-07, Go 1.27.2 at
 | `lane gtpu-path-echo` | 800 | 461.5 | 637.2 |
 | `lane route-bridge` | 800 | 459.4 | 637.4 |
 | `lane route-bridge-packets` | 672 | 349.5 | 531.9 (2027-01-01) |
-| `lane linux-handoff` | 592 | 284.8 | 472.7 (2027-01-01) |
+| `lane linux-handoff` | 808 | 478.3 | 644.4 (2027-01-01) |
 | `lane pdu-session-type` | 800 | 486.6 | not measured (2026-12-10; declared as the Echo arm) |
 | `lane subscriber-ipv6` | 800 | 485.9 | 636.0 |
 | `lane veth-port` | 728 | 512.7 | 581.2 |

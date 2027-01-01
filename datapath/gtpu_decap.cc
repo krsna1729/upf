@@ -196,6 +196,7 @@ void GtpuDecap::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   auto &reassembly = reassembly_[ctx->wid.value()];
   reassembly.BeginBatch(ctx->current_tsc);
   bool removed = false;
+  uint64_t reassembled = 0;  // a bit per packet kept
   size_t kept = 0;
   for (size_t i = 0; i < cnt; ++i) {
     bess::PacketHandle &handle = batch->handles()[i];
@@ -213,6 +214,7 @@ void GtpuDecap::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
       }
       if (result == upf::datapath::ReassemblyResult::kReassembled) {
         handle = out;
+        reassembled |= uint64_t{1} << kept;
       }
     }
     batch->handles()[kept++] = handle;
@@ -241,8 +243,12 @@ void GtpuDecap::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     const auto kind = upf::datapath::ParseGtpuAdmission(
         frame, pkt.total_len(), port_, endpoint_id, &parsed);
     if (kind != upf::datapath::GtpuParseKind::kGpdu) {
-      // Control frames go to the responder; malformed frames drop here.
-      if (kind != upf::datapath::GtpuParseKind::kControl) continue;
+      // Control frames go to the responder, and what is not GTP-U to gate 4. A
+      // reassembled frame drops: it may no longer fit where that gate leads.
+      if (kind != upf::datapath::GtpuParseKind::kControl) {
+        if ((reassembled >> i & 1) == 0) ogates[i] = 4;
+        continue;
+      }
       ogates[i] = 2;
       // An End Marker is looked up too: its F-TEID's entry names the tunnels
       // it is relayed through.
@@ -357,4 +363,4 @@ ADD_MODULE(GtpuDecap, "gtpu_decap",
            "admits G-PDUs by endpoint/family/local-address/TEID; known UL and DL "
            "frames leave gates 0 and 1, unknown G-PDUs and control frames leave "
            "gate 2, End Markers relayed through their F-TEID's tunnels gate 3, "
-           "and malformed packets drop")
+           "and what is not valid GTP-U gate 4")

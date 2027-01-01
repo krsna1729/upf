@@ -198,7 +198,8 @@ builds the key from the endpoint tag and parsed outer destination, then performs
 one batched exact-index lookup. An admitted UL packet leaves gate 0 and an
 admitted DL packet leaves gate 1, decapsulated to an inner Ethernet frame.
 Unknown G-PDUs and packets the parser classifies as GTP-U control leave gate 2
-whole, for the responder. Malformed outer/GTP-U packets and non-IP inner
+whole, for the responder. Malformed outer/GTP-U packets leave gate 4, unconnected
+unless Linux takes them ([linux-handoff.md](linux-handoff.md)), and non-IP inner
 payloads drop. Decap reads `endpoint_id` and writes `fteid_context` (the
 entry's `context_id`) and QFI metadata. The production graph's `UpfPdrParse`
 normalizes the inner IPv4 or IPv6 tuple before the generic WildcardMatch.
@@ -846,7 +847,7 @@ flowchart TB
    `{endpoint_id, address_family, local_address, teid}`; IPv4 and IPv6 local
    addresses are separate keys. The entry's direction selects UL gate 0 or DL
    gate 1. A miss or pending reservation sends a valid G-PDU to gate 2; parsed
-   control traffic also uses gate 2, and malformed packets drop. The table
+   control traffic also uses gate 2, and malformed packets gate 4, where they drop unless it is connected. The table
    distinguishes equal TEIDs at different endpoints or local addresses, and a
    second PFCP session cannot claim the same complete key.
 

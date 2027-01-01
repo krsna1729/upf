@@ -19,10 +19,11 @@
 // Strips outer Ethernet/IP/UDP/GTP-U headers after endpoint-scoped admission.
 // The selected local endpoint and TEID are written to metadata; no payload is
 // copied. An End Marker on an admitted F-TEID is relayed out gate 3 through
-// the tunnels its entry names, one new frame each.
+// the tunnels its entry names, one new frame each. What is not GTP-U leaves gate
+// 4, for BESS's HostPunt (docs/linux-handoff.md); unconnected, it is dropped.
 class GtpuDecap final : public Module {
  public:
-  static const gate_idx_t kNumOGates = 4;
+  static const gate_idx_t kNumOGates = 5;
 
   static const ResourceTables resource_tables;
 

@@ -62,9 +62,8 @@ executes it. All of it runs on virtual links; no row is a result on a physical N
 | The inner router by destination, and the TTL | `ci/route-path.sh` (pull request) | `ci/route-path.sh` (pull request) | `ci/route-path.sh` (pull request) |
 | A gateway that does not answer: packets to it dropped | `ci/veth-transport.sh` (weekly) | `ci/route-bridge-packets.sh` (pull request) | `ci/route-bridge-packets.sh` (pull request) |
 | A gateway changes its MAC address | `ci/all-modes.sh` (pull request) | `ci/all-modes.sh` (pull request) | `ci/all-modes.sh` (pull request) |
-| Ping, BGP and BFD to the UPF's own addresses handed to Linux | **gap** | `ci/linux-handoff.sh` (pull request) | `ci/linux-handoff.sh` (pull request) |
+| Ping, BGP and BFD to the UPF's own addresses handed to Linux | `ci/linux-handoff.sh` (pull request) | `ci/linux-handoff.sh` (pull request) | `ci/linux-handoff.sh` (pull request) |
 | Linux routes mirrored by -route-bridge | `ci/route-bridge.sh` (pull request) | `ci/route-bridge.sh` (pull request) | `ci/route-bridge.sh` (pull request) |
 | No packet lost while those routes change | **gap** | `ci/route-bridge-packets.sh` (pull request) | `ci/route-bridge-packets.sh` (pull request) |
 
-- Ping, BGP and BFD to the UPF's own addresses handed to Linux: The graph has no handoff: it drops these packets.
 - No packet lost while those routes change: The graph's route writes are checked, not its packets during them.

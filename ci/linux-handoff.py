@@ -30,14 +30,16 @@ LINKS = {
     'n9': ('n3', '02:00:00:00:09:01', ('203.0.113.1', '2001:db8:9::1'), ('203.0.113.2', '2001:db8:9::2')),
     'n6': ('n6', '02:00:00:00:06:01', ('198.51.100.1', '2001:db8:6::1'), ('198.51.100.2', '2001:db8:6::2')),
 }
+GATES = {'n3': 10, 'n9': 11, 'n6': 12}
 
 
 def render(graph, marker, out, bad=None):
     """The shipped graph on veths, a subnet per interface, with the handoff."""
     with open(graph) as f:
         text = f.read()
-    # The shipped N3, N6 and N9 share one subnet, which Linux could not route.
-    for old, new in (('192.0.2.3', '203.0.113.1'), ('192.0.2.4', '203.0.113.2')):
+    # The shipped N3, N6 and N9 share one subnet, which Linux could not route. The
+    # third is N9's address in deploy/upf.yaml's n3_arp_sender_sort.
+    for old, new in (('192.0.2.3', '203.0.113.1'), ('192.0.2.4', '203.0.113.2'), ('wAACAw==', 'ywBxAQ==')):
         text = text.replace(old, new)
     g = yaml.safe_load(text)
     for p in g['ports']:
@@ -45,47 +47,103 @@ def render(graph, marker, out, bad=None):
             p['arg'] = {'vdev': 'net_af_packet%d,iface=port-%s,qpairs=1' % (p['arg']['port_id'], p['name'])}
         else:
             p['arg']['path'] = p['arg']['path'].replace('/tmp/upf-end-marker.sock', marker)
-    (upf,) = [m for m in g['modules'] if m['name'] == 'upf']
+    args = {m['name']: m.setdefault('arg', {}) for m in g['modules']}
+    (appliance if 'upf' in args else graph_upf)(g, args, bad)
+    with open(out, 'w') as f:
+        yaml.safe_dump(g, f, sort_keys=False)
+
+
+def to_linux(g, name, gate):
+    """An appliance's handoff port `name`."""
+    v4, v6 = LINKS[name][2]
+    g['ports'].append({'name': 'lx_' + name, 'driver': 'PMDPort', 'num_rx_queues': 1,
+                       'arg': {'vdev': f'net_af_packet{gate},iface=bess-{name},qpairs=1'}})
+    # What only a neighbor can send, in a queue of its own.
+    routing = ('arp or (icmp6 and ip6[7] = 255) or (udp dst port 3784 and (ip[8] = 255 or ip6[7] = 255)) or '
+               f'(tcp port 179 and (src net {ipaddress.ip_interface(v4 + "/24").network} or '
+               f'src net {ipaddress.ip_interface(v6 + "/64").network}))')
+    g['modules'] += [{'name': f'lx_{name}_class', 'mclass': 'BPF',
+                      'arg': {'filters': [{'priority': 1, 'filter': routing, 'gate': 1}], 'default_gate': 0}},
+                     {'name': f'lx_{name}_other', 'mclass': 'Queue', 'arg': {'size': QUEUE}},
+                     {'name': f'lx_{name}_routing', 'mclass': 'Queue', 'arg': {'size': QUEUE}},
+                     {'name': f'lx_{name}_out', 'mclass': 'PortOut', 'arg': {'port': 'lx_' + name}},
+                     {'name': f'lx_{name}_in', 'mclass': 'PortInc', 'arg': {'port': 'lx_' + name}}]
+    g['connections'] += [{'upstream': 'upf', 'ogate': gate, 'downstream': f'lx_{name}_class'},
+                         {'upstream': f'lx_{name}_class', 'downstream': f'lx_{name}_other'},
+                         {'upstream': f'lx_{name}_class', 'ogate': 1, 'downstream': f'lx_{name}_routing'},
+                         {'upstream': f'lx_{name}_other', 'downstream': f'lx_{name}_out'},
+                         {'upstream': f'lx_{name}_routing', 'downstream': f'lx_{name}_out'},
+                         {'upstream': f'lx_{name}_in', 'downstream': LINKS[name][0] + '_out'}]
+    g['tasks'] += [{'module': f'lx_{name}_{c}', 'parent': c + '_rr'} for c in ('routing', 'other')]
+
+
+def appliance(g, args, bad):
+    upf = args['upf']
     g['traffic_classes'], g['tasks'] = [], []
     for c in ('routing', 'other'):
         g['traffic_classes'] += [
             {'name': c, 'policy': 'rate_limit', 'resource': 'packet', 'wid': 0, 'limit': {'packet': str(RATE)}},
             {'name': c + '_rr', 'parent': c, 'policy': 'round_robin', 'wid': -1}]
-    for iface in upf['arg']['interfaces']:
+    for iface in upf['interfaces']:
         if iface.get('n6'):
             iface.update(ip_addr='198.51.100.1', addresses=['198.51.100.1/24', '2001:db8:6::1/64'])
         name = 'n6' if iface.get('n6') else {1: 'n3', 2: 'n9'}[iface['id']]
-        gate = iface['punt_gate'] = {'n3': 10, 'n9': 11, 'n6': 12}[name]
-        g['ports'].append({'name': 'lx_' + name, 'driver': 'PMDPort', 'num_rx_queues': 1,
-                           'arg': {'vdev': f'net_af_packet{gate},iface=bess-{name},qpairs=1'}})
-        v4, v6 = iface['addresses']
-        # What only a neighbor can send, in a queue of its own.
-        routing = ('arp or (icmp6 and ip6[7] = 255) or (udp dst port 3784 and (ip[8] = 255 or ip6[7] = 255)) or '
-                   f'(tcp port 179 and (src net {ipaddress.ip_interface(v4).network} or '
-                   f'src net {ipaddress.ip_interface(v6).network}))')
-        g['modules'] += [{'name': f'lx_{name}_class', 'mclass': 'BPF',
-                          'arg': {'filters': [{'priority': 1, 'filter': routing, 'gate': 1}], 'default_gate': 0}},
-                         {'name': f'lx_{name}_other', 'mclass': 'Queue', 'arg': {'size': QUEUE}},
-                         {'name': f'lx_{name}_routing', 'mclass': 'Queue', 'arg': {'size': QUEUE}},
-                         {'name': f'lx_{name}_out', 'mclass': 'PortOut', 'arg': {'port': 'lx_' + name}},
-                         {'name': f'lx_{name}_in', 'mclass': 'PortInc', 'arg': {'port': 'lx_' + name}}]
-        g['connections'] += [{'upstream': 'upf', 'ogate': gate, 'downstream': f'lx_{name}_class'},
-                             {'upstream': f'lx_{name}_class', 'downstream': f'lx_{name}_other'},
-                             {'upstream': f'lx_{name}_class', 'ogate': 1, 'downstream': f'lx_{name}_routing'},
-                             {'upstream': f'lx_{name}_other', 'downstream': f'lx_{name}_out'},
-                             {'upstream': f'lx_{name}_routing', 'downstream': f'lx_{name}_out'},
-                             {'upstream': f'lx_{name}_in', 'downstream': LINKS[name][0] + '_out'}]
-        g['tasks'] += [{'module': f'lx_{name}_{c}', 'parent': c + '_rr'} for c in ('routing', 'other')]
+        iface['punt_gate'] = GATES[name]
+        to_linux(g, name, GATES[name])
     g['resources']['upf/neighbors'] = [{'key': {'id': 1}, 'value': {'interface_id': 1, 'ipv4': '198.51.100.2'}}]
     g['resources']['upf/entries'] = [{'key': {'ip': '198.51.100.1'}, 'value': {'mac_addr': LINKS['n6'][1]}}]
     if bad == 'interface':
         g['connections'] = [c for c in g['connections'] if c.get('ogate') != 2]
-        (n9,) = [i for i in upf['arg']['interfaces'] if i['id'] == 2]
+        (n9,) = [i for i in upf['interfaces'] if i['id'] == 2]
         n9['output_gate'] = n9['punt_gate']
     elif bad == 'class':
-        upf['arg']['next_hop_classes'][0]['output_gate'] = 11
-    with open(out, 'w') as f:
-        yaml.safe_dump(g, f, sort_keys=False)
+        upf['next_hop_classes'][0]['output_gate'] = 11
+
+
+def graph_upf(g, args, bad):
+    """deploy/upf.yaml, with BESS's HostPunt on each wire where the graph drops."""
+    args['vif_n6']['interfaces'][0]['ip_addr'] = '198.51.100.1'
+    args['rt']['interfaces'][0]['addresses'][0] = '198.51.100.1/24'
+    g['resources']['rt/neighbors'] = [{'key': {'id': 1}, 'value': {'interface_id': 1, 'ipv4': '198.51.100.2'}}]
+    g['resources']['arp_n6/entries'] = [{'key': {'ip': '198.51.100.1'}, 'value': {'mac_addr': LINKS['n6'][1]}}]
+    gtpu = [{'name': 'gtpu', 'protocol': 17, 'dst_port': 2152, 'drop': True},  # and what may hide it
+            {'name': 'udp_fragments', 'protocol': 17, 'fragment': True, 'drop': True},
+            {'name': 'ipv6_fragments', 'ethertype': 0x86dd, 'fragment': True, 'drop': True}]
+    rules = [{'name': 'arp', 'ethertype': 0x0806, 'packets_per_second': 500},
+             {'name': 'nd', 'protocol': 58, 'hop_limit': 255, 'packets_per_second': 500},
+             {'name': 'bfd', 'protocol': 17, 'dst_port': 3784, 'hop_limit': 255, 'packets_per_second': 1000},
+             {'name': 'rest', 'packets_per_second': RATE // 2, 'burst': QUEUE}]
+
+    def bgp(names):  # from the link's own subnets, or a flood from anywhere takes the peer's room
+        nets = [str(ipaddress.ip_interface(f'{a}/{64 if ":" in a else 24}').network) for n in names for a in LINKS[n][2]]
+        return [{'name': f'bgp_{way}_{i}', 'protocol': 6, port: 179, 'source': net, 'packets_per_second': 2000}
+                for i, net in enumerate(nets) for way, port in (('in', 'dst_port'), ('out', 'src_port'))]
+    for wire, names in (('n3', ('n3', 'n9')), ('n6', ('n6',))):
+        punt = 'punt_' + wire
+        g['modules'].append({'name': punt, 'mclass': 'HostPunt', 'arg': {
+            'interfaces': [{'mac_addr': LINKS[n][1], 'addresses': list(LINKS[n][2]), 'gate': k}
+                           for k, n in enumerate(names)],
+            'rules': (gtpu if wire == 'n3' else []) + bgp(names) + rules}})
+        for k, n in enumerate(names):
+            g['ports'].append({'name': 'lx_' + n, 'driver': 'PMDPort', 'num_rx_queues': 1,
+                               'arg': {'vdev': f'net_tap{GATES[n]},iface=upf-{n},mac={LINKS[n][1]}'}})
+            g['modules'] += [{'name': f'lx_{n}_out', 'mclass': 'PortOut', 'arg': {'port': 'lx_' + n}},
+                             {'name': f'lx_{n}_in', 'mclass': 'PortInc', 'arg': {'port': 'lx_' + n}}]
+            g['connections'] += [{'upstream': punt, 'ogate': k, 'downstream': f'lx_{n}_out'},
+                                 {'upstream': f'lx_{n}_in', 'downstream': wire + '_out'}]
+    # Every frame that missed: its MAC, GTP-U or the PDRs; and what no responder answered.
+    for module, wire in (('vif_n3n9', 'n3'), ('n3_nd_type', 'n3'), ('vif_n6', 'n6'), ('n6_nd_type', 'n6')):
+        (c,) = [c for c in g['connections'] if c['upstream'] == module and not c.get('ogate')]
+        c['downstream'] = 'punt_' + wire
+    args['pdr_dl']['default_gate'] = 1
+    # A Router takes the replies its resolver needs: Linux gets a copy.
+    # Only N6's gets requests: N3's are sorted out before it.
+    args['rt_transport']['copy_neighbor_reply_gate'] = 10
+    args['rt'].update(copy_neighbor_reply_gate=10, punt_neighbor_gate=10)
+    g['connections'] += [{'upstream': 'decap0', 'ogate': 4, 'downstream': 'punt_n3'},
+                         {'upstream': 'pdr_dl', 'ogate': 1, 'downstream': 'punt_n6'},
+                         {'upstream': 'rt', 'ogate': 10, 'downstream': 'punt_n6'},
+                         {'upstream': 'rt_transport', 'ogate': 10, 'downstream': 'punt_n3'}]
 
 
 class Inside:
@@ -273,6 +331,10 @@ def run(pid):
         kind = {0: b'\x08\x06', 4: b'\x08\0', 6: b'\x86\xdd'}[l3[0] >> 4]
         wires[wire].send(to + router + kind + l3)
 
+    def tagged(wire, to, l3):
+        """On VLAN 100, which no interface has."""
+        wires[wire].send(to + router + b'\x81\0\0\x64' + {0: b'\x08\x06', 4: b'\x08\0'}[l3[0] >> 4] + l3)
+
     def arp(opcode, to, target):
         return b'\0\x01\x08\0\x06\x04' + struct.pack('!H', opcode) + router + \
             socket.inet_aton('198.51.100.66') + to + socket.inet_aton(target) + MARK
@@ -324,6 +386,14 @@ def run(pid):
                 send(wire, to, part)
         if got := reached(0.2):
             fail(f'{what} reached Linux: {got}')
+    for what, wire, to, l3 in (
+            ('a packet for the N3 address', 'n3', n3, udp('192.0.2.2', '192.0.2.1', 9, 9, MARK)),
+            ('a packet for the N6 address', 'n6', n6, udp('198.51.100.2', '198.51.100.1', 9, 9, MARK)),
+            ('a multicast packet', 'n3', bytes.fromhex('01005e000005'), ip4('192.0.2.2', '224.0.0.5', 89, MARK, ttl=1)),
+            ('an ARP reply', 'n6', n6, arp(2, n6, '198.51.100.67'))):
+        tagged(wire, to, l3)
+        if got := reached(0.2):
+            fail(f'{what} on another VLAN reached Linux: {got}')
     send('n6', n6, udp(DN, '198.51.100.1', 1, 2152, MARK))  # N6 serves no GTP-U
     if (got := reached()) != {'n6': 1}:
         fail(f'a packet for the N6 address reached {got}')
@@ -350,6 +420,22 @@ def run(pid):
         drain(t)
     print('ok: no GTP-U, fragment of UDP on N3, or packet for another address reaches Linux', flush=True)
 
+    # BGP packets from elsewhere, which a router passed on, take no room of the peer's.
+    def bgp(src, mark, hops):
+        return ip4(src, '192.0.2.1', 6, struct.pack('!HHIIBBHHH', 50000, 179, 1, 1, 5 << 4, 16, 1024, 0, 0) + mark, ttl=hops)
+    began = time.monotonic()
+    for _ in range(60):
+        for _ in range(100):
+            send('n3', n3, bgp('10.66.0.9', MARK, 60))
+        send('n3', n3, bgp('192.0.2.2', MARK + b'p', 64))
+        time.sleep(0.005)
+    time.sleep(1)
+    got = [MARK + b'p' in f for f in drain(taps['n3']) if MARK in f]
+    most = 60 + RATE * (time.monotonic() - began) * 1.1 + 2 * QUEUE
+    if sum(got) != 60 or len(got) > most:
+        fail(f'{sum(got)} of 60 BGP packets of the peer and {len(got) - sum(got)} of 6000 from elsewhere reached Linux; at most {most:.0f} may in all')
+    print(f'ok: a flood at TCP 179 from off the link takes none of the peer\'s packets; {len(got) - 60} of its 6000 '
+          f'arrived (at most {most - 60:.0f} may)', flush=True)
     flood(send, taps, wires, n3, n6)
 
 
