@@ -46,10 +46,9 @@ executes it. All of it runs on virtual links; no row is a result on a physical N
 | Error Indications and End Markers reported to the SMF | `ci/session-path.sh` (pull request) | `ci/session-path.sh` (pull request) | `ci/session-path.sh` (pull request) |
 | ATSSS: a MAR's access tunnel | `ci/pdu-session-type.sh` (pull request) | `ci/pdu-session-type.sh` (pull request) | `ci/pdu-session-type.sh` (pull request) |
 | Two workers | `ci/multiworker.sh` (pull request) | `ci/multiworker.sh` (pull request) | `ci/multiworker.sh` (pull request) |
-| ATSSS failover when an access goes down | `ci/atsss-steer.sh` (pull request) | **gap** | **gap** |
+| ATSSS failover when an access goes down, and its return | `ci/all-modes.sh` (pull request) | `ci/all-modes.sh` (pull request) | `ci/all-modes.sh` (pull request) |
 | A Branching Point's IPv6 multi-homing | **gap** | **gap** | **gap** |
 
-- ATSSS failover when an access goes down: The appliances steer by a policy, but no test takes an access down under them.
 - A Branching Point's IPv6 multi-homing: No target has a test for it. Its rules are Mode 2's with an IPv6 source prefix in the filter.
 
 ## Transport
@@ -58,14 +57,12 @@ executes it. All of it runs on virtual links; no row is a result on a physical N
 |---|---|---|---|
 | ARP requests answered once, broadcast reaching every endpoint of a NIC | `ci/all-modes.sh` (pull request) | `ci/all-modes.sh` (pull request) | `ci/all-modes.sh` (pull request) |
 | GTP-U path Echo | `ci/gtpu-path-echo.sh` (pull request) | `ci/gtpu-path-echo.sh` (pull request) | `ci/gtpu-path-echo.sh` (pull request) |
-| Downlink to an IPv6 gNB, its gateway found by Neighbor Discovery | `ci/veth-transport.sh` (weekly) | `ci/route-bridge-packets.sh` (pull request) | `ci/route-bridge-packets.sh` (pull request) |
-| Packets larger than the MTU fragmented in an IPv6 tunnel | `ci/veth-transport.sh` (weekly) | **gap** | **gap** |
+| IPv6 tunnels on N3 and N9, both ways, gateways found by Neighbor Discovery | `ci/all-modes.sh` (pull request) | `ci/all-modes.sh` (pull request) | `ci/all-modes.sh` (pull request) |
+| Packets larger than the MTU fragmented into, and reassembled from, IPv6 tunnels | `ci/all-modes.sh` (pull request) | `ci/all-modes.sh` (pull request) | `ci/all-modes.sh` (pull request) |
 | The inner router by destination, and the TTL | `ci/route-path.sh` (pull request) | `ci/route-path.sh` (pull request) | `ci/route-path.sh` (pull request) |
 | A gateway that does not answer: packets to it dropped | `ci/veth-transport.sh` (weekly) | `ci/route-bridge-packets.sh` (pull request) | `ci/route-bridge-packets.sh` (pull request) |
-| A gateway changes its MAC address | `ci/veth-transport.sh` (weekly) | **gap** | **gap** |
+| A gateway changes its MAC address | `ci/all-modes.sh` (pull request) | `ci/all-modes.sh` (pull request) | `ci/all-modes.sh` (pull request) |
 | Linux routes mirrored by -route-bridge | `ci/route-bridge.sh` (pull request) | `ci/route-bridge.sh` (pull request) | `ci/route-bridge.sh` (pull request) |
 | No packet lost while those routes change | **gap** | `ci/route-bridge-packets.sh` (pull request) | `ci/route-bridge-packets.sh` (pull request) |
 
-- Packets larger than the MTU fragmented in an IPv6 tunnel: No test on the appliances.
-- A gateway changes its MAC address: No test on the appliances.
 - No packet lost while those routes change: The graph's route writes are checked, not its packets during them.

@@ -7,7 +7,9 @@
 # their ports replaced by veths, the appliances on every NIC layout; upfd, and an SMF (ci/modesmf) that holds every mode's
 # sessions and runs Mode 6's handover. ci/all-modes.py plays every host
 # behind the ports and checks each packet: it leaves once, by its own port,
-# every byte of it as it must be, or not at all, then or later. At each step of Mode 6 every stream of every mode is sent.
+# every byte of it as it must be, or not at all, then or later. Beside the modes:
+# IPv6 tunnels on N3 and N9 and packets that fragment in them, a downlink steered
+# between two accesses as one goes down, and every gateway changing its MAC address. At each step of Mode 6 every stream of every mode is sent.
 #
 # Layouts: one NIC shared by MAC or by VLAN, each pair of endpoints on one of two
 # NICs, three NICs, and four with every endpoint on two. An appliance input
@@ -34,7 +36,7 @@ telemetry=$WORK/dpdk/rte/dpdk_telemetry.v2 # sun_path holds 107 bytes
   { echo "all-modes: socket path $telemetry is too long; set a shorter TMPDIR" >&2; exit 1; }
 PLUG=${PLUG:-$ROOT/datapath/build}
 GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
-UPFD_PID="" SMF_PID="" HOST_PID=""
+RUN="" UPFD_PID="" SMF_PID="" HOST_PID=""
 stop() { # stop <pid>
   [ -n "$1" ] || return 0
   kill -TERM "$1" 2>/dev/null || true
@@ -84,7 +86,8 @@ connect() { # connect <ports> [<VLAN>...]
 }
 
 one() { # one <graph> <layout> <ports> [<VLAN>...]
-  local graph=$1 layout=$2
+  local graph=$1 layout=$2 health=upf/health
+  [ "$graph" != upf ] || health=atsss/health
   RUN="$graph $layout"
   echo "=== $RUN"
   connect "${@:3}"
@@ -97,13 +100,15 @@ one() { # one <graph> <layout> <ports> [<VLAN>...]
   "$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "$SERVER" -gtpu-path-monitor off \
     -n6-next-hop 1 -n3-next-hop 2 -access-next-hop 2 \
     -instances "name=internet,domain=0,next-hop=1,tunnel-next-hop=3,pool=10.44.0.0/14;name=vn,domain=1,vn-next-hop=5,pool=10.44.0.0/14" \
-    -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1;endpoint=2,reference=n9,transport-domain=2,source=core,instance=internet,ipv4=192.0.2.3" \
+    -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1,ipv6=2001:db8:1::1;endpoint=2,reference=n9,transport-domain=2,source=core,instance=internet,ipv4=192.0.2.3,ipv6=2001:db8:9::1" \
     >"$WORK/upfd.log" 2>&1 &
   UPFD_PID=$!
   for _ in $(seq 1 100); do grep -q 'n4 listening' "$WORK/upfd.log" && break; sleep 0.1; done
   grep -q 'n4 listening' "$WORK/upfd.log" || { echo "upfd did not start" >&2; exit 1; }
   "$WORK/modesmf" -upf "127.0.0.1:$N4_PORT" -handshake "$WORK/hs" -n3 192.0.2.1 -n9 192.0.2.3 \
-    -gnb 10.20.30.1 -gnb2 10.20.30.2 -peer-upf 10.20.40.1 -peer-upf2 10.20.40.2 >"$WORK/modesmf.log" 2>&1 &
+    -gnb 10.20.30.1 -gnb2 10.20.30.2 -peer-upf 10.20.40.1 -peer-upf2 10.20.40.2 \
+    -n3-v6 2001:db8:1::1 -n9-v6 2001:db8:9::1 -gnb-v6 2001:db8:20::1 -peer-upf-v6 2001:db8:40::1 \
+    -bess "$SERVER" -health "$health" >"$WORK/modesmf.log" 2>&1 &
   SMF_PID=$!
   python3 ci/all-modes.py run "$layout" "$HOST_PID" "$WORK/hs"
   wait "$SMF_PID" || { echo "the SMF failed" >&2; exit 1; }

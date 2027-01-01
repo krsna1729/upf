@@ -146,7 +146,7 @@ const (
 // Local is the UP function's GTP-U endpoint addresses: the F-TEIDs an
 // Access-side PDR is pinned to are N3's, unless its Source Interface Type
 // names N9 or N19; a Core-side PDR's are N9's.
-type Local struct{ N3, N9 string }
+type Local struct{ N3, N9, N3v6, N9v6 string }
 
 // Peers are the far ends the scenarios' tunnels go to. Each side names two,
 // so a deployment that attaches one endpoint to several ports sends through
@@ -161,6 +161,8 @@ type Peers struct {
 	// UPF2 is the I-UPF a Mode 3 PSA (S9) returns downlink to and the one
 	// upstream of Mode 4's (S11).
 	UPF, UPF2 string
+	// GNBv6 and UPFv6 are the IPv6 ends of Transport's tunnels.
+	GNBv6, UPFv6 string
 }
 
 // PDR is one PDR of a session: the Source Interface value, the subscriber
@@ -182,6 +184,10 @@ type PDR struct {
 	Instance string
 	// Precedence 0 is the sessions' default, 100.
 	Precedence uint32
+	// V6 pins the F-TEID to the endpoint's IPv6 address.
+	V6 bool
+	// MAR names the MAR the PDR steers by, in place of its FAR (0: none).
+	MAR uint16
 }
 
 // Session is one establishment, all on one instance: an uplink PDR (the UE is
@@ -197,6 +203,8 @@ type Session struct {
 	// Down2 is a second subscriber-side PDR: another UE address, or the same
 	// UE's traffic arriving on an F-TEID.
 	Down2 *PDR
+	// Extra is whatever else the establishment carries.
+	Extra []*ie.IE
 }
 
 // Mode is one Release 16 scenario and the sessions that make it.
@@ -219,6 +227,9 @@ func Forward(dst uint8, extra ...*ie.IE) []*ie.IE {
 // Tunnel is the Outer Header Creation of a forward that adds one: the far
 // end's F-TEID.
 func Tunnel(teid uint32, peer string) *ie.IE {
+	if net.ParseIP(peer).To4() == nil {
+		return ie.NewOuterHeaderCreation(0x0200, teid, "", peer, 0, 0, 0)
+	}
 	return ie.NewOuterHeaderCreation(0x0100, teid, peer, "", 0, 0, 0)
 }
 
@@ -234,7 +245,13 @@ func EndMarker(teid uint32) []byte {
 // is about the Source Interface and nothing else.
 func (l Local) localFor(p PDR) string {
 	if p.SrcIfc == ie.SrcInterfaceCore || p.Type == ie.TGPPInterfaceTypeN9 || p.Type == ie.TGPPInterfaceTypeN19 {
+		if p.V6 {
+			return l.N9v6
+		}
 		return l.N9
+	}
+	if p.V6 {
+		return l.N3v6
 	}
 	return l.N3
 }
@@ -251,6 +268,7 @@ func (s Session) Message(l Local) *message.SessionEstablishmentRequest {
 	if s.Down2 != nil {
 		ies = append(ies, s.pdr(l, 3, *s.Down2, true)...)
 	}
+	ies = append(ies, s.Extra...)
 	return message.NewSessionEstablishmentRequest(0, 0, s.SEID, 1, 0, ies...)
 }
 
@@ -272,7 +290,10 @@ func (s Session) pdr(l Local, id uint16, p PDR, ueIsDestination bool) []*ie.IE {
 	}
 	pdi := []*ie.IE{ie.NewSourceInterface(p.SrcIfc), ie.NewNetworkInstance(instance)}
 	var decap []*ie.IE
-	if p.TEID != 0 {
+	if p.TEID != 0 && p.V6 {
+		pdi = append(pdi, ie.NewFTEID(0x02, p.TEID, nil, net.ParseIP(l.localFor(p)), 0))
+		decap = append(decap, ie.NewOuterHeaderRemoval(1, 0)) // GTP-U/UDP/IPv6
+	} else if p.TEID != 0 {
 		pdi = append(pdi, ie.NewFTEID(0x01, p.TEID, net.ParseIP(l.localFor(p)), nil, 0))
 		decap = append(decap, ie.NewOuterHeaderRemoval(0, 0))
 	}
@@ -286,8 +307,12 @@ func (s Session) pdr(l Local, id uint16, p PDR, ueIsDestination bool) []*ie.IE {
 		pdi = append(pdi, ie.NewTGPPInterfaceType(p.Type))
 	}
 	pdr := append([]*ie.IE{ie.NewPDRID(id), ie.NewPrecedence(prec), ie.NewPDI(pdi...)}, decap...)
+	action := ie.NewFARID(uint32(id))
+	if p.MAR != 0 {
+		action = ie.NewMARID(p.MAR)
+	}
 	return []*ie.IE{
-		ie.NewCreatePDR(append(pdr, ie.NewFARID(uint32(id)))...),
+		ie.NewCreatePDR(append(pdr, action)...),
 		ie.NewCreateFAR(append([]*ie.IE{ie.NewFARID(uint32(id))}, p.FAR...)...),
 	}
 }
