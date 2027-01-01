@@ -336,7 +336,8 @@ def run(pid):
         drain(t)
     print('ok: no GTP-U, fragment of UDP on N3, or packet for another address reaches Linux', flush=True)
 
-    flood(send, taps, wires, n3, n6)
+    for _ in range(40):  # TEMPORARY: find the loss seen in CI
+        flood(send, taps, wires, n3, n6)
 
 
 def flood(send, taps, wires, n3, n6):
@@ -391,6 +392,11 @@ def flood(send, taps, wires, n3, n6):
     receive()
     took_all = time.monotonic() - began
     linux()
+    if lost := [n for n in sent if n not in got]:
+        # PACKET_STATISTICS: what the test's own sockets got and dropped
+        stats = {w: struct.unpack('II', s.getsockopt(263, 6, 8)) for w, s in wires.items()}
+        fail(f'{len(lost)} of {len(sent)} user packets under the flood left nowhere: {lost[:20]}; '
+             f'the sockets that wait for them: {stats}')
     for n, want in sent.items():
         arrived = got.get(n, [])
         if len(arrived) != 1 or arrived[0][0] != want[0] or want[1] not in arrived[0][1] or \

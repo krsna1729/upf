@@ -54,6 +54,18 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+counters() { # where a packet was lost: each link, port, pool and module of its path
+  local ctl=("$STAGE/bin/bessctl" -s "$SERVER") d
+  for d in n3 n6; do
+    nsenter -t "$HOST_PID" -n ip -s link show "host-$d"
+    ip -s link show "port-$d"
+  done
+  "${ctl[@]}" ports || true
+  "${ctl[@]}" pools || true
+  "${ctl[@]}" action upf get_drops -o yaml | grep -B1 count || true
+  echo "softnet_stat (processed dropped time_squeeze):"
+  cut -d' ' -f1-3 /proc/net/softnet_stat
+}
 
 cd "$ROOT"
 "$GO" build -o "$WORK/upfd" ./cmd/upfd
@@ -113,7 +125,7 @@ for graph in appliance session-major; do
   for _ in $(seq 1 100); do grep -q '^holding the association' "$WORK/n4bench.log" && break; sleep 0.1; done
   grep -q '^holding the association' "$WORK/n4bench.log" || { echo "no session" >&2; exit 1; }
   echo "=== $graph"
-  python3 ci/linux-handoff.py run "$HOST_PID"
+  python3 ci/linux-handoff.py run "$HOST_PID" || { counters >&2; exit 1; }
   stop "$N4BENCH_PID"
   N4BENCH_PID=""
   stop "$UPFD_PID"
