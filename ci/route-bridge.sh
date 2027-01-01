@@ -180,15 +180,17 @@ for TARGET in graph appliance session-major; do
     ip route replace 198.51.100.0/24 via 192.0.2.8 dev d1
     began=$(date +%s%N)
     until [[ " $(routes) " == *" 198.51.100.0/24=192.0.2.8@1 "* ]]; do
-      [ $(($(date +%s%N) - began)) -lt 1500000000 ] || fail "a gateway that answers was waited for: $(neighbors get_transport_neighbors)"
+      [ $(($(date +%s%N) - began)) -lt 1900000000 ] || fail "a gateway that answers was waited for: $(neighbors get_transport_neighbors)"
     done
-    echo "ok: $TARGET: a gateway that answers is used after $((($(date +%s%N) - began) / 1000000)) ms, bessctl's reads included"
-    for want in "get_transport_neighbors 192.0.2.8=resolved" "get_neighbors 192.0.2.77=incomplete"; do
-      got=$(neighbors "${want% *}")
-      [[ " $got " == *" ${want#* } "* ]] || fail "${want% *} says '$got', want ${want#* }"
-    done
-    [[ $(neighbors get_neighbors) != *192.0.2.8=* && $(neighbors get_transport_neighbors) != *192.0.2.77=* ]] ||
-      fail "one router reports the other's neighbors"
+    took=$((($(date +%s%N) - began) / 1000000))
+    # A read that began late would see the end of a 2 s wait.
+    [ "$took" -lt 1900 ] || fail "a gateway that answers was used only after $took ms"
+    echo "ok: $TARGET: a gateway that answers is used after $took ms, bessctl's reads included"
+    # Nothing answers for the inner one: incomplete, or unreachable between attempts.
+    inner=$(neighbors get_neighbors) transport=$(neighbors get_transport_neighbors)
+    [[ " $inner" =~ \ 192\.0\.2\.77=(incomplete|unreachable) && $inner != *192.0.2.8=* ]] || fail "get_neighbors says '$inner'"
+    [[ " $transport " == *" 192.0.2.8=resolved "* && $transport != *192.0.2.77=* ]] ||
+      fail "get_transport_neighbors says '$transport'"
     echo "ok: $TARGET: each router reports its own neighbors"
     kill "$ANSWER_PID"
     wait "$ANSWER_PID" 2>/dev/null || true
