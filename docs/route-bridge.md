@@ -22,6 +22,9 @@ upfd -bess unix:/run/bessd/control.sock ... \
   -route-bridge module=rt_transport,domain=1,ids=1024-2047,iface=eth0:1,iface=eth1:2
 ```
 
+Repeat the flag for more bridges, at most one per router domain: one for each
+of N3, N9 and N6. In the environment or a `-config` file separate them with `;`.
+
 | key | meaning |
 |---|---|
 | `module` | the graph's module: a `Router` (the graph UPF's `rt_transport`) or the appliance (`upf`) |
@@ -38,9 +41,9 @@ id range over the graph's static hops or an `iface` id the router has no
 resolver interface for refuses the start. It writes routes only once the rest
 of startup has passed. Afterwards a failed
 bridge is logged and started again from fresh discovery; sessions continue.
-On shutdown upfd stops the bridge before it closes its client. With
+On shutdown upfd stops the bridge before it closes its client. Each bridge fails and restarts alone. With
 `-metrics`, `upf_route_bridge_{synced,linux_routes,installed,routes,neighbors,groups,collisions,starved,quarantined}`
-report it.
+report each, labelled `module`, `router` and `domain`.
 
 The standalone program is for a Router module. An appliance's routers are not
 Router modules, and the program's `-target` file pins one daemon epoch and graph
@@ -58,9 +61,20 @@ upfd -bess ... -route-bridge module=upf,router=transport,domain=1,ids=1024-2047,
 ```
 
 Domain 1 and interface 1 are N3 there, domain 2 and interface 2 are N9; `n3` is
-the Linux interface that holds the N3 address. upfd runs one bridge and a bridge
-writes one domain: mirror N3 or N9, and leave the other to the graph's own
-default gateway, which is also used where Linux has no route.
+the Linux interface that holds the N3 address. For N9 add
+
+```sh
+  -route-bridge module=upf,router=transport,domain=2,ids=2048-3071,iface=n9:2
+```
+
+N3 and N9 are two domains of one router, so their `ids` (and `groups`) must not
+overlap; upfd refuses them if they do. The inner router has ids of its own. A
+domain without a bridge, and a destination Linux has no route for, use the
+graph's own default gateway.
+
+Both bridges may mirror one Linux table: each takes the routes that leave by its
+own `iface`. Where N3 and N9 need different routes to one prefix, give each its
+own `table` (a VRF, for example).
 
 The inner router (N6) selects by next-hop id in those graphs, so it has no
 routes to write. To use it, set in the module's argument
@@ -143,7 +157,8 @@ a gateway that is up answers within milliseconds.
   multipath routes and their changes, fallback to
   the graph's default, collisions with Linux defaults, a graph reapply repaired
   by the next resync, a restart that withdraws what Linux deleted meanwhile, a
-  range over the graph's own hop or beyond its `max_groups` refused, upfd's
+  range over the graph's own hop or beyond its `max_groups` refused, two bridges
+  on one router (a route that moves from one's interface to the other's), upfd's
   metrics, and no change to any other resource. Apart from those ARP
   replies it sends no packets.
 - `ci/route-bridge-packets.sh` sends user traffic through the two appliance

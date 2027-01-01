@@ -157,13 +157,14 @@ func run() error {
 			"that is named must be readable. Every flag is also settable in the environment "+
 			"as UPFD_<FLAG> (upper case, '-' becomes '_'): the command line wins over the "+
 			"environment, which wins over the file, which wins over the flag's own default")
-	routeBridgeFlag := flag.String("route-bridge", "",
-		"mirror one Linux routing table into one domain of a router the graph holds: "+
+	var routeBridgeFlag entryList
+	flag.Var(&routeBridgeFlag, "route-bridge",
+		"repeatable: mirror one Linux routing table into one domain of a router the graph holds: "+
 			"module=NAME[,router=inner|transport],domain=N,ids=FIRST-LAST,iface=LINUX:ID[,iface=...][,groups=FIRST-LAST][,table=254][,resync=30s]. "+
 			"router= selects an appliance's router; without it NAME is a Router module. The ids are next-hop ids "+
 			"nobody else uses in that router; groups= are its next-hop group ids, without which new multipath routes are "+
-			"withheld; upfd is the only dynamic writer of the domain (docs/route-bridge.md). "+
-			"Empty: no bridge")
+			"withheld; upfd is the only dynamic writer of the domain. Two bridges on one router need their own domain, ids "+
+			"and groups (docs/route-bridge.md). Config/environment entries are ';'-separated. Empty: no bridge")
 	printConfig := flag.Bool("print-config", false,
 		"print the effective settings -- every flag's value after the command line, the "+
 			"environment and -config's file were applied -- in -config's own JSON format, "+
@@ -271,16 +272,12 @@ func run() error {
 	if *bessAddr == "" && (*bessTLSCA != "" || *bessTLSCert != "" || *bessTLSKey != "") {
 		return errors.New("-bess-tls-ca, -bess-tls-cert and -bess-tls-key need -bess")
 	}
-	var bridgeSpec *routeBridgeSpec
-	if *routeBridgeFlag != "" {
-		if *bessAddr == "" {
-			return errors.New("-route-bridge needs -bess")
-		}
-		s, err := parseRouteBridge(*routeBridgeFlag)
-		if err != nil {
-			return fmt.Errorf("-route-bridge: %w", err)
-		}
-		bridgeSpec = &s
+	bridgeSpecs, err := parseRouteBridges(routeBridgeFlag)
+	if err != nil {
+		return err
+	}
+	if len(bridgeSpecs) != 0 && *bessAddr == "" {
+		return errors.New("-route-bridge needs -bess")
 	}
 	var (
 		steerHash     *steer.Hash
@@ -319,7 +316,7 @@ func run() error {
 	var pathClient *bess.Client
 	var reportClient *bess.Client
 	var reportSources reportEventSources
-	var routes *routeBridge
+	var routes []*routeBridge
 	if *bessAddr != "" {
 		var dial []grpc.DialOption
 		if *bessTLSCA != "" {
@@ -340,13 +337,15 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		if bridgeSpec != nil {
+		for _, spec := range bridgeSpecs {
 			// Stopped before the client closes: the deferred calls run in
 			// reverse order. It writes nothing until started below.
-			if routes, err = attachRouteBridge(ctx, client.SDK(), *bridgeSpec, log); err != nil {
+			bridge, err := attachRouteBridge(ctx, client.SDK(), spec, log)
+			if err != nil {
 				return err
 			}
-			defer routes.stop()
+			defer bridge.stop()
+			routes = append(routes, bridge)
 		}
 		graph, binding, err := graphConfig(applied, graphArgs{
 			fteidAddresses: fteidAddresses,
@@ -625,8 +624,8 @@ func run() error {
 		log.Info("metrics listening", "addr", ln.Addr().String())
 	}
 	// Routes are written only once every startup step has passed.
-	if routes != nil {
-		routes.start(ctx)
+	for _, bridge := range routes {
+		bridge.start(ctx)
 	}
 	return srv.Serve()
 }
