@@ -43,7 +43,9 @@ func TestTheSlabsHoldNoPointers(t *testing.T) {
 			t.Errorf("%v holds a pointer", typ)
 		}
 	}
-	const n = 4 * slabSeg
+	// Enough records that the runtime's own few objects and KB between two
+	// readings stay far below the bounds.
+	const n = 64 * slabSeg
 	var sl slab[pdr]
 	f := measureFootprint(n, func() {
 		for i := range n {
