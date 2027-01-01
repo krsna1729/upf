@@ -126,7 +126,8 @@ def graph_upf(g, args, bad):
             'rules': (gtpu if wire == 'n3' else []) + bgp(names) + rules}})
         for k, n in enumerate(names):
             g['ports'].append({'name': 'lx_' + n, 'driver': 'PMDPort', 'num_rx_queues': 1,
-                               'arg': {'vdev': f'net_tap{GATES[n]},iface=upf-{n},mac={LINKS[n][1]}'}})
+                               'arg': {'vdev': f'net_tap{GATES[n]},iface=upf-{n},mac={LINKS[n][1]}',
+                                       'link_from': wire}})
             g['modules'] += [{'name': f'lx_{n}_out', 'mclass': 'PortOut', 'arg': {'port': 'lx_' + n}},
                              {'name': f'lx_{n}_in', 'mclass': 'PortInc', 'arg': {'port': 'lx_' + n}}]
             g['connections'] += [{'upstream': punt, 'ogate': k, 'downstream': f'lx_{n}_out'},
