@@ -79,6 +79,7 @@ lane     session-path         664     # 459.0 / 525.3
 lane     multiworker          792     # graph 434.1 / 627.6 (2026-12-20); appliances 166.1 (2026-12-20) / 374.1 (2026-12-17)
 lane     route-path           664     # 458.6 / 525.6
 lane     route-bridge         800     # graph 459.4 / 637.4 (2026-12-29)
+lane     route-bridge-packets 672     # 349.5 / 531.9 (2027-01-01)
 lane     iface-path           664     # 461.5 / 528.2
 lane     session-instances    664     # 458.8 / 526.1
 lane     session-live         664     # 460.9 / 525.3

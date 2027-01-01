@@ -48,6 +48,42 @@ generation, so it stops at the next restart or topology change. The UPF exports 
 an appliance in upfd, which describes the router from the live graph each time
 it attaches.
 
+## On an appliance
+
+`deploy/appliance.yaml` and `deploy/session-major.yaml` need no change for the
+transport router (N3 and N9):
+
+```sh
+upfd -bess ... -route-bridge module=upf,router=transport,domain=1,ids=1024-2047,iface=n3:1
+```
+
+Domain 1 and interface 1 are N3 there, domain 2 and interface 2 are N9; `n3` is
+the Linux interface that holds the N3 address. upfd runs one bridge and a bridge
+writes one domain: mirror N3 or N9, and leave the other to the graph's own
+default gateway, which is also used where Linux has no route.
+
+The inner router (N6) selects by next-hop id in those graphs, so it has no
+routes to write. To use it, set in the module's argument
+
+```yaml
+router: {route_by_destination: true, max_ipv4_routes: 1024, max_ipv6_routes: 1024}
+```
+
+and give it the graph's own routes, for both families: N6 through hop 1, and
+your UE pools to the N3 tunnels through hop 2. A family without its
+`max_*_routes` or its routes is dropped (`no_next_hop`, `get_drops`).
+
+```yaml
+upf/routes:
+  - {key: {ipv4: '0.0.0.0', prefix_length: 0}, value: {next_hop_id: 1}}
+  - {key: {ipv6: '::', prefix_length: 0}, value: {next_hop_id: 1}}
+  - {key: {ipv4: '10.45.0.0', prefix_length: 16}, value: {next_hop_id: 2}}
+  - {key: {ipv6: '2001:db8:45::', prefix_length: 48}, value: {next_hop_id: 2}}
+```
+
+Then `router=inner,domain=0,ids=1024-2047,iface=n6:1`. With this setting upfd
+refuses a rule that forwards into another network instance.
+
 ## Keep the graph out of its way
 
 - Nothing else may use the bridge's id range. The bridge refuses a static next
@@ -110,6 +146,12 @@ a gateway that is up answers within milliseconds.
   range over the graph's own hop or beyond its `max_groups` refused, upfd's
   metrics, and no change to any other resource. Apart from those ARP
   replies it sends no packets.
+- `ci/route-bridge-packets.sh` sends user traffic through the two appliance
+  graphs above, with their ports on veths, while Linux's routes change. Each
+  gateway answers ARP and ND late. Checks, for an IPv4 and an IPv6 gNB and for
+  uplink packets through the inner router (IPv4): no packet is lost when a route
+  appears, moves and is withdrawn; a gateway that never answers leaves the old
+  one in use for about 2 s.
 - `internal/routetarget` pins the appliances' defaults in a unit test, and
   the lane checks them against the next-hop, neighbor and group capacities each
   running appliance states, for both routers.
