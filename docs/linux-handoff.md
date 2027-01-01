@@ -120,7 +120,7 @@ ip addr add 192.0.2.1/24 dev upf-n3 && ip link set upf-n3 up
 
 ```yaml
 ports:
-  - {name: lx_n3, driver: PMDPort, num_rx_queues: 1, arg: {vdev: 'net_tap10,iface=upf-n3,mac=02:00:00:00:03:01'}}
+  - {name: lx_n3, driver: PMDPort, num_rx_queues: 1, arg: {vdev: 'net_tap10,iface=upf-n3,mac=02:00:00:00:03:01', link_from: n3}}
 modules:
   - name: punt_n3
     mclass: HostPunt
@@ -146,7 +146,9 @@ connections:
   - {upstream: lx_n3_in, downstream: n3_out}
 ```
 
-N9 gets a port the same way. N6 gets a `HostPunt` of its own, `punt_n6`, without the
+`link_from` names the NIC's port: when its link goes down, so does `upf-n3`'s, and a
+routing daemon knows within about 100 ms of the NIC's driver reporting it. Addresses and routes stay. N9 gets a port the same way,
+also with `link_from: n3`. N6 gets a `HostPunt` of its own, `punt_n6`, without the
 first three rules: no GTP-U arrives there. **Keep those three on N3 and N9**, and
 first: without them malformed and broadcast GTP-U, and fragments that may hide it,
 go to Linux. **Keep `source` on the BGP rules**: all senders share a rule's rate, and
@@ -196,16 +198,33 @@ router bgp 65001
   the UPF follow FRR's routes; `deploy/upf.yaml`'s `rt` is not set up for it.
 - When this UPF's link fails, the router there sends to it until BFD sees it: what
   comes in about three intervals, 300 ms here, is lost.
+- FRR replaces a neighbor's BFD session when its BGP comes up (seen with 10.7.1). Until
+  the new session is up, a dead neighbor is not noticed.
 - FRR does not know whether `upfd` runs or the N3 side works: it announces the pool
   while its own session is up.
 
-BESS runs FRR this way on a plain BESS router, in a test newer than the BESS pinned
-here (`live_routing_host_frr`, krsna1729/bess#244). It has not been run on the UPF.
+BESS runs FRR this way on a plain BESS router (`live_routing_host_frr`). It has not
+been run on the UPF.
+
+## A receive queue for these packets
+
+The rates above protect Linux, but a NIC whose receive queue is full drops BFD with the
+rest. A BESS port can ask the NIC to put ARP, ICMPv6, BFD and BGP on a receive queue of
+their own (`steer`, [BESS's
+routing.md](https://github.com/krsna1729/bess/blob/develop/docs/routing.md)). What the
+NIC cannot do is logged, and those packets arrive as before. `deploy/upf.yaml` does not
+use it, it has not been run with the UPF, and no physical NIC has been tried.
+
+- **On N6, steer ARP and UDP 3784 only.** A rule names no address, so one for ICMPv6 or
+  TCP 179 also takes subscribers' packets: they can then crowd out BFD, and reach another
+  worker than the rest of their session. On N3 and N9 user traffic is inside GTP-U.
+- An `rss_reta`, as in `deploy/upf-steer.yaml`, must leave the last queue out.
 
 ## Limits
 
-- The link state of the NIC does not reach `upf-n3`: it stays up when the NIC
-  goes down. Use BFD.
+- On an appliance the link state of the NIC does not reach `upf-n3`, a veth: it stays
+  up when the NIC goes down. On the graph UPF `link_from` passes it on. Neither sees a
+  failure beyond the next switch. Use BFD.
 - A UE's packet to the N6 address leaves by N6, and arrives if the router there
   sends it back. Firewall it with the rest.
 - On the graph UPF, a tunnelled or 5G VN packet that no downlink PDR matches keeps

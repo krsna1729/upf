@@ -107,6 +107,33 @@ interfaces() {
   python3 ci/linux-handoff.py checksums "$HOST_PID"
 }
 
+# A TAP loses its carrier with its wire's link, keeps its addresses, and works again after.
+carrier() { # carrier <LOWER_UP or NO-CARRIER> <name>...
+  local want=$1 name
+  shift
+  for name in "$@"; do
+    for _ in $(seq 1 40); do
+      ! ip link show dev "upf-$name" | grep -qw -- "$want" || continue 2
+      sleep 0.05
+    done
+    echo "upf-$name is not $want: $(ip link show dev "upf-$name")" >&2
+    exit 1
+  done
+}
+link_state() {
+  local before
+  before=$(ip -o addr show dev upf-n3)
+  carrier LOWER_UP n3 n9 n6
+  ip link set port-n3 down
+  carrier NO-CARRIER n3 n9
+  carrier LOWER_UP n6
+  [ "$(ip -o addr show dev upf-n3)" = "$before" ] || { echo "upf-n3 lost an address with its link" >&2; exit 1; }
+  ip link set port-n3 up
+  carrier LOWER_UP n3 n9
+  nsenter -t "$HOST_PID" -n ping -n -c3 -i0.2 -W2 192.0.2.1 >/dev/null || { echo "192.0.2.1 is not reached after its link came back" >&2; exit 1; }
+  echo "ok: upf-n3 and upf-n9 lose their carrier with the wire's link, and upf-n6 keeps its own"
+}
+
 for graph in upf appliance session-major; do
   [ "$graph" = upf ] || ip link show upf-n3 >/dev/null 2>&1 || interfaces
   bessd_start "$WORK/bessd.log" "$WORK/bessd.pid" || exit 1
@@ -137,6 +164,7 @@ for graph in upf appliance session-major; do
   grep -q '^holding the association' "$WORK/n4bench.log" || { echo "no session" >&2; exit 1; }
   echo "=== $graph"
   python3 ci/linux-handoff.py run "$HOST_PID" || { counters >&2; exit 1; }
+  [ "$graph" != upf ] || link_state
   stop "$N4BENCH_PID"
   N4BENCH_PID=""
   stop "$UPFD_PID"
