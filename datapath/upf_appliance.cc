@@ -72,6 +72,10 @@ const Commands UpfAppliance::cmds = {
     {"clear_tracked", "bess.pb.PacketStoreCommandClearArg", MODULE_CMD_FUNC(&UpfAppliance::CommandClearTracked), Command::THREAD_SAFE, "google.protobuf.UInt64Value"},
     {"clear_status", "bess.pb.PacketStoreCommandClearArg", MODULE_CMD_FUNC(&UpfAppliance::CommandClearStatus), Command::THREAD_SAFE, "google.protobuf.UInt64Value"},
     {"get_drops", "bess.pb.EmptyArg", MODULE_CMD_FUNC(&UpfAppliance::CommandGetDrops), Command::THREAD_SAFE, "upf.pb.UpfApplianceCommandGetDropsResponse"},
+    // Reads of control-side resolver state, serialised with the tick by the
+    // control plane's lock, as the Router's own get_neighbors.
+    {"get_neighbors", "bess.pb.EmptyArg", MODULE_CMD_FUNC(&UpfAppliance::CommandGetNeighbors), Command::THREAD_SAFE, "bess.pb.RouterCommandGetNeighborsResponse"},
+    {"get_transport_neighbors", "bess.pb.EmptyArg", MODULE_CMD_FUNC(&UpfAppliance::CommandGetTransportNeighbors), Command::THREAD_SAFE, "bess.pb.RouterCommandGetNeighborsResponse"},
     {"self_test", "bess.pb.EmptyArg", MODULE_CMD_FUNC(&UpfAppliance::CommandSelfTest), Command::THREAD_UNSAFE},
 };
 

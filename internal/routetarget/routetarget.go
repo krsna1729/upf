@@ -101,6 +101,10 @@ func Adapter(side Side) router.Adapter {
 		if len(interfaces) != 0 {
 			c.Interfaces = interfaces
 			c.MaxNeighbors = cmpOr(neighbors, min(1024, c.MaxNextHops))
+			c.NeighborAction = "get_neighbors"
+			if transport {
+				c.NeighborAction = "get_transport_neighbors"
+			}
 		}
 		return c, nil
 	}

@@ -287,6 +287,29 @@ void BindRouter(fw::ResourceBindings &codecs, route::Router &r, bool destination
         });
       })));
 }
+// Every binding of r in id order, as the Router's get_neighbors answers it. A
+// neighbor the resolver does not know yet (bound since the last tick), or that
+// it has no room for, is incomplete.
+bess::pb::RouterCommandGetNeighborsResponse NeighborStatuses(const NeighborSide &s, const route::Router &r) {
+  bess::pb::RouterCommandGetNeighborsResponse out;
+  r.ForEachNeighborBinding([&](route::NextHopId id, const route::NeighborKey &key) {
+    const bess::pb::RouterNeighborBinding binding = NeighborPb(key);
+    auto *status = out.add_neighbors();
+    status->set_next_hop_id(id.value());
+    status->set_interface_id(binding.interface_id());
+    status->set_ipv4(binding.ipv4());
+    status->set_ipv6(binding.ipv6());
+    status->set_state(bess::pb::ROUTER_NEIGHBOR_STATE_INCOMPLETE);
+    const auto known = s.resolver ? s.resolver->StatusOf(key) : std::nullopt;
+    if (!known) return;
+    if (known->state == route::NeighborState::kResolved) status->set_state(bess::pb::ROUTER_NEIGHBOR_STATE_RESOLVED);
+    if (known->state == route::NeighborState::kUnreachable) status->set_state(bess::pb::ROUTER_NEIGHBOR_STATE_UNREACHABLE);
+    if (!known->mac.IsZero()) status->set_mac_addr(known->mac.ToString());
+    status->set_reconfirming(known->reconfirming);
+    status->set_probes(known->probes);
+  });
+  return out;
+}
 void QueueUpdates(NeighborSide &s, std::span<const std::pair<route::NextHopId, route::NextHop>> updates) {
   for (const auto &u : updates) {
     auto it = std::find_if(s.pending.begin(), s.pending.end(), [&](const auto &p) { return p.first == u.first; });
@@ -372,6 +395,13 @@ struct UpfAppliance::Slow {
     else owner.Count(Reason::kNeighborPublish);
   }
 };
+
+CommandResponse UpfAppliance::CommandGetNeighbors(const bess::pb::EmptyArg &) {
+  return CommandSuccess(NeighborStatuses(slow_->inner, *router_));
+}
+CommandResponse UpfAppliance::CommandGetTransportNeighbors(const bess::pb::EmptyArg &) {
+  return CommandSuccess(NeighborStatuses(slow_->transport, *transport_router_));
+}
 
 CommandResponse UpfAppliance::InitSlow(const upf::pb::UpfApplianceArg &arg) {
   auto &memory = init_context().memory();

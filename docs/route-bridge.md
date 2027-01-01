@@ -76,8 +76,7 @@ not. To use them:
    old one goes.
 
 A flow stays on one next hop. A member that is not resolved drops its share of
-the flows: on the appliances from the start, on the graph UPF's Router once the
-wait below is over. A member that stops answering later keeps its share until
+the flows once the wait below is over. A member that stops answering later keeps its share until
 Linux changes the route or `<router>/next_hop_state` marks it down.
 
 A bridge started with a smaller range, or without `groups`, leaves the groups
@@ -90,10 +89,12 @@ BESS's routing.md has the rules for weights and for a range that is too small;
 
 ## New gateways
 
-On the graph UPF's Router a route that has another way keeps using it until its
-new gateway is resolved, for at most 2 s; then it moves and drops packets until
-the gateway answers. A route with no other way drops them from the start. The
-appliances do not report their neighbors, so there every route moves at once.
+A route that has another way keeps using it until its new gateway is resolved,
+for at most 2 s; then it moves and drops packets until the gateway answers. A
+route with no other way drops them from the start. The bridge asks the router:
+`get_neighbors` on a Router module; on an appliance `get_transport_neighbors`,
+or `get_neighbors` for `inner`. If that read fails, for example on a datapath
+plugin older than upfd, every route moves at once.
 The first solicitation leaves at once and the next ones every second for 8 s, so
 a gateway that is up answers within milliseconds.
 
@@ -101,11 +102,14 @@ a gateway that is up answers within milliseconds.
 
 - `ci/route-bridge.sh` runs `upfd -route-bridge` in a user network namespace on
   the graph UPF and both appliances. Checks: IPv4 and IPv6 routes on two
-  interfaces, replaced gateways, multipath routes and their changes, fallback to
+  interfaces, replaced gateways, a route that waits for a gateway that does not
+  answer and, on the appliances, moves at once to one that answers ARP,
+  multipath routes and their changes, fallback to
   the graph's default, collisions with Linux defaults, a graph reapply repaired
   by the next resync, a restart that withdraws what Linux deleted meanwhile, a
   range over the graph's own hop or beyond its `max_groups` refused, upfd's
-  metrics, and no change to any other resource. It sends no packets.
+  metrics, and no change to any other resource. Apart from those ARP
+  replies it sends no packets.
 - `internal/routetarget` pins the appliances' defaults in a unit test, and
   the lane checks them against the next-hop, neighbor and group capacities each
   running appliance states, for both routers.

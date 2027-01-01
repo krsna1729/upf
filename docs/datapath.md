@@ -165,7 +165,9 @@ slow path inside the module, or dropped and counted (`get_drops`, one counter
 per reason). Files: `upf_appliance.{h,cc}` (args, interface admission, commands),
 `_path.cc` (the burst), `_resources.cc` (tables and codecs), `_slow.cc` (two
 routers, resolvers, ARP/ND, transport routing, End Marker inputs), `_buffer.cc`
-(`PacketStore`), `_selftest.cc`.
+(`PacketStore`), `_selftest.cc`. `get_neighbors` (inner) and
+`get_transport_neighbors` report each binding's resolver state, as the Router's
+`get_neighbors` does.
 
 End Marker relay (TS 29.244 Table 8.2.64-1 NOTE 2), both layouts: an F-TEID
 entry's `end_marker_relays` decode as `GtpuDecap`'s do (`fteid_codec.h`; a
