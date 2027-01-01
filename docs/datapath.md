@@ -162,7 +162,7 @@ reference tunnels.
 inputs). One module owns every table, compiles against the installed BESS
 headers only, and has no fallback and no graph behind it: a frame is fast path,
 slow path inside the module, or dropped and counted (`get_drops`, one counter
-per reason). Files: `upf_appliance.{h,cc}` (args, interface admission, commands),
+per reason), or handed to Linux ([linux-handoff.md](linux-handoff.md)). Files: `upf_appliance.{h,cc}` (args, interface admission, commands),
 `_path.cc` (the burst), `_resources.cc` (tables and codecs), `_slow.cc` (two
 routers, resolvers, ARP/ND, transport routing, End Marker inputs), `_buffer.cc`
 (`PacketStore`), `_selftest.cc`. `get_neighbors` (inner) and

@@ -97,3 +97,55 @@ TEST(ApplianceFrame, UsageOctetsExcludeEthernetAndPaddingForBothFamilies) {
   v6[19] = 200;
   EXPECT_EQ(UsageOctets(v6, v6.size()), v6.size());
 }
+
+// The Linux handoff takes what is for the interface's own address and is not
+// GTP-U, and nothing else: not the subscribers' packets, nor a fragment whose
+// port is unknown.
+TEST(ApplianceFrame, OwnStackTakesLocalTrafficAndNeverGtpu) {
+  const std::array<uint8_t, 4> own4{8, 0, 0, 8};
+  std::array<uint8_t, 16> own6{};
+  own6[0] = 0x20; own6[1] = 0x01; own6[8] = 0x80; own6[15] = 0x42;
+  const auto for_stack = [&](const auto &f, uint16_t port) {
+    return IsForOwnStack(f, f.size(), own4, own6, port);
+  };
+  auto tcp = Ipv4Frame();
+  EXPECT_TRUE(for_stack(tcp, 2152));
+  EXPECT_TRUE(for_stack(tcp, 0));
+  tcp[33] = 9;  // another address: a subscriber's, or nobody's
+  EXPECT_FALSE(for_stack(tcp, 2152));
+  EXPECT_FALSE(for_stack(tcp, 0));
+
+  auto udp = Ipv4Frame();
+  udp[23] = 17; udp[36] = 0x0e; udp[37] = 0xc8;  // BFD, 3784
+  udp[38] = 0; udp[39] = 30;
+  EXPECT_TRUE(for_stack(udp, 2152));
+  udp[36] = 0x08; udp[37] = 0x68;  // GTP-U, 2152
+  EXPECT_FALSE(for_stack(udp, 2152));
+  EXPECT_TRUE(for_stack(udp, 0));  // N6 serves no GTP-U
+  udp[36] = 0x0e; udp[37] = 0xc8;
+  udp[20] = 0x20;  // the first of several fragments
+  EXPECT_FALSE(for_stack(udp, 2152));
+  udp[20] = 0; udp[21] = 3;  // a later one
+  EXPECT_FALSE(for_stack(udp, 2152));
+  EXPECT_TRUE(for_stack(udp, 0));
+
+  auto six = Ipv6Frame();
+  EXPECT_TRUE(for_stack(six, 2152));
+  six[53] = 0x43;
+  EXPECT_FALSE(for_stack(six, 2152));
+  six[38] = 0xfe; six[39] = 0x80;  // a link-local address is Linux's own
+  EXPECT_TRUE(for_stack(six, 2152));
+  six[39] = 0xc0;  // fec0::/10 is not
+  EXPECT_FALSE(for_stack(six, 2152));
+
+  // A later fragment of ICMP is handed over in IPv4, and of anything in IPv6 only
+  // where no GTP-U arrives: here its Destination Options would hide UDP.
+  auto ping = Ipv4Frame();
+  ping[23] = 1; ping[21] = 3;
+  EXPECT_TRUE(for_stack(ping, 2152));
+  auto part = Ipv6Frame();
+  part[54] = 44;  // Hop-by-Hop, then Fragment
+  part[62] = 60; part[63] = 0; part[64] = 0; part[65] = 8;
+  EXPECT_FALSE(for_stack(part, 2152));
+  EXPECT_TRUE(for_stack(part, 0));
+}

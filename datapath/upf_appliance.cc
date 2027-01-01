@@ -120,11 +120,13 @@ CommandResponse UpfAppliance::Init(const upb::UpfApplianceArg &arg) {
   for (const auto &in : arg.interfaces()) {
     if (in.ingress_gate() >= MAX_GATES || in.output_gate() >= MAX_GATES ||
         in.id() == 0 || in.id() > MAX_GATES || in.vlan() > 4095 ||
+        !bess::IsValidGateValue(in.punt_gate()) ||
         (!in.n6() && in.endpoint_id() == 0))
       return CommandFailure(EINVAL, "invalid interface gate/id/VLAN/endpoint");
     Interface iface;
     iface.ingress_gate = in.ingress_gate();
     iface.output_gate = in.output_gate();
+    if (in.has_punt_gate()) iface.punt_gate = static_cast<gate_idx_t>(in.punt_gate());
     iface.id = in.id();
     iface.vlan = in.vlan();
     iface.n6 = in.n6();
@@ -168,6 +170,16 @@ CommandResponse UpfAppliance::Init(const upb::UpfApplianceArg &arg) {
         }))
       return CommandFailure(EINVAL, "invalid or duplicate next-hop class");
     next_hop_classes_.push_back(c);
+  }
+  // User traffic must not leave by a punt gate.
+  for (const auto &iface : interfaces_) {
+    if (iface.punt_gate == DROP_GATE) continue;
+    if (std::any_of(interfaces_.begin(), interfaces_.end(),
+                    [&](const auto &other) { return other.output_gate == iface.punt_gate; }) ||
+        std::any_of(next_hop_classes_.begin(), next_hop_classes_.end(), [&](const auto &c) {
+          return c.action() == upb::UpfApplianceNextHopClass::OUTPUT && c.output_gate() == iface.punt_gate;
+        }))
+      return CommandFailure(EINVAL, "punt_gate %u is also an output_gate of user traffic", iface.punt_gate);
   }
   if (next_hop_classes_.empty())
     return CommandFailure(EINVAL, "next_hop_classes must map inner Router gates");
@@ -254,7 +266,7 @@ CommandResponse UpfAppliance::CommandGetDrops(const bess::pb::EmptyArg &) {
     "neighbor_publish", "buffer_evicted", "buffer_expired", "buffer_dropped",
     "buffer_request_full", "buffer_state_full", "neighbor_consumed",
     "end_marker_relay_unsent", "session_gone", "control_echo_response", "packet_rate",
-    "reassembly_copy_failed"};
+    "reassembly_copy_failed", "punted", "punt_copy_failed"};
   static_assert(std::size(names) == static_cast<size_t>(Reason::kCount));
   upb::UpfApplianceCommandGetDropsResponse out;
   for (size_t i = 0; i < std::size(names); ++i) {

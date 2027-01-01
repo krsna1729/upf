@@ -60,6 +60,7 @@ struct Pdr {
 };
 struct Interface {
   uint16_t ingress_gate = 0, output_gate = 0, vlan = 0, id = 0;
+  gate_idx_t punt_gate = DROP_GATE;
   bool n6 = false;
   uint32_t endpoint_id = 0, route_domain = 0, transport_route_domain = 0;
   bess::utils::Ethernet::Address mac;
@@ -109,6 +110,9 @@ enum class Reason : size_t {
   kControlEchoResponse,
   kPacketRate,
   kReassemblyCopyFailed,
+  // Not dropped: handed to Linux, whole or as a copy.
+  kPunted,
+  kPuntCopyFailed,
   kCount
 };
 inline Reason RouteFailureReason(RouteFailure failure) {
@@ -196,6 +200,15 @@ class UpfAppliance : public Module {
   // handled (answer/output, resolver consume/drop); false is ordinary IP/data.
   bool SlowIngress(Context *, bess::PacketRef, uint16_t ingress, uint16_t vlan, State &);
   bool ControlGtpu(Context *, bess::PacketRef, State &);
+  // The Linux handoff. All of it runs on frames already bound for a drop, or on
+  // ARP and ND; a frame that matches a tunnel or a PDR never reaches it.
+  // Punt sends a frame for its interface's own address to the punt gate; false:
+  // not one, or the interface has none. PuntCopy sends a copy.
+  bool Punt(bess::PacketRef, State &);
+  void PuntCopy(Context *, bess::PacketRef, const upf::appliance::Interface &);
+  // A copy of a multicast or broadcast frame to each interface it reached: IP
+  // that is not GTP-U, or an ARP reply.
+  void PuntGroup(Context *, bess::PacketRef, uint16_t ingress, uint16_t vlan);
   void Transport(bess::PacketBatch *, State *, size_t);
   // The relays of the burst's End Markers (`markers`, positions in the burst
   // whose F-TEID lookup is hits/values), as new frames through Transport,

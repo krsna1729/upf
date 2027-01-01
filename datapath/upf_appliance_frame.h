@@ -47,6 +47,30 @@ inline bool BuildPdrKey(std::span<const uint8_t> frame, size_t total, bool downl
   if (downlink) upf::datapath::PutWire32(out + kPdrUlBytes, domain);
   return true;
 }
+// Whether `frame` is IP that is certainly not GTP-U, for the Linux handoff.
+// `gtpu_port` is 0 where no GTP-U arrives (N6). A later fragment shows no port,
+// so elsewhere no fragment of UDP passes, and none of IPv6, whose protocol an
+// extension header may hide.
+inline bool ParseNotGtpu(std::span<const uint8_t> frame, size_t total, uint16_t gtpu_port,
+                         bess::packet::ParsedFrame &parsed) noexcept {
+  if (!ParsePdrFrame(frame, total, parsed)) return false;
+  if (gtpu_port == 0) return true;
+  const bool udp = parsed.protocol == 17;
+  const bool fragment = parsed.first_fragment || parsed.l4 == bess::packet::L4Kind::kNone;
+  if (fragment) return !udp && parsed.l3 == bess::packet::L3Kind::kIpv4;
+  return !udp || parsed.dst_port != gtpu_port;
+}
+// Whether it is also for its interface's own stack: addressed to `ipv4`, `ipv6`
+// (network byte order) or an IPv6 link-local address.
+inline bool IsForOwnStack(std::span<const uint8_t> frame, size_t total, std::span<const uint8_t, 4> ipv4,
+                          std::span<const uint8_t, 16> ipv6, uint16_t gtpu_port) noexcept {
+  bess::packet::ParsedFrame parsed;
+  if (!ParseNotGtpu(frame, total, gtpu_port, parsed)) return false;
+  const uint8_t *dst = parsed.dst.data();
+  return parsed.l3 == bess::packet::L3Kind::kIpv4
+      ? std::memcmp(dst, ipv4.data(), 4) == 0
+      : std::memcmp(dst, ipv6.data(), 16) == 0 || (dst[0] == 0xfe && (dst[1] & 0xc0) == 0x80);
+}
 inline uint64_t UsageOctets(std::span<const uint8_t> frame, size_t total) noexcept {
   if (frame.size() < 14) return total;
   size_t l3 = 14;

@@ -50,12 +50,14 @@ env:
   # weekly evidence pass.
   GATING_LANES: >-
     ci/smoke-gtpu.sh ci/route-path.sh ci/route-bridge.sh ci/route-bridge-packets.sh
+    ci/linux-handoff.sh
     ci/iface-path.sh ci/all-modes.sh
     ci/atsss-steer.sh
     ci/subscriber-ipv6.sh ci/gtpu-path-echo.sh ci/pdu-session-type.sh
     ci/graph-bindings.sh ci/multiworker.sh ci/cancel-under-load.sh
   CORE_LANES: >-
     ci/smoke-gtpu.sh ci/route-path.sh ci/route-bridge.sh ci/route-bridge-packets.sh
+    ci/linux-handoff.sh
     ci/iface-path.sh ci/all-modes.sh ci/veth-layouts.sh
     ci/session-instances.sh ci/session-live.sh
     ci/meter-compose.sh ci/buffer-path.sh ci/atsss-steer.sh

@@ -6,6 +6,9 @@ each route's gateway becomes a neighbor binding (`<router>/neighbors`) and
 the prefix a route to it (`<router>/routes`). A multipath route becomes a
 next-hop group (`<router>/groups`). The UPF selects no routes.
 
+The routing daemon itself can run on the UPF's addresses: see
+[Linux handoff](linux-handoff.md).
+
 The bridge is BESS's (`github.com/krsna1729/bess/sdk/go`, D-227):
 `router` is the controller that writes the tables, `routebridge` feeds it
 from rtnetlink, and `cmd/routebridge` is the standalone program. BESS's
