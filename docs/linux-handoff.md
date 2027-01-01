@@ -26,7 +26,7 @@ over. What goes there:
 | an IP multicast or broadcast frame, unless it is GTP-U | a copy to each interface with that input and VLAN |
 | an ARP or Neighbor Discovery reply from a neighbor | a copy; the UPF's resolver takes the original |
 | a broadcast ARP reply or gratuitous ARP request (a neighbor announces a new MAC) | a copy |
-| any other ARP request, or a Neighbor Solicitation for the interface's address | no: the UPF answers |
+| any other ARP request, or a Neighbor Solicitation | no: the UPF answers those for its own addresses |
 | a packet that matches a PDR, or a tunnel | no |
 | anything else | no: dropped and counted as before |
 

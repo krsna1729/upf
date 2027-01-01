@@ -336,6 +336,12 @@ def run(pid):
         send(wire, to, l3)
         if (got := reached()) != want:
             fail(f'{what} on {wire} reached {got}')
+    # One for an address the UPF answers for: the copy is made before the answer is written over it.
+    claim = arp(1, bytes(6), '198.51.100.1').replace(socket.inet_aton('198.51.100.66'), socket.inet_aton('198.51.100.1'))
+    send('n6', everyone, claim)
+    time.sleep(0.5)
+    if (got := [f for f in drain(taps['n6']) if MARK in f]) != [everyone + router + b'\x08\x06' + claim]:
+        fail(f'a gratuitous ARP request for the N6 address reached Linux as {[f.hex() for f in got]}')
     enter_ping = [*enter, 'ping', '-n', '-c1', '-W1', '-s', '1700']
     for a, answered in (('192.0.2.1', True), ('198.51.100.1', True), ('2001:db8:6::1', True), ('2001:db8:1::1', False)):
         if (subprocess.run([*enter_ping, a], capture_output=True).returncode == 0) != answered:
