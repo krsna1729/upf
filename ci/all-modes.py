@@ -209,7 +209,7 @@ class Flow:
         self.out, self.ttl, self.v6, self.pad = out, 64 - hops, v6, pad  # v6: it arrives in an IPv6 tunnel
 
     def packet(self, n, ttl=64):
-        return udp(*self.inner, MARK + struct.pack('!I', n) + bytes(self.pad), ttl)
+        return udp(*self.inner, MARK + struct.pack('!I', n) * (1 + self.pad // 4), ttl)
 
 
 def flows(chosen, switched, released, standby=False):
@@ -281,6 +281,7 @@ class Peers:
         self.n, self.got, self.control, self.arp = 0, {}, [], []
         self.markers = [0, 0]  # End Markers that left, and that should have
         self.sent = []  # (flow, number, the gateways' MACs then) of every judged packet
+        self.probes = []  # (flow, number) sent while the gateways' MACs changed
         self.gateway_macs, self.partial, self.fragmented = GATEWAY_MAC, {}, 0
 
     def send(self, endpoint, l3, port=0):
@@ -334,7 +335,7 @@ class Peers:
 
     def take(self, s, frame):
         if frame[12:14] == b'\x86\xdd' and frame[20] == 44:
-            frame = self.reassemble(frame)
+            frame = self.reassemble(s, frame)
             if frame is None:
                 return
         if frame[12:14] == b'\x86\xdd' and frame[20] == 58 and frame[54] == 135:
@@ -367,13 +368,17 @@ class Peers:
                 s.send(frame[6:12] + m + b'\x86\xdd' + struct.pack('!IHBB', 6 << 28, 32, 58, 255) + ends +
                        b'\x88\0' + struct.pack('!H', sum_) + body)
 
-    def reassemble(self, frame):
-        """The whole packet once its last fragment is here; each must fit the MTU."""
+    def reassemble(self, s, frame):
+        """The whole packet once its last fragment is here. Each must fit the MTU,
+        leave by the same port and carry the same headers, and leave once."""
         if len(frame) - 14 > MTU:
             sys.exit(f'FAIL: a fragment of {len(frame) - 14} bytes left')
-        at, = struct.unpack('!H', frame[56:58])
-        parts = self.partial.setdefault(frame[22:54] + frame[58:62], {})
-        parts[at & ~7] = (frame[62:18 + 40 + struct.unpack('!H', frame[18:20])[0] - 4], at & 1)
+        length, at = struct.unpack('!H', frame[18:20])[0], struct.unpack('!H', frame[56:58])[0]
+        key, headers = frame[22:54] + frame[58:62], (s, frame[:18] + frame[20:56])
+        first, parts = self.partial.setdefault(key, (headers, {}))
+        if headers != first or at & ~7 in parts or len(frame) != 54 + length or at & 6:
+            sys.exit(f'FAIL: a fragment by {s.getsockname()[0]} unlike its others, repeated or padded: {frame.hex()}')
+        parts[at & ~7] = (frame[62:], at & 1)
         whole, more = b'', 1
         while more:
             if len(whole) not in parts:
@@ -381,7 +386,7 @@ class Peers:
             part, more = parts[len(whole)]
             whole += part
         self.fragmented = self.fragmented + 1
-        del self.partial[frame[22:54] + frame[58:62]]
+        del self.partial[key]
         return frame[:18] + struct.pack('!HB', len(whole), frame[54]) + frame[21:54] + whole
 
     def fault(self, s, frame, out, kind, payload, macs=GATEWAY_MAC):
@@ -415,7 +420,13 @@ class Peers:
         held or copied may leave at any later step."""
         if self.markers[0] != self.markers[1]:
             sys.exit(f'FAIL: {name}: {self.markers[0]} End Markers left, want {self.markers[1]}')
+        if self.partial:
+            sys.exit(f'FAIL: {name}: {len(self.partial)} packets left in part, or a fragment twice')
         faults = {}
+        for f, n in self.probes:  # may be lost; never doubled, nor wrong for both the old MAC and the new
+            if n in self.got and (fault := self.judge(f, n, GATEWAY_MAC)) and \
+                    self.judge(f, n, self.gateway_macs):
+                faults.setdefault(f.name, []).append(fault)
         for f, n, macs in self.sent:
             if fault := self.judge(f, n, macs):
                 faults.setdefault(f.name, []).append(fault)
@@ -489,6 +500,7 @@ class Peers:
         probes = [f for f in streams if f.out]
         while time.monotonic() - began < 15:
             sent = [(f, self.packet(f, 0)) for f in probes]
+            self.probes += sent
             self.receive(0.1)
             if not any(self.judge(f, n, self.gateway_macs) for f, n in sent):
                 print(f'ok: every gateway changed its MAC: each found again within {time.monotonic() - began:.1f} s')

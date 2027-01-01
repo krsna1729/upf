@@ -36,7 +36,7 @@ const (
 
 // Transport is the modes' sessions whose outer side differs: Mode 1 to an IPv6
 // gNB (S14), Mode 4 between IPv6 UPFs (S15), and a downlink steered by a MAR,
-// its 3GPP access active and its non-3GPP one on standby (S16; TS 23.501 5.32.8).
+// its 3GPP access active and its non-3GPP one on standby (S16; TS 29.244 7.5.2.8).
 func Transport(p Peers) []Session {
 	return []Session{{
 		Name: "S14: PSA with an IPv6 N3 tunnel", Instance: "internet", SEID: SEID14,
