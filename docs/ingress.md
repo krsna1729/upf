@@ -86,7 +86,9 @@ endpoint=<id>,reference=<n3|n9>,transport-domain=<id>,source=<access|core>[,inst
 
 `transport-domain` is nonzero and selects the post-encap transport FIB; it is
 not the ingress admission key. N3 uses `source=access`; N9 uses `source=core`.
-When `-instances` is configured, endpoint mappings must name a valid instance.
+With `-instances`, a mapping may name one of them; its address then serves that
+instance alone. Without `instance` it serves all of them, as one N3 address does
+for several data networks or a data network and a 5G VN group.
 At least one IP family is required. The graph's `endpoint_id` tags and local
 addresses must agree with these mappings and with the Router resolver
 interfaces.

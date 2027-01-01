@@ -210,10 +210,11 @@ func TestParseFTEIDAddresses(t *testing.T) {
 			t.Errorf("invalid F-TEID endpoint accepted: %s", bad)
 		}
 	}
-	if _, err := parseFTEIDAddresses(entryList{
+	// One N3 address serves every instance when its endpoint names none.
+	if got, err := parseFTEIDAddresses(entryList{
 		"endpoint=7,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.9",
-	}, true); err == nil {
-		t.Error("multi-instance endpoint without instance was accepted")
+	}, true); err != nil || got[0].Instance != "" {
+		t.Errorf("an endpoint for every instance was refused: %+v, %v", got, err)
 	}
 	if _, err := parseFTEIDAddresses(entryList{
 		"endpoint=7,reference=n3,transport-domain=1,source=access,instance=foo,ipv4=192.0.2.9",
