@@ -68,7 +68,11 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     if (SlowIngress(ctx, p, ingress, vlan, s)) continue;
     const auto *eth = p.head_data<const bess::utils::Ethernet *>();
     s.interface = FindInterface(ingress, vlan, eth->dst_addr);
-    if (s.interface == nullptr) { Drop(s, Reason::kUnknownMac); continue; }
+    if (s.interface == nullptr) {
+      if (eth->dst_addr.bytes[0] & 1) PuntGroup(ctx, p, ingress, vlan);
+      Drop(s, Reason::kUnknownMac);
+      continue;
+    }
     s.endpoint_id = s.interface->endpoint_id;
     s.route_domain = s.interface->route_domain;
     s.transport_route_domain = s.interface->transport_route_domain;
@@ -94,7 +98,8 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     }
     switch (gtpu::ParseGtpuAdmission(Bytes(p), p.total_len(), port_, s.endpoint_id, &parsed[i])) {
       case gtpu::GtpuParseKind::kMalformed:
-        Drop(s, Reason::kMalformedGtpu); break;
+        if (!Punt(p, s)) Drop(s, Reason::kMalformedGtpu);
+        break;
       case gtpu::GtpuParseKind::kControl:
         // An End Marker is looked up too: its F-TEID's entry names the
         // tunnels it is relayed through (RelayEndMarkers).
@@ -192,6 +197,37 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   if (out.cnt() != 0) flush();
 }
 
+[[gnu::noinline]] bool UpfAppliance::Punt(bess::PacketRef p, State &s) {
+  const auto &iface = *s.interface;
+  if (iface.punt_gate == DROP_GATE ||
+      !upf::appliance::IsForOwnStack(
+          Bytes(p), p.total_len(),
+          std::span<const uint8_t, 4>(reinterpret_cast<const uint8_t *>(&iface.ipv4), 4),
+          std::span<const uint8_t, 16>(iface.ipv6.bytes, 16), iface.n6 ? 0 : port_))
+    return false;
+  Count(Reason::kPunted);
+  s.output_gate = iface.punt_gate;
+  s.lane = Lane::kOutput;
+  return true;
+}
+
+[[gnu::noinline]] void UpfAppliance::PuntCopy(Context *ctx, bess::PacketRef p, const Interface &iface) {
+  if (iface.punt_gate == DROP_GATE || !p.is_linear()) return;
+  const auto handle = current_worker.packet_pool()->Alloc(p.head_len());
+  if (handle == nullptr) return;
+  bess::PacketRef copy(handle);
+  std::memcpy(copy.head_data<uint8_t *>(), p.head_data<const uint8_t *>(), p.head_len());
+  Count(Reason::kPunted);
+  EmitPacket(ctx, copy, iface.punt_gate);
+}
+
+[[gnu::noinline]] void UpfAppliance::PuntGroup(Context *ctx, bess::PacketRef p, uint16_t ingress, uint16_t vlan) {
+  const auto type = gtpu::GetWire16(p.head_data<const uint8_t *>() + 12);
+  if (type != 0x0800 && type != 0x86dd) return;  // ARP is answered here alone
+  for (const auto &iface : interfaces_)
+    if (iface.ingress_gate == ingress && iface.vlan == vlan) PuntCopy(ctx, p, iface);
+}
+
 bool UpfAppliance::ControlGtpu(Context *ctx, bess::PacketRef p, State &s) {
   const gtpu::GtpuControlContext c{.port = port_, .recovery_time_stamp = stamp_,
       .errors = errors_.get(), .end_markers = end_markers_.get(), .worker = ctx->wid.value(),
@@ -242,7 +278,13 @@ void UpfAppliance::ClassifyPdr(bess::PacketBatch *batch, State *states, size_t n
   for (size_t k = 0; k < count; ++k) {
     auto &s = states[positions[k]];
     configs[k] = nullptr;
-    if (!(hits & (uint64_t{1} << k))) { Drop(s, Reason::kPdrMiss); continue; }
+    if (!(hits & (uint64_t{1} << k))) [[unlikely]] {
+      // Only what arrived on N6 as it is: not a tunnel's inner packet, nor one
+      // re-injected from a 5G VN.
+      const bool whole = dl && s.repass == 0 && s.interface != nullptr && s.interface->n6;
+      if (!whole || !Punt(batch->packet(positions[k]), s)) Drop(s, Reason::kPdrMiss);
+      continue;
+    }
     const auto &match = matches[k];
     if (match.gate == DROP_GATE) { Drop(s, Reason::kPdrDrop); continue; }
     if (match.gate != 0 && match.gate != 1) { Drop(s, Reason::kPdrGate); continue; }

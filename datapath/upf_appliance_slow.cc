@@ -502,7 +502,7 @@ void UpfAppliance::ReleaseSlow() {
   router_.reset(); transport_router_.reset(); slow_.reset();
 }
 
-bool UpfAppliance::SlowIngress(Context *, bess::PacketRef pkt, uint16_t ingress,
+bool UpfAppliance::SlowIngress(Context *ctx, bess::PacketRef pkt, uint16_t ingress,
                                uint16_t vlan, State &s) {
   const auto bytes = std::span(pkt.head_data<uint8_t *>(), pkt.head_len());
   if (bytes.size() < sizeof(Ethernet)) return false;
@@ -537,12 +537,18 @@ bool UpfAppliance::SlowIngress(Context *, bess::PacketRef pkt, uint16_t ingress,
   // control follows Vif's destination-MAC admission after own requests above.
   if (!(arp && base->n6)) {
     base = FindInterface(ingress, vlan, eth->dst_addr);
-    if (!base) { Drop(s, Reason::kUnknownMac); return true; }
+    if (!base) {
+      if (eth->dst_addr.bytes[0] & 1) PuntGroup(ctx, pkt, ingress, vlan);
+      Drop(s, Reason::kUnknownMac);
+      return true;
+    }
     s.interface = base;
   }
   if (!slow_) { Drop(s, Reason::kNeighborInputFull); return true; }
   auto &side = base->n6 ? slow_->inner : slow_->transport;
+  // A reply resolves for both: the resolver here, and Linux's own neighbors.
   const auto queue = [&] {
+    PuntCopy(ctx, pkt, *base);
     if (!side.rx.Push(RxFrame{pkt.handle(), base->id})) { Drop(s, Reason::kNeighborInputFull); return; }
     Count(Reason::kNeighborConsumed);
     s.lane = Lane::kHeld;
@@ -575,7 +581,7 @@ bool UpfAppliance::SlowIngress(Context *, bess::PacketRef pkt, uint16_t ingress,
     if (own) { s.output_gate = base->output_gate; s.lane = Lane::kOutput; }
     else queue();
   }
-  else Drop(s, Reason::kNdUnknown);
+  else if (!Punt(pkt, s)) Drop(s, Reason::kNdUnknown);
   return true;
 }
 

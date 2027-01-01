@@ -47,6 +47,22 @@ inline bool BuildPdrKey(std::span<const uint8_t> frame, size_t total, bool downl
   if (downlink) upf::datapath::PutWire32(out + kPdrUlBytes, domain);
   return true;
 }
+// Whether `frame` is for its interface's own stack: addressed to `ipv4`, `ipv6`
+// (network byte order) or an IPv6 link-local address, and not GTP-U. `gtpu_port`
+// is 0 on N6. A later UDP fragment shows no port, so no UDP fragment is handed
+// over where GTP-U arrives.
+inline bool IsForOwnStack(std::span<const uint8_t> frame, size_t total, std::span<const uint8_t, 4> ipv4,
+                          std::span<const uint8_t, 16> ipv6, uint16_t gtpu_port) noexcept {
+  bess::packet::ParsedFrame parsed;
+  if (!ParsePdrFrame(frame, total, parsed)) return false;
+  const uint8_t *dst = parsed.dst.data();
+  const bool own = parsed.l3 == bess::packet::L3Kind::kIpv4
+      ? std::memcmp(dst, ipv4.data(), 4) == 0
+      : std::memcmp(dst, ipv6.data(), 16) == 0 || (dst[0] == 0xfe && (dst[1] & 0xc0) == 0x80);
+  if (!own) return false;
+  if (gtpu_port == 0 || parsed.protocol != 17) return true;
+  return parsed.l4 == bess::packet::L4Kind::kUdp && !parsed.first_fragment && parsed.dst_port != gtpu_port;
+}
 inline uint64_t UsageOctets(std::span<const uint8_t> frame, size_t total) noexcept {
   if (frame.size() < 14) return total;
   size_t l3 = 14;
