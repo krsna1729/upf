@@ -190,14 +190,17 @@ router bgp 65001
 - `no bgp network import-check`: Linux has no route to the pool, BESS has the sessions.
 - `no bgp ebgp-requires-policy` accepts and announces everything. In production keep
   the policy, and announce the pool alone.
-- [The route bridge](route-bridge.md) gives the UPF the routes FRR learns.
-- When a neighbor or link fails, what is sent to it is lost until BFD sees it: about
-  three intervals, 300 to 400 ms here.
+- This only announces. In the shipped graphs the N6 router has one fixed gateway, so
+  uplink traffic keeps going there whatever FRR learns or BFD sees. On an appliance,
+  `route_by_destination` and [the route bridge](route-bridge.md#on-an-appliance) make
+  the UPF follow FRR's routes; `deploy/upf.yaml`'s `rt` is not set up for it.
+- When this UPF's link fails, the router there sends to it until BFD sees it: what
+  comes in about three intervals, 300 ms here, is lost.
 - FRR does not know whether `upfd` runs or the N3 side works: it announces the pool
   while its own session is up.
 
-BESS's `live_routing_host_frr` runs FRR this way on a plain BESS router. It has not
-been run on the UPF.
+BESS runs FRR this way on a plain BESS router, in a test newer than the BESS pinned
+here (`live_routing_host_frr`, krsna1729/bess#244). It has not been run on the UPF.
 
 ## Limits
 

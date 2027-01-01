@@ -423,6 +423,7 @@ def run(pid):
     # BGP packets from elsewhere, which a router passed on, take no room of the peer's.
     def bgp(src, mark, hops):
         return ip4(src, '192.0.2.1', 6, struct.pack('!HHIIBBHHH', 50000, 179, 1, 1, 5 << 4, 16, 1024, 0, 0) + mark, ttl=hops)
+    began = time.monotonic()
     for _ in range(60):
         for _ in range(100):
             send('n3', n3, bgp('10.66.0.9', MARK, 60))
@@ -430,9 +431,11 @@ def run(pid):
         time.sleep(0.005)
     time.sleep(1)
     got = [MARK + b'p' in f for f in drain(taps['n3']) if MARK in f]
-    if sum(got) != 60 or len(got) > 60 + QUEUE + RATE * 3:
-        fail(f'{sum(got)} of 60 BGP packets of the peer and {len(got) - sum(got)} of 6000 from elsewhere reached Linux')
-    print('ok: a flood at TCP 179 from off the link takes none of the peer\'s packets', flush=True)
+    most = 60 + RATE * (time.monotonic() - began) * 1.1 + 2 * QUEUE
+    if sum(got) != 60 or len(got) > most:
+        fail(f'{sum(got)} of 60 BGP packets of the peer and {len(got) - sum(got)} of 6000 from elsewhere reached Linux; at most {most:.0f} may in all')
+    print(f'ok: a flood at TCP 179 from off the link takes none of the peer\'s packets; {len(got) - 60} of its 6000 '
+          f'arrived (at most {most - 60:.0f} may)', flush=True)
     flood(send, taps, wires, n3, n6)
 
 
