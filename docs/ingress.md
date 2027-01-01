@@ -86,13 +86,16 @@ endpoint=<id>,reference=<n3|n9>,transport-domain=<id>,source=<access|core>[,inst
 
 `transport-domain` is nonzero and selects the post-encap transport FIB; it is
 not the ingress admission key. N3 uses `source=access`; N9 uses `source=core`.
-When `-instances` is configured, endpoint mappings must name a valid instance.
+With `-instances`, a mapping may name one of them; its address then serves that
+instance alone. Without `instance` it serves all of them, as one N3 address does
+for several data networks or a data network and a 5G VN group.
 At least one IP family is required. The graph's `endpoint_id` tags and local
 addresses must agree with these mappings and with the Router resolver
 interfaces.
 
 For an incoming F-TEID, the compiler selects an endpoint using the PDR's source
-interface, instance, and requested address families. Config order is the
+interface, instance, and requested address families. A mapping that names the
+instance goes before one that serves all of them; then config order is the
 CHOOSE preference. A pinned F-TEID address must match the configured local
 address. For CHOOSE, PDRs in one session that reuse a CHID share one allocated
 TEID and endpoint; distinct CHIDs can allocate independently. The compiler

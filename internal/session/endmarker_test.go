@@ -383,6 +383,23 @@ func TestFTEIDEndpointSelectionUsesSourceAndInstance(t *testing.T) {
 	if _, err := c.fteidEndpoint(withExt(&pdr{srcIfc: ie.SrcInterfaceAccess, wantIPv4: true}, pdrExt{instance: "vn"})); err == nil {
 		t.Fatal("an unmatched instance selected an endpoint")
 	}
+	// An endpoint without an instance serves every one, after those that name it
+	// whatever the order: the F-TEID's address is then the one egress sends from.
+	shared := cfg
+	shared.FTEIDEndpoints = []FTEIDEndpoint{
+		{ID: 1, ReferencePoint: "n3", SourceInterface: ie.SrcInterfaceAccess, IPv4: netip.MustParseAddr("10.90.0.9")},
+		cfg.FTEIDEndpoints[0],
+	}
+	mixed := New(shared, &recorder{}, quietLogger())
+	for instance, want := range map[string]uint32{"internet": 7, "vn": 1} {
+		for _, teid := range []uint32{0, 0x7a} {
+			p := &pdr{srcIfc: ie.SrcInterfaceAccess, teid: teid, wantIPv4: true,
+				ext: mixed.st.exts.acquire(pdrExt{instance: instance})}
+			if ep, err := mixed.fteidEndpoint(p); err != nil || ep.ID != want {
+				t.Errorf("instance %s, TEID %#x selected endpoint %+v, error %v; want %d", instance, teid, ep, err, want)
+			}
+		}
+	}
 	onlyV4 := cfg
 	onlyV4.FTEIDEndpoints = []FTEIDEndpoint{
 		cfg.FTEIDEndpoints[0],

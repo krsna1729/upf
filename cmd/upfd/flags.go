@@ -104,10 +104,9 @@ func parseFTEIDAddresses(entries entryList, multiInstance bool) ([]session.FTEID
 		}
 		if !seen["endpoint"] || !seen["reference"] || !seen["transport-domain"] ||
 			!seen["source"] || (!ep.IPv4.IsValid() && !ep.IPv6.IsValid()) ||
-			(multiInstance && (!seen["instance"] || ep.Instance == "")) ||
 			(!multiInstance && seen["instance"]) {
 			return nil, fmt.Errorf(
-				"%q: endpoint, reference, transport-domain, source and at least one address are required; instance is required only with -instances",
+				"%q: endpoint, reference, transport-domain, source and at least one address are required; instance needs -instances",
 				entry)
 		}
 		if (ep.ReferencePoint == "n3" && ep.SourceInterface != ie.SrcInterfaceAccess) ||

@@ -31,8 +31,10 @@ func requestedFTEIDFamilies(p *pdr, ext *pdrExt) []uint8 {
 }
 
 // fteidEndpoint chooses one configured ingress endpoint for a request.
-// Config order defines the CHOOSE preference; one endpoint must satisfy the
-// entire requested family set.
+// An endpoint that names the instance goes before one that serves every
+// instance, as tunnelEndpointOf has it for egress; within each, config order
+// defines the CHOOSE preference. One endpoint must satisfy the entire requested
+// family set.
 func (c *Compiler) fteidEndpoint(p *pdr) (FTEIDEndpoint, error) {
 	families := requestedFTEIDFamilies(p, c.ext(p))
 	referencePoint, ok := c.pdrReferencePoint(p)
@@ -60,15 +62,14 @@ func (c *Compiler) fteidEndpoint(p *pdr) (FTEIDEndpoint, error) {
 			ext.fteidIPv6.IsValid() && endpoint.IPv6 != ext.fteidIPv6 {
 			continue
 		}
-		candidates++
-		if candidates == 1 {
-			chosen = endpoint
-		}
-		if p.teid == 0 {
-			break
+		switch {
+		case candidates == 0 || (chosen.Instance == "" && endpoint.Instance != ""):
+			chosen, candidates = endpoint, 1
+		case (chosen.Instance == "") == (endpoint.Instance == ""):
+			candidates++
 		}
 	}
-	if candidates == 1 {
+	if candidates == 1 || (candidates > 1 && p.teid == 0) {
 		return chosen, nil
 	}
 	if candidates > 1 {
