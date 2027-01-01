@@ -54,12 +54,26 @@
 # the scenarios concurrently on one synthetic graph; ci/veth-port.sh exercises
 # upfd on one veth.
 #
-#   sudo -E ci/veth-layouts.sh
-#   PINGS=5 sudo -E ci/veth-layouts.sh   # packets per attachment per phase
+# It runs in a user, network and mount namespace of its own, not as root.
+#
+#   ci/veth-layouts.sh [layout...]
+#   PINGS=5 ci/veth-layouts.sh   # packets per attachment per phase
 
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+if [ "${VETH_LAYOUTS_NETNS:-}" != 1 ]; then
+  exec unshare -Urnm env VETH_LAYOUTS_NETNS=1 "$0" "$@"
+fi
+# This namespace's devices, and the cgroups as they were: the daemon's memory is
+# read there.
+mount --bind /sys/fs/cgroup /mnt
+mount -t sysfs sysfs /sys
+mount --move /mnt /sys/fs/cgroup
+ip link set lo up
+# Several devices hold addresses of one subnet: a strict reverse path check
+# would drop the ARP of all but one.
+sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
 . "$ROOT/ci/bess-env.sh"
 PLUG=${PLUG:-$ROOT/datapath/build}
 GO=${GO:-$(MISE_GO_VERSION=${MISE_GO_VERSION:-1.27.2} mise which go 2>/dev/null || echo go)}
@@ -69,7 +83,10 @@ PINGS=${PINGS:-3}
 [[ "$PINGS" =~ ^[1-9][0-9]*$ ]] || { echo "veth-layouts: PINGS must be a positive integer" >&2; exit 2; }
 BURST=16 # the G-PDUs ahead of the End Marker in mode4_end_marker_order's burst
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/upf-veth-layouts-XXXXXX")
+export TMPDIR=${TMPDIR:-$ROOT/build/run}
+mkdir -p "$TMPDIR"
+WORK=$(mktemp -d "$TMPDIR/upf-vl-XXXXXX")
+export GLOG_log_dir=$WORK RUNTIME_DIRECTORY=$WORK # DPDK's sockets go here
 LOG=$WORK/bessd.log
 BESSD_PID=
 BESSD_STARTED=0
@@ -97,7 +114,6 @@ bc() { "$BESSCTL" -s "$SERVER" "$@"; }
 stop_bessd() {
   [ "$BESSD_STARTED" = 1 ] || return 0
   local mem=0
-  # sudo is $BESSD_PID; the pid file names the daemon itself.
   bessd_mem_check "$(tr -d '\000' <"$WORK/bessd.pid" 2>/dev/null)" || mem=1
   if bc status >/dev/null 2>&1; then
     bc shutdown >/dev/null 2>&1 || true
@@ -110,7 +126,7 @@ stop_bessd() {
   if kill -0 "$BESSD_PID" 2>/dev/null; then
     if [ -f "$WORK/bessd.pid" ]; then
       daemon_pid=$(tr -d '\000' <"$WORK/bessd.pid")
-      sudo kill -9 "$daemon_pid" 2>/dev/null || true
+      kill -9 "$daemon_pid" 2>/dev/null || true
     fi
     kill -9 "$BESSD_PID" 2>/dev/null || true
   fi
@@ -129,7 +145,7 @@ stop_bessd() {
 remove_veths() {
   local name
   for name in "${CURRENT_VETHS[@]}"; do
-    sudo ip link del "$name" 2>/dev/null || true
+    ip link del "$name" 2>/dev/null || true
   done
   CURRENT_VETHS=()
 }
@@ -226,14 +242,14 @@ create_veths() {
     if ip link show "${VETHS[$i]}" >/dev/null 2>&1 || ip link show "${PEERS[$i]}" >/dev/null 2>&1; then
       fail "refusing to reuse existing interfaces ${VETHS[$i]}/${PEERS[$i]}"
     fi
-    sudo ip link add "${VETHS[$i]}" type veth peer name "${PEERS[$i]}" numrxqueues 1 numtxqueues 1
+    ip link add "${VETHS[$i]}" type veth peer name "${PEERS[$i]}" numrxqueues 1 numtxqueues 1
     CURRENT_VETHS+=("${VETHS[$i]}")
-    sudo sysctl -qw "net.ipv6.conf.${VETHS[$i]}.disable_ipv6=1" "net.ipv6.conf.${PEERS[$i]}.disable_ipv6=1" || true
+    sysctl -qw "net.ipv6.conf.${VETHS[$i]}.disable_ipv6=1" "net.ipv6.conf.${PEERS[$i]}.disable_ipv6=1" || true
     # The BESS-facing end receives frames addressed to the endpoints' MACs,
     # never its own: it must be promiscuous (asserted after the graph starts).
-    sudo ip link set "${VETHS[$i]}" promisc on
-    sudo ip link set "${VETHS[$i]}" up
-    sudo ip link set "${PEERS[$i]}" up
+    ip link set "${VETHS[$i]}" promisc on
+    ip link set "${VETHS[$i]}" up
+    ip link set "${PEERS[$i]}" up
   done
 
   declare -A created_devs configured_addrs
@@ -245,23 +261,23 @@ create_veths() {
     if [ "$vlan" != 0 ]; then
       dev="$base.$vlan"
       if [ -z "${created_devs["$dev"]:-}" ]; then
-        sudo ip link add link "$base" name "$dev" type vlan id "$vlan"
+        ip link add link "$base" name "$dev" type vlan id "$vlan"
         # Slash-separated keys: a VLAN device's name has a dot in it.
-        sudo sysctl -qw "net/ipv6/conf/$dev/disable_ipv6=1" || true
-        sudo ip link set "$dev" up
+        sysctl -qw "net/ipv6/conf/$dev/disable_ipv6=1" || true
+        ip link set "$dev" up
         created_devs["$dev"]=1
       fi
     fi
     addr_key="${dev}:${A_SRC[$k]}"
     if [ -z "${configured_addrs["$addr_key"]:-}" ]; then
-      sudo ip addr add "${A_SRC[$k]}/24" dev "$dev"
+      ip addr add "${A_SRC[$k]}/24" dev "$dev"
       configured_addrs["$addr_key"]=1
     fi
     A_DEV[$k]=$dev
-    sudo ip neigh replace "${A_IP[$k]}" lladdr "${A_MAC[$k]}" dev "$dev" nud permanent
+    ip neigh replace "${A_IP[$k]}" lladdr "${A_MAC[$k]}" dev "$dev" nud permanent
     # The host is a peer, not a router: what the graph sends it toward the
     # data network stops here.
-    sudo sysctl -qw "net/ipv4/conf/$dev/forwarding=0"
+    sysctl -qw "net/ipv4/conf/$dev/forwarding=0"
 
     port_mac=$(cat "/sys/class/net/${VETHS[$port]}/address" | tr '[:upper:]' '[:lower:]')
     if [ "$port_mac" = "${A_MAC[$k]}" ]; then
@@ -289,8 +305,8 @@ create_veths() {
 }
 
 route_to() { # route_to <address> <attachment>
-  sudo ip route replace "$1/32" dev "${A_DEV[$2]}" metric "$((100 + $2))"
-  sudo ip neigh replace "$1" lladdr "${A_MAC[$2]}" dev "${A_DEV[$2]}" nud permanent
+  ip route replace "$1/32" dev "${A_DEV[$2]}" metric "$((100 + $2))"
+  ip neigh replace "$1" lladdr "${A_MAC[$2]}" dev "${A_DEV[$2]}" nud permanent
 }
 
 # assert_promisc: every BESS-facing veth still carries PROMISC once the PMDs
@@ -313,8 +329,8 @@ start_bessd() {
   fi
   export LD_LIBRARY_PATH=$STAGE/lib:$DPDK_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
   bessd_launcher || fail "no memory declaration for this lane"
-  "${BESSD_LAUNCH[@]}" sudo -E env LD_LIBRARY_PATH="$LD_LIBRARY_PATH" \
-    "$BESSD" --mem_backing=normal -p "$BESS_PORT" -i "$WORK/bessd.pid" -modules="$PLUG" -f "${BESSD_POOL[@]}" >"$LOG" 2>&1 &
+  "${BESSD_LAUNCH[@]}" \
+    "$BESSD" --mem_backing=normal -skip_root_check -p "$BESS_PORT" -i "$WORK/bessd.pid" -modules="$PLUG" -f "${BESSD_POOL[@]}" >"$LOG" 2>&1 &
   BESSD_PID=$!
   BESSD_STARTED=1
   for _ in $(seq 1 60); do
@@ -364,18 +380,18 @@ send_phase() {
     for k in "${!A_NAME[@]}"; do
       [ "${A_NAME[$k]}" = "${P_EP[$r]}" ] || continue
       if [ "${P_KIND[$r]}" = gpdu ]; then
-        sudo "$WORK/vethlayout" -send-gpdu -device "${A_DEV[$k]}" -local "${A_SRC[$k]}" \
+        "$WORK/vethlayout" -send-gpdu -device "${A_DEV[$k]}" -local "${A_SRC[$k]}" \
           -remote "${LOCAL[${P_EP[$r]}]}" -teid "$teid" -ue "${P_SRC[$r]}" \
           -dst "${P_DST[$r]}" -sport "${P_SPORT[$r]}" -dport "${P_DPORT[$r]}" -count "$count"
       elif [ "${P_KIND[$r]}" = em ]; then
-        sudo "$WORK/vethlayout" -send-end-marker -device "${A_DEV[$k]}" -local "${A_SRC[$k]}" \
+        "$WORK/vethlayout" -send-end-marker -device "${A_DEV[$k]}" -local "${A_SRC[$k]}" \
           -remote "${LOCAL[${P_EP[$r]}]}" -teid "$teid" -count "$count"
       elif [ "${P_KIND[$r]}" = burst ]; then
-        sudo "$WORK/vethlayout" -send-burst -device "${A_DEV[$k]}" -local "${A_SRC[$k]}" \
+        "$WORK/vethlayout" -send-burst -device "${A_DEV[$k]}" -local "${A_SRC[$k]}" \
           -remote "${LOCAL[${P_EP[$r]}]}" -teid "$teid" -ue "${P_SRC[$r]}" \
           -dst "${P_DST[$r]}" -sport "${P_SPORT[$r]}" -dport "${P_DPORT[$r]}" -count "$BURST"
       else
-        sudo "$WORK/vethlayout" -send-udp -device "${A_DEV[$k]}" -local "${A_SRC[$k]}" \
+        "$WORK/vethlayout" -send-udp -device "${A_DEV[$k]}" -local "${A_SRC[$k]}" \
           -dst "${P_DST[$r]}" -sport "${P_SPORT[$r]}" -dport "${P_DPORT[$r]}" -count "$count"
       fi
       [ "$1" = unknown ] && return 0
@@ -675,7 +691,7 @@ run_layout() {
 
   # AF_PACKET capture needs CAP_NET_RAW; if the sink exits, the host can
   # send ICMP replies instead of absorbing the graph's GTP-U egress.
-  sudo -n "$WORK/vethlayout" -sink-udp 2152 >"$WORK/sink.log" 2>&1 &
+  "$WORK/vethlayout" -sink-udp 2152 >"$WORK/sink.log" 2>&1 &
   SINK_PID=$!
   HS=$WORK/handshake-$LAYOUT
   mkdir -p "$HS"
@@ -687,10 +703,10 @@ run_layout() {
   DRIVER_PID=$!
   await established.done
   for m in 1 2 3 4 5 6; do
-    grep -q "^vethlayout: established: Mode $m " "$WORK/driver.log" ||
+    grep -q "^scenario: established: Mode $m " "$WORK/driver.log" ||
       fail "$LAYOUT: the driver established no Mode $m session"
   done
-  grep -q "^vethlayout: established: Mode 5 .*S12: " "$WORK/driver.log" ||
+  grep -q "^scenario: established: Mode 5 .*S12: " "$WORK/driver.log" ||
     fail "$LAYOUT: the driver established no N19 group session"
   echo "ok: $LAYOUT: Modes 1 to 6 and the N19 group session established over N4 in one compiler"
 
@@ -756,9 +772,10 @@ run_layout() {
   remove_veths
 }
 
-for layout in one-mac one-vlan one-hybrid two-n3n9-n6 two-n3n6-n9 two-n6n9-n3 three-vif three-direct four-fanin; do
+[ $# != 0 ] || set -- one-mac one-vlan one-hybrid two-n3n9-n6 two-n3n6-n9 two-n6n9-n3 three-vif three-direct four-fanin
+for layout in "$@"; do
   echo "veth-layouts: testing $layout"
   run_layout "$layout"
 done
 
-echo "veth-layouts: ok (9 attachment layouts, up to 4 promiscuous PMD ports; Modes 1 to 6 and N19 over N4 through the compiled pipeline on every attachment, End Markers relayed by the datapath through transit and forwarding tunnels behind their G-PDUs, endpoint-scoped GTP-U admission, unknown-TEID separation)"
+echo "veth-layouts: ok ($# attachment layouts, up to 4 promiscuous PMD ports; Modes 1 to 6 and N19 over N4 through the compiled pipeline on every attachment, End Markers relayed by the datapath through transit and forwarding tunnels behind their G-PDUs, endpoint-scoped GTP-U admission, unknown-TEID separation)"

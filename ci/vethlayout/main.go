@@ -37,7 +37,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -748,13 +747,6 @@ type packet struct {
 	chosen                string
 }
 
-// The F-TEIDs Mode 6's forwarding PDRs are given (scenario.CreateForwarding):
-// S10's from the source RAN, S13's from the source UPF.
-const (
-	chosenS10 = "s10fwd"
-	chosenS13 = "s13fwd"
-)
-
 // packets is every scenario phase's sends, in ci/scenario's identities:
 //
 //	unknown  a TEID no session admits
@@ -798,15 +790,15 @@ func packets() []packet {
 		{"m6ul", "n3", "gpdu", scenario.UpTEID13, scenario.UE13, dataNetwork, 40000, 53, ""},
 		{"m6dl", "n9", "gpdu", scenario.CoreTEID10, dataNetwork, scenario.UE10, 5000, 53, ""},
 		{"m6t", "n9", "gpdu", scenario.CoreTEID13, dataNetwork, scenario.UE13, 5000, 53, ""},
-		{"m6fwd", "n3", "gpdu", 0, dataNetwork, scenario.UE10, 5000, 53, chosenS10},
-		{"m6fwd", "n3", "gpdu", 0, dataNetwork, scenario.UE13, 5000, 53, chosenS13},
-		{"m6gone", "n3", "gpdu", 0, dataNetwork, scenario.UE10, 5000, 53, chosenS10},
-		{"m6gone", "n3", "gpdu", 0, dataNetwork, scenario.UE13, 5000, 53, chosenS13},
+		{"m6fwd", "n3", "gpdu", 0, dataNetwork, scenario.UE10, 5000, 53, scenario.ChosenS10},
+		{"m6fwd", "n3", "gpdu", 0, dataNetwork, scenario.UE13, 5000, 53, scenario.ChosenS13},
+		{"m6gone", "n3", "gpdu", 0, dataNetwork, scenario.UE10, 5000, 53, scenario.ChosenS10},
+		{"m6gone", "n3", "gpdu", 0, dataNetwork, scenario.UE13, 5000, 53, scenario.ChosenS13},
 		{"m6gone", "n3", "gpdu", scenario.UpTEID10, scenario.UE10, dataNetwork, 40000, 53, ""},
 		{"m6gone", "n9", "gpdu", scenario.CoreTEID10, dataNetwork, scenario.UE10, 5000, 53, ""},
 		{"m6em", "n9", "em", scenario.CoreTEID10, "-", "-", 0, 0, ""},
-		{"m6em", "n3", "em", 0, "-", "-", 0, 0, chosenS10},
-		{"m6em", "n3", "em", 0, "-", "-", 0, 0, chosenS13},
+		{"m6em", "n3", "em", 0, "-", "-", 0, 0, scenario.ChosenS10},
+		{"m6em", "n3", "em", 0, "-", "-", 0, 0, scenario.ChosenS13},
 		{"m6em", "n9", "em", scenario.CoreTEID11, "-", "-", 0, 0, ""},
 		{"m6em", "n3", "em", scenario.UpTEID1, "-", "-", 0, 0, ""},
 	}
@@ -881,10 +873,8 @@ func writeContract(path string, groups [][]string, eps []endpoint, p plan) error
 	return os.WriteFile(path, []byte(b.String()), 0o644)
 }
 
-// drive is the compiler for one layout: every permitted mode's sessions
-// first, each established over N4 (scenario.Serve), both Routers resolved,
-// then the shell's phases. Mode 6 runs on S10 and S13, their own sessions, so
-// the other modes stay steady throughout.
+// drive is the compiler for one layout: it runs ci/scenario's procedure over N4
+// (scenario.Serve) once both Routers have resolved.
 func drive(name, target, handshake string) error {
 	cfg, err := layoutFor(name)
 	if err != nil {
@@ -919,92 +909,12 @@ func drive(name, target, handshake string) error {
 	}
 	defer stop()
 
-	seids := map[uint64]uint64{}
-	for _, m := range scenario.Modes(p.peers) {
-		for _, s := range m.Sessions {
-			seid, err := scenario.Establish(smf, s, p.local)
-			if err != nil {
-				return fmt.Errorf("mode %d: %w", m.Number, err)
-			}
-			seids[s.SEID] = seid
-			fmt.Printf("vethlayout: established: Mode %d (%s): %s (SEID %d)\n", m.Number, m.Name, s.Name, seid)
-		}
-	}
-	if err := awaitNeighbors(ctx, client, map[string]int{
-		"rt":           1, // the N6 hop
-		"rt_transport": len(eps) - len(attachments(eps, "n6")),
-	}); err != nil {
-		return err
-	}
-	// The shell drives Modes 1 to 5, N19, and Mode 6's steady state (S13's
-	// downlink held) with every session above live.
-	const within = 5 * time.Minute
-	if err := scenario.Pass(handshake, "established", within); err != nil {
-		return err
-	}
-
-	// Mode 6 preparation (TS 23.502 4.9.1.3.2): 11b at the target UPF (S13),
-	// then 11d at the source UPF (S10), each answering the F-TEID it chose.
-	seid10, seid13 := seids[scenario.SEID10], seids[scenario.SEID13]
-	for _, f := range []struct {
-		step, chosen string
-		seid         uint64
-		teid         uint32
-	}{
-		{"11b: S13's forwarding tunnel to the target RAN", chosenS13, seid13, scenario.TargetForwardTEID},
-		{"11d: S10's forwarding tunnel to the target UPF", chosenS10, seid10, scenario.ForwardTEID},
-	} {
-		resp, err := scenario.Modify(smf, scenario.CreateForwarding(f.seid, internet, f.teid, p.peers.GNB2), "Mode 6 "+f.step)
-		if err != nil {
-			return err
-		}
-		teid, addr, err := scenario.Forwarding(resp)
-		if err != nil {
-			return fmt.Errorf("Mode 6 %s: %w", f.step, err)
-		}
-		// The forwarding PDR is typed N3 for data forwarding: its F-TEID is
-		// the N3 endpoint's, where the forwarded downlink arrives.
-		if addr != p.local.N3 {
-			return fmt.Errorf("Mode 6 %s: the UP chose an F-TEID on %s, want the N3 endpoint %s", f.step, addr, p.local.N3)
-		}
-		if handshake != "" {
-			if err := os.WriteFile(filepath.Join(handshake, "teid-"+f.chosen), []byte(fmt.Sprint(teid)), 0o644); err != nil {
-				return err
-			}
-		}
-		fmt.Printf("vethlayout: Mode 6 %s: the UP chose F-TEID %#x on %s\n", f.step, teid, addr)
-	}
-	// Execution (4.9.1.3.3): step 3b's forwarding, then 8a.
-	if err := scenario.Pass(handshake, "forward", within); err != nil {
-		return err
-	}
-	if _, err := scenario.Modify(smf, scenario.SwitchDownlink(seid13, scenario.DLTEID13, p.peers.GNB2),
-		"Mode 6 8a: S13's downlink to the target RAN"); err != nil {
-		return err
-	}
-	// Step 11: the SMF starts its indirect data forwarding timer.
-	expiry := time.Now().Add(scenario.ForwardingTimer)
-	fmt.Println("vethlayout: Mode 6 8a: S13's downlink FAR forwards to the target RAN; the forwarding timer started")
-	if err := scenario.Pass(handshake, "switched", within); err != nil {
-		return err
-	}
-	// The SMF's indirect data forwarding timer: 13a releases the source UPF's
-	// session, 15a the target UPF's forwarding resources.
-	time.Sleep(time.Until(expiry))
-	if err := scenario.Release(smf, seid10, "Mode 6 13a: releasing S10"); err != nil {
-		return err
-	}
-	if _, err := scenario.Modify(smf, scenario.ReleaseForwarding(seid13), "Mode 6 15a: releasing S13's forwarding PDR and FAR"); err != nil {
-		return err
-	}
-	fmt.Println("vethlayout: Mode 6: timer expired; S10 released (13a), S13's forwarding resources removed (15a)")
-	// The shell checks the release and replays every earlier phase: no later
-	// session or modification may have overwritten an earlier one.
-	if err := scenario.Pass(handshake, "released", within); err != nil {
-		return err
-	}
-	fmt.Println("vethlayout: every mode's sessions were held live to the end: 1, 2, 3, 4, 5 with N19, 6")
-	return nil
+	return scenario.Run(smf, p.peers, p.local, handshake, func() error {
+		return awaitNeighbors(ctx, client, map[string]int{
+			"rt":           1, // the N6 hop
+			"rt_transport": len(eps) - len(attachments(eps, "n6")),
+		})
+	})
 }
 
 // awaitNeighbors waits until each Router's resolver reports the expected

@@ -353,53 +353,30 @@ not ship) and `ci/session-path.sh`, `ci/n4-path.sh`, `ci/session-report.sh`,
 
 ## Target parity and graph-only exemptions
 
-Critical session behavior is implemented on all three targets and exercised
-by the all-target lanes:
-- **QERs, meters and packet rates**: `ci/session-path.sh` runs the GBR split,
-  directional QER meter, packet-rate and two-QER meter-stack tests on graph,
-  appliance and session-major, and `ci/multiworker.sh` runs them again on two
-  workers on all three (on the graph each worker sends an uplink stream, so
-  `pr_ul` and `cnt_ul` charge one quota from both); `ci/session-live.sh` runs
-  the session lifecycle on all three; `ci/session-report.sh` runs URR
-  reporting on all three.
-- **Routing and forwarding**: `ci/session-path.sh` covers the hop path;
-  `ci/route-path.sh` covers destination-mode routing and TTL;
-  `ci/session-instances.sh` covers multiple network instances and exits;
-  `ci/gtpu-path-echo.sh` covers the routed transport path. Both appliance
-  layouts implement OUTPUT, ENCAP and REINJECT_DL next-hop actions and the
-  internal/transport routers; `TestLiveScenarioRoutingOnAppliances` drives
-  UL CL (N6 and N9 branches), Mode 4 N9-to-N9 transit, 5G VN S4->S5
-  re-injection, N19 both ways, and Mode 6 forwarding and target downlink switch
-  on appliance and session-major. The graph's `iface-path` lane covers the full
-  Source/Destination Interface grammar matrix.
-- **Buffering and error paths**: `ci/buffer-path.sh` runs on all three targets;
-  error indication, End Marker tracking and relay are part of the same
-  appliance module commands and are covered by the all-target lanes above.
+[docs/parity.md](parity.md) lists each behavior with the test that proves it on
+the graph UPF, the appliance and session-major, and every gap. It is rendered from
+`ci/parity.json`, and CI fails if a test named there does not exist or is not called
+for that target. It reads the scripts, so it does not notice a test that skips itself.
 
-Graph-only lanes are deliberate test-composition exemptions:
-- `ci/meter-compose.sh`: isolated `Meter(levels: 2)` module fixture. The
-  all-target `TestLiveTwoQERsComposeOneMeterStack` exercises the same two-QER
-  stack through the compiler and real PFCP; the graph fixture remains as the
-  direct module probe.
-- `ci/atsss-steer.sh`: isolated `AtsssSteer` module windows; the appliance
-  modules enable ATSSS internally and their policy/health state is part of the
-  session path. MAR access selection is exercised on all targets by
-  `ci/pdu-session-type.sh`; health-driven access failover is proven only by
-  this graph lane.
-- `ci/smoke-gtpu.sh`: byte-level single-module admission/decap/echo/encap
-  probe; the all-target packet lanes cover the equivalent data paths.
-- `ci/iface-path.sh`: graph-wiring matrix for the interface grammar and its
-  exact module gate/ARP byte checks. Its driver observes graph module gates
-  (`rt`, `arp_n6`, `decap0`, `em_relay`) that have no separate appliance
-  module. The shared compiler enforces the same grammar and the appliance
-  routing scenarios are covered by `TestLiveScenarioRoutingOnAppliances`; the
-  graph lane remains the exhaustive grammar and ARP matrix.
-- `ci/veth-port.sh`, `ci/veth-transport.sh`, `ci/veth-layouts.sh`: root-only
-  veth/PMD and production-graph layout lanes; the appliance layouts are driven
-  by socket fixtures in the all-target lanes and on two workers by
-  `ci/multiworker.sh`. Dynamic ARP/ND resolution, neighbor MAC changes,
-  unreachable gateway behavior and outer IPv6 fragmentation are not proven by
-  an appliance-specific lane.
+`ci/all-modes.sh` is the common ground: the three graphs of `deploy/` with their
+ports on veths, `upfd`, and Modes 1 to 6 and N19 at once, each packet checked at
+the host it must reach.
+
+An appliance input gate serves N6 or the N3/N9 interfaces, not both, and the module
+takes a VLAN tag off but adds none. A NIC that carries N6 and a tunnel interface
+therefore needs modules around it, which `ci/all-modes.py` builds and tests:
+
+- by MAC: a `WildcardMatch` on the destination MAC sends N6's frames to N6's gate
+  and the rest to gate 0, and broadcast and multicast through a `Replicate` to both;
+- by VLAN: a `VLANSplit` on input, each VLAN to its interface's gate, and a
+  `VLANPush` on each output.
+
+Graph-only by design:
+- `ci/meter-compose.sh`, `ci/atsss-steer.sh` and `ci/smoke-gtpu.sh` test one module
+  of the graph UPF. The appliances have these functions inside one module, which the
+  all-target lanes test.
+- `ci/iface-path.sh` reads the gates of the graph's own modules (`rt`, `arp_n6`,
+  `decap0`, `em_relay`).
 - Custom PDR key field selection is graph-only (Limits above): appliance PDR
   keys are fixed normalized layouts, while every 3GPP PDR matching input is
   supported.

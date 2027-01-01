@@ -46,16 +46,17 @@ env:
   # N4_LANES run once per UPF_TARGET, so a lane that reads UPF_TARGET and does
   # not loop the layouts itself belongs there; in GATING_LANES or CORE_LANES
   # it proves the graph layout alone.
-  # Root-backed veth lanes run only through the weekly evidence pass.
+  # Root-backed veth lanes (veth-port, veth-transport) run only through the
+  # weekly evidence pass.
   GATING_LANES: >-
     ci/smoke-gtpu.sh ci/route-path.sh ci/route-bridge.sh ci/route-bridge-packets.sh
-    ci/iface-path.sh
+    ci/iface-path.sh ci/all-modes.sh
     ci/atsss-steer.sh
     ci/subscriber-ipv6.sh ci/gtpu-path-echo.sh ci/pdu-session-type.sh
     ci/graph-bindings.sh ci/multiworker.sh ci/cancel-under-load.sh
   CORE_LANES: >-
     ci/smoke-gtpu.sh ci/route-path.sh ci/route-bridge.sh ci/route-bridge-packets.sh
-    ci/iface-path.sh
+    ci/iface-path.sh ci/all-modes.sh ci/veth-layouts.sh
     ci/session-instances.sh ci/session-live.sh
     ci/meter-compose.sh ci/buffer-path.sh ci/atsss-steer.sh
     ci/multiworker.sh
@@ -96,6 +97,9 @@ jobs:
           UPF_TEST_MEM_REQUIRE_SCOPE=1 ci/run_capped.py --self-test
           ci/check-test-memory.py --self-test
           ci/check-test-memory.py
+      # Every test ci/parity.json names exists and runs on its target.
+      - name: Target parity matrix
+        run: ci/parity.py
       - name: Go vet
         run: go vet ./...
       - name: Go tests and claims' unit evidence

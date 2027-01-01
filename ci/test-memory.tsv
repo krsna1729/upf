@@ -97,6 +97,7 @@ lane     pdu-session-type     800     # 486.6 / not measured (2026-12-10, pin 02
 # core/modules/packet_store.cc:209-219), and bessd takes only a power of two
 # (core/runtime/opts.cc:248-258): the lane runs 262144 buffers, the default.
 lane     buffer-path          1392    # 1044.2 / 1107.5
-lane     veth-layouts         720     # 510.7 / 574.6
+lane     veth-layouts         808     # 461.0 (one layout) / 646.5 (2027-01-01)
+lane     all-modes            808     # 477.5 / 643.6 (2027-01-01; the graph UPF, the largest of its daemons)
 lane     veth-port            728     # 512.7 / 581.2
 lane     veth-transport       720     # 510.7 / 575.0

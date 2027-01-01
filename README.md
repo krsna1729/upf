@@ -200,9 +200,9 @@ sessions at 10K N4 changes/s**; 19.7 end-to-end cores per 100K deletions/s and
 ## The inner loop
 
 These are source/CI lanes, not runtime requirements. The Python helpers
-render graphs and enforce test limits. No physical NIC is needed. The three
-veth lanes need root to create temporary links (and a namespace for
-`veth-transport`); the other lanes run unprivileged on free ports.
+render graphs and enforce test limits. No physical NIC is needed. `ci/veth-port.sh`
+and `ci/veth-transport.sh` need root to create temporary links (and a namespace
+for `veth-transport`); the other lanes run unprivileged on free ports.
 
 ```sh
 go test ./cmd/... ./internal/...                 # after a Go change
@@ -238,10 +238,11 @@ Run the lane that proves the path you touched:
 | `ci/buffer-path.sh` | BAR buffering, DDN, and the duration's expiry on all three targets |
 | `ci/graph-bindings.sh` | startup bindings for shipped and generated graphs, including all nine veth layouts; no dataplane ports opened and no packets sent; a refused apply that tears down a PacketRate before the rules naming it leaves the daemon and its graph |
 | `ci/iface-path.sh` | every Source/Destination Interface value and the exit it names; a ULCL session's two uplink PDRs take the data network's hop and an N9 tunnel, and its remote PSA's downlink arrives on N9; Mode 4's N9 transit, N19 through a group-level session, and Mode 6's indirect forwarding step by step, End Markers relayed through its tunnels and Mode 4's; Modes 1 to 6 and N19 live together with every stream at once, each session's bytes at its own exit |
+| `ci/all-modes.sh` | `deploy/upf.yaml`, `deploy/appliance.yaml` and `deploy/session-major.yaml` with their ports on veths: Modes 1 to 6 and N19 at once at every step of Mode 6's handover, each packet leaving once by its own exit with its tunnel and inner bytes, End Markers relayed last; both appliances on seven layouts of one to four NICs (user network namespace) |
 | `ci/meter-compose.sh` | graph-only fixture for two QERs on one PDR composing one two-level Meter |
 | `ci/veth-port.sh` | one PMD port split into N3/N6/N9; the post-encap Router resolves its outer next hop on the veth (needs root) |
 | `ci/veth-transport.sh` | the outer transport Router on a veth, byte-checked on the peer: ARP and ND resolution, outer TTL/hop limit decremented once and the inner TTL only by the inner hop (IPv4 and IPv6 tunnels), routed End Markers, a neighbor MAC change followed, an unreachable gateway failing closed (needs root) |
-| `ci/veth-layouts.sh` | nine real-veth layouts: all five 1–3-PMD partitions, MAC/VLAN demux, direct per-port tags, four-port fan-in; each the production-shaped graph with Modes 1 to 6 and N19 established together over N4 and driven on every attachment, End Markers relayed through transit and forwarding tunnels to the peer, same N3/N9 local IPv4+TEID, and unknown-TEID handling (needs root) |
+| `ci/veth-layouts.sh` | nine real-veth layouts: all five 1–3-PMD partitions, MAC/VLAN demux, direct per-port tags, four-port fan-in; each the production-shaped graph with Modes 1 to 6 and N19 established together over N4 and driven on every attachment, End Markers relayed through transit and forwarding tunnels to the peer, same N3/N9 local IPv4+TEID, and unknown-TEID handling (user network namespace; nightly) |
 | `ci/session-instances.sh` | one subscriber address served by two network instances, each with its own F-TEID and exit, on all three targets |
 | `ci/gtpu-path-echo.sh` | a routed GTP-U path Echo round trip on all three targets |
 | `ci/atsss-steer.sh` | a MAR's two accesses, the health table, policy update and erase; every window byte-checked |
@@ -253,11 +254,9 @@ Push and pull request checks and the nightly run execute `ci/session-path.sh`,
 and `session-major`; `ci/route-path.sh`, `ci/session-instances.sh`,
 `ci/gtpu-path-echo.sh`, `ci/pdu-session-type.sh`, `ci/subscriber-ipv6.sh`,
 `ci/buffer-path.sh` and `ci/session-live.sh` loop the three targets themselves.
-Graph-only module/veth probes (`meter-compose`, `atsss-steer`, `smoke-gtpu`,
-`iface-path`, `veth-*`) are listed under "Target parity and graph-only
-exemptions" in `docs/datapath.md`; QERs, meters and routing run on all targets.
-The weekly evidence run includes the root-only veth lanes; they do not run
-on pushes, pull requests or the nightly run.
+[docs/parity.md](docs/parity.md) lists what each target is tested for and the gaps.
+The weekly evidence run includes the root-only lanes (`veth-port`,
+`veth-transport`); they do not run on pushes, pull requests or the nightly run.
 
 Every lane starts its own `bessd` on free ports, writes under `build/run/`, and
 fails unless the daemon shuts down cleanly and stays within its memory row.
