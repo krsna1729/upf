@@ -207,7 +207,7 @@ class UpfAppliance : public Module {
   bool Punt(bess::PacketRef, State &);
   void PuntCopy(Context *, bess::PacketRef, const upf::appliance::Interface &);
   // A copy of a multicast or broadcast frame to each interface it reached: IP
-  // that is not GTP-U, or an ARP reply.
+  // that is not GTP-U, an ARP reply or a gratuitous ARP request.
   void PuntGroup(Context *, bess::PacketRef, uint16_t ingress, uint16_t vlan);
   void Transport(bess::PacketBatch *, State *, size_t);
   // The relays of the burst's End Markers (`markers`, positions in the burst

@@ -270,12 +270,12 @@ def run(pid):
     router = mac('02:00:00:00:33:01')
 
     def send(wire, to, l3):
-        if l3 is None:  # an ARP reply
-            l3 = b'\0\x01\x08\0\x06\x04\0\x02' + router + socket.inet_aton('198.51.100.66') + to + \
-                socket.inet_aton('198.51.100.67') + MARK
-            wires[wire].send(to + router + b'\x08\x06' + l3)
-            return
-        wires[wire].send(to + router + (b'\x86\xdd' if l3[0] >> 4 == 6 else b'\x08\0') + l3)
+        kind = {0: b'\x08\x06', 4: b'\x08\0', 6: b'\x86\xdd'}[l3[0] >> 4]
+        wires[wire].send(to + router + kind + l3)
+
+    def arp(opcode, to, target):
+        return b'\0\x01\x08\0\x06\x04' + struct.pack('!H', opcode) + router + \
+            socket.inet_aton('198.51.100.66') + to + socket.inet_aton(target) + MARK
 
     def reached(seconds=0.5):
         """Which interfaces marked packets reached, and how often."""
@@ -312,7 +312,10 @@ def run(pid):
                 for at, more, part in ((0, 1, struct.pack('!4H', 1, 3784, 24, 0) + MARK + bytes(4)), (16, 0, MARK + bytes(4)))]),
             ('a routed Neighbor Advertisement', 'n6', n6,
              ip6('2001:db8:77::1', '2001:db8:45::1', 58, b'\x88\0\0\0' + bytes(20) + MARK, 60)),
-            ("another station's ARP reply", 'n6', mac('02:00:00:00:77:77'), None),
+            ("another station's ARP reply", 'n6', mac('02:00:00:00:77:77'),
+             arp(2, mac('02:00:00:00:77:77'), '198.51.100.67')),
+            ('an ARP request on N3', 'n3', b'\xff' * 6, arp(1, bytes(6), '198.51.100.67')),
+            ('an ARP request on N6', 'n6', b'\xff' * 6, arp(1, bytes(6), '198.51.100.67')),
             ("another host's packet on N3", 'n3', n3, udp('10.20.30.2', '192.0.2.77', 1, 3784, MARK)),
             ('a packet for no UE', 'n6', n6, udp(DN, '10.45.200.200', 1, 3784, MARK)),
             ("another station's frame", 'n6', mac('02:00:00:00:77:77'), udp(DN, '198.51.100.1', 1, 3784, MARK))):
@@ -324,10 +327,21 @@ def run(pid):
     send('n6', n6, udp(DN, '198.51.100.1', 1, 2152, MARK))  # N6 serves no GTP-U
     if (got := reached()) != {'n6': 1}:
         fail(f'a packet for the N6 address reached {got}')
-    for what, to in (('a broadcast', b'\xff' * 6), ('a', n3)):
-        send('n3', to, None)
-        if (got := reached()) != ({'n3': 1, 'n9': 1} if to != n3 else {'n3': 1}):
-            fail(f'{what} ARP reply on N3 reached {got}')
+    everyone = b'\xff' * 6
+    for what, wire, to, l3, want in (
+            ('a broadcast ARP reply', 'n3', everyone, arp(2, everyone, '198.51.100.67'), {'n3': 1, 'n9': 1}),
+            ('an ARP reply', 'n3', n3, arp(2, n3, '198.51.100.67'), {'n3': 1}),
+            ('a gratuitous ARP request', 'n3', everyone, arp(1, bytes(6), '198.51.100.66'), {'n3': 1, 'n9': 1}),
+            ('a gratuitous ARP request', 'n6', everyone, arp(1, bytes(6), '198.51.100.66'), {'n6': 1})):
+        send(wire, to, l3)
+        if (got := reached()) != want:
+            fail(f'{what} on {wire} reached {got}')
+    # One for an address the UPF answers for: the copy is made before the answer is written over it.
+    claim = arp(1, bytes(6), '198.51.100.1').replace(socket.inet_aton('198.51.100.66'), socket.inet_aton('198.51.100.1'))
+    send('n6', everyone, claim)
+    time.sleep(0.5)
+    if (got := [f for f in drain(taps['n6']) if MARK in f]) != [everyone + router + b'\x08\x06' + claim]:
+        fail(f'a gratuitous ARP request for the N6 address reached Linux as {[f.hex() for f in got]}')
     enter_ping = [*enter, 'ping', '-n', '-c1', '-W1', '-s', '1700']
     for a, answered in (('192.0.2.1', True), ('198.51.100.1', True), ('2001:db8:6::1', True), ('2001:db8:1::1', False)):
         if (subprocess.run([*enter_ping, a], capture_output=True).returncode == 0) != answered:

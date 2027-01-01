@@ -25,8 +25,8 @@ over. What goes there:
 | on N3 and N9, a fragment of UDP, or of any IPv6 packet | no: it may be GTP-U. A 1,700-byte IPv6 ping to them is not answered; on N6, and in IPv4, it is |
 | an IP multicast or broadcast frame, unless it is GTP-U | a copy to each interface with that input and VLAN |
 | an ARP or Neighbor Discovery reply from a neighbor | a copy; the UPF's resolver takes the original |
-| a broadcast ARP reply (a neighbor announces a new MAC) | a copy |
-| an ARP request or a Neighbor Solicitation for the interface's address | no: the UPF answers |
+| a broadcast ARP reply or gratuitous ARP request (a neighbor announces a new MAC) | a copy |
+| any other ARP request, or a Neighbor Solicitation | no: the UPF answers those for its own addresses |
 | a packet that matches a PDR, or a tunnel | no |
 | anything else | no: dropped and counted as before |
 
