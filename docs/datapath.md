@@ -355,8 +355,8 @@ not ship) and `ci/session-path.sh`, `ci/n4-path.sh`, `ci/session-report.sh`,
 
 [docs/parity.md](parity.md) lists each behavior with the test that proves it on
 the graph UPF, the appliance and session-major, and every gap. It is rendered from
-`ci/parity.json`, and CI fails if a test named there does not exist, does not run,
-or does not run on that target.
+`ci/parity.json`, and CI fails if a test named there does not exist or is not called
+for that target. It reads the scripts, so it does not notice a test that skips itself.
 
 `ci/all-modes.sh` is the common ground: the three graphs of `deploy/` with their
 ports on veths, `upfd`, and Modes 1 to 6 and N19 at once, each packet checked at

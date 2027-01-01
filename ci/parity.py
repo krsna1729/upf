@@ -40,10 +40,13 @@ def runs_on(text, targets):
     return words & set(targets) or {'graph'}
 
 
-def layouts(lane):
+def layouts(lane, target):
     if lane == 'ci/all-modes.sh':
         with open('ci/all-modes.py') as f:
-            return set(re.findall(r"^    '([\w-]+)': \[\[", f.read(), re.M))
+            text = f.read()
+        found = set(re.findall(r"^    '([\w-]+)': \[\[", text, re.M))
+        # The graph UPF runs only on the NICs deploy/upf.yaml has.
+        return found & set(re.findall(r"^SHIPPED = '([\w-]+)'", text, re.M)) if target == 'graph' else found
     found = re.search(r'\|\| set -- (.+)', code(lane))
     return set(found.group(1).split()) if found else set()
 
@@ -85,8 +88,8 @@ def main():
         text = code(lane)
         # ci/session-path.sh's arms and the lanes that wrap it run its tests.
         inner = text + (code('ci/session-path.sh') if 'ci/session-path.sh' in text else '')
-        if layout and layout not in layouts(lane):
-            errors.append(f'{where}: the lane has no such layout')
+        if layout and layout not in layouts(lane, target):
+            errors.append(f'{where}: the lane has no such layout for this target')
         if target not in (each.split() if lane in n4 else runs_on(text, targets)):
             errors.append(f'{where}: the lane does not run {target}')
         if test and test not in tests:
@@ -133,7 +136,7 @@ def main():
     with open(DOC) as f:
         if f.read() != text:
             sys.exit(f'{DOC} is stale: run ci/parity.py --render')
-    print(f"parity: {sum(len(g['rows']) for g in matrix['groups'])} rows, every test named exists and runs on its target")
+    print(f"parity: {sum(len(g['rows']) for g in matrix['groups'])} rows, every test named exists and is called on its target")
 
 
 main()

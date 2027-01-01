@@ -237,6 +237,7 @@ class Peers:
                     self.at.setdefault(n, []).append(s)
         os.setns(own, os.CLONE_NEWNET)
         self.n, self.got, self.control, self.arp = 0, {}, [], []
+        self.markers = [0, 0]  # End Markers that left, and that should have
         self.sent = []  # (flow, number) of every judged packet
 
     def send(self, endpoint, l3, port=0):
@@ -277,6 +278,13 @@ class Peers:
                     if addr[2] != socket.PACKET_OUTGOING:
                         self.take(s, frame)
 
+    def until(self, done):
+        """Receives until done(), however long a busy machine keeps the daemon from
+        running; what never comes is the caller's to judge."""
+        end = time.monotonic() + 5
+        while not done() and time.monotonic() < end:
+            self.receive(0.002)
+
     def take(self, s, frame):
         if frame[12:14] == b'\x08\x06':
             if frame[20:22] == b'\0\x02':
@@ -290,6 +298,7 @@ class Peers:
             self.got.setdefault(struct.unpack('!I', frame[at + 4:at + 8])[0], []).append((s, frame))
             self.control.append(('gpdu', s, frame))
         elif len(frame) >= 50 and frame[36:38] == b'\x08\x68' and frame[43] == 254:
+            self.markers[0] += 1
             self.control.append(('end marker', s, frame))
 
     def fault(self, s, frame, out, kind, payload):
@@ -319,6 +328,8 @@ class Peers:
     def check(self, name):
         """Every packet so far, those of earlier phases too: a packet that was
         held or copied may leave at any later step."""
+        if self.markers[0] != self.markers[1]:
+            sys.exit(f'FAIL: {name}: {self.markers[0]} End Markers left, want {self.markers[1]}')
         faults = {}
         for f, n in self.sent:
             if fault := self.judge(f, n):
@@ -332,12 +343,21 @@ class Peers:
         """Every stream at once, a packet of each in turn, on every port it may
         arrive on."""
         before = len(self.sent)
+        awaited = []
+
+        def waiting():
+            awaited[:] = [n for n in awaited if n not in self.got]
+            return len(awaited)
         for _ in range(rounds):
             for f in streams:
                 for port in range(len(self.at[f.at])):
                     self.sent.append((f, self.packet(f, port)))
-            self.receive(0.002)
-        self.receive(0.3)
+                    if f.out:
+                        awaited.append(self.n)
+            # No more in flight than a port's ring holds (512 packets).
+            self.until(lambda: waiting() < 128)
+        self.until(lambda: not waiting())
+        self.receive(0.3)  # and nothing more
         self.check(name)
         kept = sum(f.out is not None for f in streams)
         print(f'ok: {name}: {kept} streams at once, {len(self.sent) - before} packets: each left once, by its own '
@@ -353,7 +373,9 @@ class Peers:
             for port in range(len(self.at[at])):
                 self.control = []
                 self.gtp(at, 254, teid, b'', port)
-                self.receive(0.2)
+                self.markers[1] += out is not None
+                self.until(lambda: self.control)
+                self.receive(0.1)
                 left = [(s, frame) for k, s, frame in self.control if k == 'end marker']
                 if len(left) != (out is not None) or (left and self.fault(*left[0], out, 254, b'')):
                     sys.exit(f'FAIL: the End Marker on {at} port {port} TEID {teid:#x} left {len(left)} times: '
@@ -364,9 +386,12 @@ class Peers:
             self.control = []
             self.sent += [(relayed, self.packet(relayed, port)) for _ in range(16)]
             self.gtp('n9', 254, relayed.teid, b'', port)
-            self.receive(0.3)
+            self.markers[1] += 1
+            self.until(lambda: len(self.control) >= 17)
+            self.receive(0.1)
             order = [k for k, _, _ in self.control]
-            if order != ['gpdu'] * 16 + ['end marker']:
+            if order != ['gpdu'] * 16 + ['end marker'] or \
+                    self.fault(*self.control[-1][1:], relayed.out, 254, b''):
                 sys.exit(f'FAIL: 16 G-PDUs and an End Marker left as {order}')
         self.check('G-PDUs ahead of an End Marker')
         print('ok: End Markers: each relayed once through its tunnel, none past N6, and last behind 16 G-PDUs', flush=True)
@@ -376,7 +401,8 @@ class Peers:
             for port in range(len(self.at[n])):
                 self.arp = []
                 self.ask(n, port)
-                self.receive(0.1)
+                self.until(lambda: self.arp)
+                self.receive(0.05)
                 if self.arp != [(self.at[n][0], mac(self.macs[n]), LOCAL[n])]:
                     sys.exit(f'FAIL: a broadcast ARP request for {n} on its port {port} was answered {self.arp}')
         print('ok: a broadcast ARP request for each interface is answered once, by it', flush=True)

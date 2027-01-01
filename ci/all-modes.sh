@@ -115,7 +115,7 @@ one() { # one <graph> <layout> <ports> [<VLAN>...]
 }
 mapfile -t LAYOUTS < <(python3 ci/all-modes.py links)
 for layout in "$@"; do
-  printf '%s\n' "${LAYOUTS[@]}" | grep "^$layout " >/dev/null ||
+  [[ " ${LAYOUTS[*]%% *} " == *" $layout "* ]] ||
     { echo "all-modes: no such layout: $layout" >&2; exit 2; }
 done
 for row in "${LAYOUTS[@]}"; do
@@ -128,5 +128,6 @@ for row in "${LAYOUTS[@]}"; do
     one "$graph" "$layout" $links
   done
 done
+[ -n "${RUN:-}" ] || { echo "all-modes: nothing ran" >&2; exit 1; }
 echo "all-modes: ok: every mode at once"
 rm -rf "$WORK"
