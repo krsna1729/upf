@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # The Linux handoff (docs/linux-handoff.md): what reaches the UPF's own N3, N9 and N6
-# addresses and is not GTP-U goes to a Linux interface, on both appliances'
-# shipped graphs (deploy/appliance.yaml, deploy/session-major.yaml), and what
+# addresses and is not GTP-U goes to a Linux interface, on the shipped graphs
+# (deploy/upf.yaml, deploy/appliance.yaml, deploy/session-major.yaml), and what
 # Linux sends leaves by the UPF's port. A Linux host is the router on each link.
 # ci/linux-handoff.py adds the handoff to the graph and checks:
 #
@@ -62,7 +62,7 @@ counters() { # where a packet was lost: each link, port, pool and module of its 
   done
   "${ctl[@]}" ports || true
   "${ctl[@]}" pools || true
-  "${ctl[@]}" action upf get_drops -o yaml | grep -B1 count || true
+  [ "$graph" = upf ] || "${ctl[@]}" action upf get_drops -o yaml | grep -B1 count || true
   echo "softnet_stat (processed dropped time_squeeze):"
   cut -d' ' -f1-3 /proc/net/softnet_stat
 }
@@ -86,25 +86,33 @@ done
 peer() { nsenter -t "$HOST_PID" -n ip addr add "$2" dev "host-$1" $([[ $2 != *:* ]] || echo nodad); }
 for a in 192.0.2.2/24 2001:db8:1::2/64 203.0.113.2/24 2001:db8:9::2/64; do peer n3 "$a"; done
 for a in 198.51.100.2/24 2001:db8:6::2/64; do peer n6 "$a"; done
-# The UPF's interfaces as Linux has them, and bess-*, the handoff's ports.
+# The UPF's interfaces as Linux has them: TAPs bessd made for the graph UPF, and
+# for an appliance veths whose other ends, bess-*, are the handoff's ports.
 linux() { # linux <name> <MAC> <address>...
   local name=$1 mac=$2 a
   shift 2
-  ip link add "upf-$name" address "$mac" type veth peer name "bess-$name"
+  if [ "$graph" != upf ]; then
+    ip link add "upf-$name" address "$mac" type veth peer name "bess-$name"
+    ip link set "bess-$name" up
+  fi
   for a in "$@"; do ip addr add "$a" dev "upf-$name" $([[ $a != *:* ]] || echo nodad); done
-  ip link set "bess-$name" up
   ip link set "upf-$name" up
 }
-linux n3 02:00:00:00:03:01 192.0.2.1/24 2001:db8:1::1/64
-linux n9 02:00:00:00:09:01 203.0.113.1/24 2001:db8:9::1/64
-linux n6 02:00:00:00:06:01 198.51.100.1/24 2001:db8:6::1/64
-python3 ci/linux-handoff.py checksums "$HOST_PID"
+interfaces() {
+  linux n3 02:00:00:00:03:01 192.0.2.1/24 2001:db8:1::1/64
+  linux n9 02:00:00:00:09:01 203.0.113.1/24 2001:db8:9::1/64
+  linux n6 02:00:00:00:06:01 198.51.100.1/24 2001:db8:6::1/64
+  python3 ci/linux-handoff.py checksums "$HOST_PID"
+}
 
-for graph in appliance session-major; do
+for graph in upf appliance session-major; do
+  [ "$graph" = upf ] || ip link show upf-n3 >/dev/null 2>&1 || interfaces
   bessd_start "$WORK/bessd.log" "$WORK/bessd.pid" || exit 1
   bessd_wait 60 0.5 || { tail -20 "$WORK/bessd.log" >&2; exit 1; }
   python3 ci/linux-handoff.py render "deploy/$graph.yaml" "$WORK/em" "$WORK/graph.yaml"
-  for bad in interface class; do # a punt gate that user traffic leaves by
+  bads=(interface class)
+  [ "$graph" != upf ] || bads=()
+  for bad in "${bads[@]}"; do # a punt gate that user traffic leaves by
     python3 ci/linux-handoff.py render "deploy/$graph.yaml" "$WORK/em" "$WORK/bad.yaml" "$bad"
     if "$STAGE/bin/bessctl" -s "$SERVER" apply "$WORK/bad.yaml" >"$WORK/bad.log" 2>&1 ||
         ! grep -q 'is also an output_gate of user traffic' "$WORK/bad.log"; then
@@ -114,6 +122,7 @@ for graph in appliance session-major; do
     fi
   done
   bessd_apply "$WORK/graph.yaml"
+  [ "$graph" != upf ] || interfaces
   "$WORK/upfd" -n4 "127.0.0.1:$N4_PORT" -node-id 127.0.0.1 -bess "$SERVER" -gtpu-path-monitor off \
     -fteid-address "endpoint=1,reference=n3,transport-domain=1,source=access,ipv4=192.0.2.1" \
     >"$WORK/upfd.log" 2>&1 &
@@ -133,5 +142,5 @@ for graph in appliance session-major; do
   check_clean_shutdown "$BESSD_PID"
   BESSD_PID=""
 done
-echo "linux-handoff: ok: both appliances"
+echo "linux-handoff: ok: all three targets"
 rm -rf "$WORK"

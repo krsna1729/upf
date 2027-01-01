@@ -397,7 +397,7 @@ flowchart TB
     decap -->|"gate 0 · known UL"| ul["pdr_ul · WCM: inner tuple + fteid_context + QFI<br/>→ mt_ul (gates 0, 1) → pr_ul → cnt_ul → rt → n6_out"]
     decap -->|"gate 1 · known DL/N9"| pdrdl["pdr_dl · downlink, below"]
     decap -->|"gate 2 · unknown G-PDU/control"| responder["echo0 · GtpuResponder<br/>→ rt_transport → N3/N9 egress"]
-    decap -->|"malformed"| drop(("drop"))
+    decap -->|"gate 4 · not GTP-U"| drop(("drop, or the<br/>Linux handoff"))
 ```
 
 `GtpuDecap` owns the endpoint-scoped `<module>/fteids` index. The graph tags

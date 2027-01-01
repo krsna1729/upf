@@ -1,21 +1,21 @@
 # Linux handoff
 
-An appliance answers ARP, Neighbor Discovery and GTP-U Echo for its N3, N9 and
+The UPF answers ARP, Neighbor Discovery and GTP-U Echo for its N3, N9 and
 N6 addresses, and by default drops everything else sent to them. With the
 handoff, those packets reach a Linux interface instead, so a routing daemon or
 `ping` works on the UPF's own addresses: BGP, BFD, OSPF, ICMP. Both appliances
-have it; the graph UPF does not.
+have it inside; the graph UPF has it as a module of BESS, [`HostPunt`](#on-the-graph-upf).
 
 ```mermaid
 flowchart LR
-  NIC[N3 NIC] --> UPF[appliance]
+  NIC[N3 NIC] --> UPF[UPF]
   UPF -->|sessions| OUT[N6 NIC]
-  UPF -->|"punt_gate: own address, not GTP-U"| Q[queues, rate limits]
+  UPF -->|"own address, not GTP-U"| Q[queues, rate limits]
   Q --> L[upf-n3 in Linux]
   L -->|what Linux sends| NIC2[N3 NIC]
 ```
 
-Set `punt_gate` on an interface to an output gate that no interface and no
+On an appliance, set `punt_gate` on an interface to an output gate that no interface and no
 `OUTPUT` class uses; the module refuses others. Without it, nothing is handed
 over. What goes there:
 
@@ -106,12 +106,72 @@ goes to `n3_out` too when they share a NIC.
 [The route bridge](route-bridge.md) needs a Linux interface per UPF interface as
 well. This is that interface: `iface=upf-n3:1`.
 
+## On the graph UPF
+
+BESS's `HostPunt` module takes what the graph would drop. It picks the interface by
+MAC and address, and the first rule that matches decides: a drop, or a packet rate
+for that interface. So the rules do what the classifier, the queues and the rate
+limits do on an appliance. BESS makes the Linux interface itself, a TAP; give it its
+addresses once `bessd` runs:
+
+```sh
+ip addr add 192.0.2.1/24 dev upf-n3 && ip link set upf-n3 up
+```
+
+```yaml
+ports:
+  - {name: lx_n3, driver: PMDPort, num_rx_queues: 1, arg: {vdev: 'net_tap10,iface=upf-n3,mac=02:00:00:00:03:01'}}
+modules:
+  - name: punt_n3
+    mclass: HostPunt
+    arg:
+      interfaces:    # both on the N3 wire, so both on input 0
+        - {mac_addr: '02:00:00:00:03:01', addresses: [192.0.2.1, '2001:db8:1::1'], gate: 0}
+        - {mac_addr: '02:00:00:00:09:01', addresses: [203.0.113.1, '2001:db8:9::1'], gate: 1}
+      rules:
+        - {name: gtpu, protocol: 17, dst_port: 2152, drop: true}
+        - {name: udp_fragments, protocol: 17, fragment: true, drop: true}
+        - {name: ipv6_fragments, ethertype: 0x86dd, fragment: true, drop: true}
+        - {name: arp, ethertype: 0x0806, packets_per_second: 500}
+        - {name: nd, protocol: 58, hop_limit: 255, packets_per_second: 500}
+        - {name: bfd, protocol: 17, dst_port: 3784, hop_limit: 255, packets_per_second: 1000}
+        - {name: bgp_in, protocol: 6, dst_port: 179, packets_per_second: 2000}
+        - {name: bgp_out, protocol: 6, src_port: 179, packets_per_second: 2000}
+        - {name: rest, packets_per_second: 1000}
+  - {name: lx_n3_out, mclass: PortOut, arg: {port: lx_n3}}
+  - {name: lx_n3_in, mclass: PortInc, arg: {port: lx_n3}}
+connections:
+  - {upstream: punt_n3, ogate: 0, downstream: lx_n3_out}
+  - {upstream: lx_n3_in, downstream: n3_out}
+```
+
+N9 gets a port the same way. N6 gets a `HostPunt` of its own, `punt_n6`, without the
+first three rules: no GTP-U arrives there. **Keep those three on N3 and N9**, and
+first: without them GTP-U of no session goes to Linux.
+
+Then connect what `deploy/upf.yaml` drops:
+
+| From | To | What it is |
+|---|---|---|
+| `decap0` gate 4 | `punt_n3` | what is not GTP-U |
+| `pdr_dl` gate 1, with `default_gate: 1` | `punt_n6` | what no PDR matches |
+| `vif_n3n9`, `vif_n6` gate 0, instead of `sink_other` | `punt_n3`, `punt_n6` | multicast and broadcast |
+| `n3_arp_opcode`, `n3_nd_type`, `n6_nd_type` gate 0, instead of `sink_other` | `punt_n3`, `punt_n6` | requests no responder answered |
+| `rt_transport`, `rt` gate 10, with `copy_neighbor_reply_gate: 10` and `punt_neighbor_gate: 10` | `punt_n3`, `punt_n6` | ARP and ND from neighbors |
+
+`ci/linux-handoff.py` (`graph_upf`) makes these changes. Left out, the graph drops
+as before. `n3_arp_sender_sort/rules` hold the UPF's own IPv4 addresses, and
+`arp_n6/entries` N6's: change them with the interfaces. `bessctl metrics` has what
+each rule handed over, limited and dropped.
+
 ## Limits
 
 - The link state of the NIC does not reach `upf-n3`: it stays up when the NIC
   goes down. Use BFD.
 - A UE's packet to the N6 address leaves by N6, and arrives if the router there
   sends it back. Firewall it with the rest.
+- On the graph UPF, a tunnelled or 5G VN packet that no downlink PDR matches keeps
+  the MAC it came to, so `punt_n6` drops it. This is from reading the code.
 - Not tested: a routing daemon (the test opens TCP to port 179 and sends BFD
   packets itself), a VLAN interface (the frame is handed over without its tag),
   more than one worker, a physical NIC, an empty packet pool, and a 5G VN packet
@@ -119,6 +179,6 @@ well. This is that interface: `iface=upf-n3:1`.
 
 ## Tests
 
-`ci/linux-handoff.sh` runs both shipped graphs with a Linux host as the router on
+`ci/linux-handoff.sh` runs the three shipped graphs with a Linux host as the router on
 each link: everything above, and a flood beside user traffic.
 `datapath/upf_appliance_frame_test.cc` checks which packets are the interface's own.
