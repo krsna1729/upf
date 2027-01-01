@@ -111,6 +111,10 @@ TEST(ApplianceFrame, OwnStackTakesLocalTrafficAndNeverGtpu) {
   auto tcp = Ipv4Frame();
   EXPECT_TRUE(for_stack(tcp, 2152));
   EXPECT_TRUE(for_stack(tcp, 0));
+  std::vector<uint8_t> tagged(tcp.begin(), tcp.end());  // a second tag, left by ingress
+  tagged.insert(tagged.begin() + 12, {0x81, 0, 0, 100});
+  EXPECT_FALSE(for_stack(tagged, 2152));
+  EXPECT_FALSE(for_stack(tagged, 0));
   tcp[33] = 9;  // another address: a subscriber's, or nobody's
   EXPECT_FALSE(for_stack(tcp, 2152));
   EXPECT_FALSE(for_stack(tcp, 0));

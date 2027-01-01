@@ -50,10 +50,11 @@ inline bool BuildPdrKey(std::span<const uint8_t> frame, size_t total, bool downl
 // Whether `frame` is IP that is certainly not GTP-U, for the Linux handoff.
 // `gtpu_port` is 0 where no GTP-U arrives (N6). A later fragment shows no port,
 // so elsewhere no fragment of UDP passes, and none of IPv6, whose protocol an
-// extension header may hide.
+// extension header may hide. Nor does a frame with a tag left: ingress removed
+// one, so this one names a VLAN no interface was matched with.
 inline bool ParseNotGtpu(std::span<const uint8_t> frame, size_t total, uint16_t gtpu_port,
                          bess::packet::ParsedFrame &parsed) noexcept {
-  if (!ParsePdrFrame(frame, total, parsed)) return false;
+  if (!ParsePdrFrame(frame, total, parsed) || parsed.l3_offset != 14) return false;
   if (gtpu_port == 0) return true;
   const bool udp = parsed.protocol == 17;
   const bool fragment = parsed.first_fragment || parsed.l4 == bess::packet::L4Kind::kNone;

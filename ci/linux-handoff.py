@@ -332,8 +332,9 @@ def run(pid):
         wires[wire].send(to + router + kind + l3)
 
     def tagged(wire, to, l3):
-        """On VLAN 100, which no interface has."""
-        wires[wire].send(to + router + b'\x81\0\0\x64' + {0: b'\x08\x06', 4: b'\x08\0'}[l3[0] >> 4] + l3)
+        """On VLAN 100, which no interface has, and behind a priority tag (VLAN 0)."""
+        for outer in (b'', b'\x81\0\0\0'):
+            wires[wire].send(to + router + outer + b'\x81\0\0\x64' + {0: b'\x08\x06', 4: b'\x08\0'}[l3[0] >> 4] + l3)
 
     def arp(opcode, to, target):
         return b'\0\x01\x08\0\x06\x04' + struct.pack('!H', opcode) + router + \
