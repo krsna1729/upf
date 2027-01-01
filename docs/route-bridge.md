@@ -68,12 +68,16 @@ the Linux interface that holds the N3 address. For N9 add
 ```
 
 N3 and N9 are two domains of one router, so their `ids` (and `groups`) must not
-overlap; upfd refuses them if they do. The inner router has ids of its own. A
+overlap; upfd refuses them if they do. Do not split a range a bridge has used:
+its routes stay in the router while upfd is down and hold their ids. Give the new
+bridge unused ids, or withdraw the routes from Linux first. The inner router has ids of its own. A
 domain without a bridge, and a destination Linux has no route for, use the
 graph's own default gateway.
 
 Both bridges may mirror one Linux table: each takes the routes that leave by its
-own `iface`. Where N3 and N9 need different routes to one prefix, give each its
+own `iface`. Neither takes a multipath route with a next hop on each, nor a route
+that Linux also has with a better metric by the other interface, and no metric
+shows it. Where N3 and N9 need different routes to one prefix, give each its
 own `table` (a VRF, for example).
 
 The inner router (N6) selects by next-hop id in those graphs, so it has no

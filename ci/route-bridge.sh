@@ -4,7 +4,8 @@
 # upfd -route-bridge on the UPF's transport routers: the graph UPF's
 # rt_transport and both appliances' transport router. BESS tests the bridge
 # itself, with packets (its tests/routing). Each run mirrors the main
-# Linux table of a private network namespace into domain 1 and checks, IPv4
+# Linux table of a private network namespace into domain 1, then into 1 and 2
+# with a bridge each, and checks, IPv4
 # and IPv6:
 #
 #   - routes via gateways on two interfaces are installed with their bindings;
@@ -19,6 +20,8 @@
 #     next resync;
 #   - a restarted bridge adopts its ids and withdraws what Linux deleted while
 #     it was down;
+#   - two bridges on the one router, N3's domain and N9's, each take the routes
+#     of their own interface and repair them after a reapply;
 #   - nothing else in the graph changes (the session tables included);
 #   - on the appliances, internal/routetarget's defaults are the capacities
 #     the daemon states (TestLiveCapacitiesMatchTheDaemon);
@@ -274,6 +277,10 @@ $MULTI 2001:db8:6::/48=2001:db8:9::7@2"
   run_upfd "$(bridge 1 1024-1060),iface=d1:1,groups=1-2" "$(bridge 2 1061-1100),iface=d2:2,groups=3-4"
   expect "two bridges: N3's domain has the routes of its interface" "$DEFAULTS 198.51.100.0/24=192.0.2.6@1"
   expect "two bridges: N9's domain has the routes of its interface" "$NINE 203.0.113.0/24=192.0.2.4@2 \
+2001:db8:7::/48=2001:db8:9::7@2 198.18.0.0/16=192.0.2.7@2+192.0.2.8@2" 2
+  "$BESSCTL" -s "$SERVER" apply "$WORK/applied.yaml" >/dev/null
+  expect "two bridges: a graph reapply is repaired in N3's domain" "$DEFAULTS 198.51.100.0/24=192.0.2.6@1"
+  expect "two bridges: and in N9's" "$NINE 203.0.113.0/24=192.0.2.4@2 \
 2001:db8:7::/48=2001:db8:9::7@2 198.18.0.0/16=192.0.2.7@2+192.0.2.8@2" 2
   ip route replace 203.0.113.0/24 via 192.0.2.5 dev d1
   expect "two bridges: a route moves from N9's interface to N3's" \
