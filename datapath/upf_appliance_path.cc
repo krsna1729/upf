@@ -22,6 +22,12 @@ bool Active(const FrameState &s) { return s.lane == Lane::kUl || s.lane == Lane:
 std::span<const uint8_t> Bytes(bess::PacketRef p) {
   return {p.head_data<const uint8_t *>(), p.head_len()};
 }
+// ARP, or a Neighbor Solicitation or Advertisement: what SlowIngress takes.
+bool IsNeighborFrame(uint16_t ether_type, const uint8_t *frame, size_t length) {
+  return ether_type == bess::utils::Ethernet::kArp ||
+         (ether_type == bess::utils::Ethernet::kIpv6 && length > 54 &&
+          frame[20] == route::kIpv6NextHeaderIcmpv6 && (frame[54] == 135 || frame[54] == 136));
+}
 }
 
 void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
@@ -38,6 +44,7 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   bool known_input = marker != nullptr;
   for (const auto &iface : interfaces_) known_input |= iface.ingress_gate == ingress;
   bool report_ready = false;
+  const Interface *last = nullptr;  // the previous frame's
   for (size_t i = 0; i < n; ++i) {
     auto &s = states[i];
     if (!known_input) { Drop(s, Reason::kUnknownInput); continue; }
@@ -56,17 +63,25 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     }
     uint16_t vlan = 0;
     auto *data = p.head_data<uint8_t *>();
-    const auto type = gtpu::GetWire16(data + 12);
+    auto type = gtpu::GetWire16(data + 12);
     if (type == 0x8100 || type == 0x88a8) {
       if (p.head_len() < 18) { Drop(s, Reason::kBadVlan); continue; }
       vlan = gtpu::GetWire16(data + 14) & 0xfff;
       // Vif removes one tag and preserves the following EtherType.
       std::memmove(data + 4, data, 12);
       p.adj(4);
+      data += 4;
+      type = gtpu::GetWire16(data + 12);
     }
-    if (SlowIngress(ctx, p, ingress, vlan, s)) continue;
+    if (IsNeighborFrame(type, data, p.head_len())) [[unlikely]] {
+      SlowIngress(ctx, p, ingress, vlan, s);
+      continue;
+    }
     const auto *eth = p.head_data<const bess::utils::Ethernet *>();
-    s.interface = FindInterface(ingress, vlan, eth->dst_addr);
+    // A burst is mostly for one interface, and no two match one frame (Init).
+    if (last == nullptr || last->vlan != vlan || std::memcmp(&last->mac, data, sizeof(last->mac)) != 0)
+      last = FindInterface(ingress, vlan, eth->dst_addr);
+    s.interface = last;
     if (s.interface == nullptr) {
       if (eth->dst_addr.bytes[0] & 1) PuntGroup(ctx, p, ingress, vlan);
       Drop(s, Reason::kUnknownMac);
@@ -142,8 +157,13 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     s.fteid_context = md.fteid_context; s.qfi = md.qfi;
     s.direction = direction; s.lane = direction ? Lane::kDl : Lane::kUl;
   }
-  ClassifyPdr(batch, states, n, false);
-  ClassifyPdr(batch, states, n, true);
+  bool lanes[2]{};  // most bursts are all uplink or all downlink
+  for (size_t i = 0; i < n; ++i) {
+    lanes[0] |= states[i].lane == Lane::kUl;
+    lanes[1] |= states[i].lane == Lane::kDl;
+  }
+  if (lanes[0]) ClassifyPdr(batch, states, n, false);
+  if (lanes[1]) ClassifyPdr(batch, states, n, true);
   MeterCountRoute(ctx, batch, states, n);
   Transport(batch, states, n);
   Finish(ctx, batch, states, n);
@@ -493,10 +513,14 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
   const uint64_t now = meter::MeterNow();
   // At most one reinjection, hence at most two PDR/meter/router passes.
   for (unsigned pass = 0; pass != 2; ++pass) {
-    CountUsage(ctx, batch, states, n, buffer_counters_, true);
-    for (size_t i = 0; i < n; ++i) if (states[i].lane == Lane::kBuffer) {
-      if (Hold(ctx, batch->packet(i), states[i])) states[i].lane = Lane::kHeld;
-      else Drop(states[i], Reason::kBufferDropped);
+    bool buffer = false;
+    for (size_t i = 0; i < n; ++i) buffer |= states[i].lane == Lane::kBuffer;
+    if (buffer) [[unlikely]] {
+      CountUsage(ctx, batch, states, n, buffer_counters_, true);
+      for (size_t i = 0; i < n; ++i) if (states[i].lane == Lane::kBuffer) {
+        if (Hold(ctx, batch->packet(i), states[i])) states[i].lane = Lane::kHeld;
+        else Drop(states[i], Reason::kBufferDropped);
+      }
     }
     meter::MeterColor colors[kBurst];
     std::fill_n(colors, n, meter::MeterColor::kGreen);
@@ -540,8 +564,8 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
     if (session_layout_) {
       CountSessions(ctx, batch, states, n);
     } else {
-      CountUsage(ctx, batch, states, n, counters_ul_, false);
-      CountUsage(ctx, batch, states, n, counters_dl_, false);
+      if (color_counts[0][0] + color_counts[0][1]) CountUsage(ctx, batch, states, n, counters_ul_, false);
+      if (color_counts[1][0] + color_counts[1][1]) CountUsage(ctx, batch, states, n, counters_dl_, false);
     }
     // tunnel_ids[k]: action-major ATSSS tunnel override (0: the action's own).
     route::NextHopId ids[kBurst]; const route::NextHop *hops[kBurst];
