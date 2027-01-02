@@ -5540,4 +5540,14 @@ after, 8 windows in 4 alternating passes, median cycles per packet:
 | graph, uplink (one of two levels metered) | 409 | 404 |
 | graph, downlink (no meter) | 449 | 417 |
 
+**The outer header is not read back.** The fused targets parsed the outer header they had
+just written, to route it. They now give the router the tunnel's IPv4 peer (bess#253).
+An IPv6 tunnel, or a transport router with next-hop groups, still parses. Same method,
+downlink, both on BESS `a2fffde7`:
+
+| Target | before | after |
+|---|---:|---:|
+| appliance | 461 | 445 |
+| session-major | 459 | 447 |
+
 **Not covered.** Many sessions (tables larger than the cache) and a NIC.

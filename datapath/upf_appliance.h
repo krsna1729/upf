@@ -86,6 +86,9 @@ struct FrameState {
   PdrL3 inner;
   gate_idx_t output_gate = DROP_GATE;
   uint32_t held_pdr_domain = 0;  // masked appliance: domain before the PDR result
+  // The peer encap wrote an outer IPv4 header to (host order), for the transport
+  // router; zero: that header is parsed.
+  uint32_t outer_ipv4 = 0;
   bool encap_ipv6 = false;       // the packet carries an outer IPv6 header from encap
 };
 // Stable operational reason ids; consumed control frames are counted too.

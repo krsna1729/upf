@@ -593,18 +593,33 @@ void UpfAppliance::Transport(bess::PacketBatch *batch, State *states, size_t n) 
   for (size_t first = 0; first < n; ++first) {
     if (done[first] || states[first].lane != Lane::kTransport) continue;
     const uint32_t domain = states[first].transport_route_domain;
+    // The headers this module has just written are routed by the tunnel's peer;
+    // the rest (replies, End Markers, IPv6, a router with next-hop groups) are parsed.
     std::span<const uint8_t> frames[bess::PacketBatch::kMaxBurst];
     size_t lengths[bess::PacketBatch::kMaxBurst], indices[bess::PacketBatch::kMaxBurst];
+    uint32_t peers[bess::PacketBatch::kMaxBurst];
     route::FrameRoute routes[bess::PacketBatch::kMaxBurst];
     size_t count = 0;
-    for (size_t i = first; i < n; ++i) if (!done[i] && states[i].lane == Lane::kTransport &&
-        states[i].transport_route_domain == domain) {
-      auto pkt = batch->packet(i);
-      frames[count] = {pkt.head_data<const uint8_t *>(), pkt.head_len()};
-      lengths[count] = pkt.total_len(); indices[count++] = i; done[i] = true;
-    }
-    route::ResolveFrames(*transport_router_, route::RouteDomainId(domain),
-        std::span(frames, count), std::span(lengths, count), std::span(routes, count));
+    const auto gather = [&](bool written) {
+      for (size_t i = first; i < n; ++i) if (!done[i] && states[i].lane == Lane::kTransport &&
+          states[i].transport_route_domain == domain && (states[i].outer_ipv4 != 0) == written) {
+        auto pkt = batch->packet(i);
+        frames[count] = {pkt.head_data<const uint8_t *>(), pkt.head_len()};
+        lengths[count] = pkt.total_len(); peers[count] = states[i].outer_ipv4;
+        indices[count++] = i; done[i] = true;
+      }
+    };
+    gather(true);
+    const size_t written = count;
+    gather(false);
+    if (written != 0)
+      route::ResolveWrittenIpv4(*transport_router_, route::RouteDomainId(domain),
+          std::span(peers, written), std::span(frames, written), sizeof(bess::utils::Ethernet),
+          std::span(routes, written));
+    if (written != count)
+      route::ResolveFrames(*transport_router_, route::RouteDomainId(domain),
+          std::span(frames, count).subspan(written), std::span(lengths, count).subspan(written),
+          std::span(routes, count).subspan(written));
     for (size_t j = 0; j < count; ++j) {
       auto &s = states[indices[j]]; const auto &r = routes[j];
       using V = route::ForwardVerdict;
