@@ -94,7 +94,7 @@ func TestLiveTwoQERsComposeOneMeterStack(t *testing.T) {
 // the subscriber's IP packet, not the frame. The lane's packets are 37 IP
 // octets in 51-octet frames. A meter never passes a packet larger than its
 // burst, so a burst of 37 octets carries both directions and one of 36 carries
-// nothing.
+// nothing (read on the uplink).
 func TestLiveMeterChargesTheIPPacket(t *testing.T) {
 	target := os.Getenv("UPF_BESS_TARGET")
 	if target == "" {

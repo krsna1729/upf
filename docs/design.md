@@ -445,7 +445,7 @@ worker's cycles per packet and its clock set the rate; the `Source` modules have
 limit of their own and cost about 4 of those cycles. That run
 also showed the meter working: the session's QER MBR (1000 kbit/s, from
 `cmd/n4bench`'s message) let 0.003 Mpps of the uplink's 7.25 through to N6, which is the 0.0025 Mpps
-that MBR allows for 51-byte packets plus a token bucket's slack.
+that MBR allowed for 51-byte frames, which rates counted then, plus a token bucket's slack.
 `ci/bench-graph.sh` now also reports p50/p99/p99.9 per-direction latency from
 `Timestamp`/`Measure` modules next to the throughput; `LATENCY=0` gives the
 uninstrumented control. The 2026-12-22 readings and observer overhead are in

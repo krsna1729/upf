@@ -100,12 +100,18 @@ TEST(ApplianceFrame, UsageOctetsExcludeEthernetAndPaddingForBothFamilies) {
 
 TEST(ApplianceFrame, AMeterChargesTheIpPacketPlusTheAdjustment) {
   const auto v4 = Ipv4Frame();  // 50 IP octets, then Ethernet padding
-  EXPECT_EQ(MeteredOctets(v4, v4.size(), 0), 50u);
-  EXPECT_EQ(MeteredOctets(v4, v4.size(), 38), 88u);
-  EXPECT_EQ(MeteredOctets(v4, v4.size(), -20), 30u);
-  EXPECT_EQ(MeteredOctets(v4, v4.size(), -255), 0u);
   const auto v6 = Ipv6Frame();
-  EXPECT_EQ(MeteredOctets(v6, v6.size(), 14), 71u);
+  // With the PDR parse's header, and without one.
+  for (const bool parsed : {true, false}) {
+    const PdrL3 l3v4{.offset = static_cast<uint16_t>(parsed ? 14 : 0), .ipv6 = false};
+    const PdrL3 l3v6{.offset = static_cast<uint16_t>(parsed ? 14 : 0), .ipv6 = parsed};
+    EXPECT_EQ(UsageOctets(v4, v4.size(), l3v4), 50u);
+    EXPECT_EQ(MeteredOctets(v4, v4.size(), l3v4, 0), 50u);
+    EXPECT_EQ(MeteredOctets(v4, v4.size(), l3v4, 38), 88u);
+    EXPECT_EQ(MeteredOctets(v4, v4.size(), l3v4, -20), 30u);
+    EXPECT_EQ(MeteredOctets(v4, v4.size(), l3v4, -255), 0u);
+    EXPECT_EQ(MeteredOctets(v6, v6.size(), l3v6, 14), 71u);
+  }
 }
 
 // The Linux handoff takes what is for the interface's own address and is not

@@ -5,7 +5,7 @@ requirement, the evidence it cites and the last run's verdict are one record.
 Edit the JSON and re-run; never this file. Named tests and the narrative sit in
 the JSON, not here.
 
-**62 claims · 61 ok · 0 gap · 1 skip · 0 fail**
+**63 claims · 62 ok · 0 gap · 1 skip · 0 fail**
 
 `ok` proved by the evidence named · `gap` a documented missing capability ·
 `skip` needs an environment this run lacks · `FAIL` failed or missing evidence.
@@ -37,8 +37,9 @@ The code is not in question.
 - **status-28** · TS 29.244 V16.9.1 §5.10 — a peer Error Indication becomes an ERIR report to the SMF · test · live test · lane ×2
 - **status-22** · TS 29.281 V16.2.0 §7.3.1 — a G-PDU on an unknown TEID is discarded and an Error Indication returned · lane
 
-### Session Establishment · TS 29.244 V16.9.1 §7.5.2 · 12 claims (12 ok)
+### Session Establishment · TS 29.244 V16.9.1 §7.5.2 · 13 claims (13 ok)
 
+- **status-52** · TS 29.214 V16.8.0 §5.3.14 — a QER's rates count the subscriber's IP packet, as a URR's volume does · live test · lane
 - **status-25** · TS 29.244 V16.9.1 §5.2.1 — the uplink lookup names the tunnel the packet arrived on · lane ×2 · graph
 - **status-37** · TS 29.244 V16.9.1 §5.2.1 — downlink PDR keys include route domain for overlapping network instances · test
 - **status-48** · TS 29.244 V16.9.1 §6.4 — a rejected establishment does not depend on PFCP retransmission to release its dataplane state · test ×3

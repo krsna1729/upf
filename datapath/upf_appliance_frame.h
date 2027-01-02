@@ -98,11 +98,18 @@ inline uint64_t UsageOctets(std::span<const uint8_t> frame, size_t total) noexce
   }
   return total;
 }
-// What a byte meter charges a frame: the octets its usage counts, plus the
-// operator's per-packet overhead (UpfApplianceMeterArg.byte_adjust); never
-// less than zero.
-inline uint32_t MeteredOctets(std::span<const uint8_t> frame, size_t total, int32_t adjust) noexcept {
-  const int64_t octets = static_cast<int64_t>(UsageOctets(frame, total)) + adjust;
+// UsageOctets for a frame the PDR parse accepted: the IP header it found gives
+// the length. A resumed buffered packet has no parse (offset 0) and is read anew.
+inline uint64_t UsageOctets(std::span<const uint8_t> frame, size_t total, const PdrL3 &l3) noexcept {
+  if (l3.offset == 0) [[unlikely]] return UsageOctets(frame, total);
+  const uint8_t *ip = frame.data() + l3.offset;
+  return l3.ipv6 ? 40u + upf::datapath::GetWire16(ip + 4) : upf::datapath::GetWire16(ip + 2);
+}
+// What a byte meter charges: the octets usage counts, plus the operator's
+// per-packet overhead (UpfApplianceMeterArg.byte_adjust); never less than zero.
+inline uint32_t MeteredOctets(std::span<const uint8_t> frame, size_t total, const PdrL3 &l3,
+                              int32_t adjust) noexcept {
+  const int64_t octets = static_cast<int64_t>(UsageOctets(frame, total, l3)) + adjust;
   return octets > 0 ? static_cast<uint32_t>(octets) : 0;
 }
 }  // namespace upf::appliance

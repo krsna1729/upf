@@ -412,7 +412,8 @@ class Study {
             R"( {"attr_name": "meter_id", "value_offset": 4, "num_bytes": 8, "reference": "mt_ul/meters", "reference_key": "BE32", "reference_count": 2},)"
             R"( {"attr_name": "next_hop_id", "value_offset": 12, "num_bytes": 4, "reference": "rt/next_hops", "reference_key": "BE32"},)"
             R"( {"attr_name": "route_domain", "value_offset": 16, "num_bytes": 4}]})");
-    Mod(b, "mt_ul", "Meter", R"({"capacity": )" + capj + R"(, "levels": 2})");
+    Mod(b, "mt_ul", "Meter", R"({"capacity": )" + capj +
+        R"(, "levels": 2, "byte_basis": "METER_BYTE_BASIS_L3", "byte_offset": 14})");
     Mod(b, "cnt_ul", "UrrCount", R"({"capacity": )" + capj + R"(, "worker_planes": 1})");
 
     // N6 ingress.
@@ -436,7 +437,8 @@ class Study {
             R"( {"attr_name": "next_hop_id", "value_offset": 12, "num_bytes": 4, "reference": "rt/next_hops", "reference_key": "BE32"},)"
             R"( {"attr_name": "route_domain", "value_offset": 16, "num_bytes": 4},)"
             R"( {"attr_name": "steering_policy_id", "value_offset": 20, "num_bytes": 4}]})");
-    Mod(b, "mt_dl", "Meter", R"({"capacity": )" + capj + R"(, "levels": 2})");
+    Mod(b, "mt_dl", "Meter", R"({"capacity": )" + capj +
+        R"(, "levels": 2, "byte_basis": "METER_BYTE_BASIS_L3", "byte_offset": 14})");
     Mod(b, "cnt_dl", "UrrCount", R"({"capacity": )" + capj + R"(, "worker_planes": 1})");
     Mod(b, "atsss", "AtsssSteer",
         R"({"policy_attr": "steering_policy_id", "next_hop_attr": "next_hop_id"})");
