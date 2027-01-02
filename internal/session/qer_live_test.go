@@ -131,6 +131,10 @@ func TestLiveMeterChargesTheIPPacket(t *testing.T) {
 		}
 	}
 
+	// These windows, and the two below, end the batches that matched an earlier
+	// session (fenceUplinkBatches says why a count is enough).
+	waitForSource(t, ctx, client, "src_up")
+	waitForSource(t, ctx, client, "src_dn")
 	up, down := gatePackets(t, ctx, client, "mt_ul"), gatePackets(t, ctx, client, "enc")
 	seid := establish(0x7601, 296)
 	waitUntil(t, func() bool {
@@ -138,10 +142,8 @@ func TestLiveMeterChargesTheIPPacket(t *testing.T) {
 	}, func() string { return "a burst of the packet's IP length carried no packet in one direction" })
 	drop(seid)
 
-	// These windows end the batches that matched the deleted session
-	// (fenceUplinkBatches says why a count is enough). The baselines are taken
-	// before the next session exists: a meter that undercharges passes its one
-	// packet at once.
+	// The baselines are taken before the session exists: a meter that
+	// undercharges passes its one packet at once.
 	waitForSource(t, ctx, client, "src_up")
 	waitForSource(t, ctx, client, "src_dn")
 	up, down = gatePackets(t, ctx, client, "mt_ul"), gatePackets(t, ctx, client, "enc")

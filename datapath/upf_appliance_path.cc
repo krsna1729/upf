@@ -621,16 +621,9 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
       auto p = batch->packet(i);
       if (inner_destination_) {
         s.inner = {.offset = l3_offsets[k], .ipv6 = ipv6_frames[k]};
-      } else if (s.inner.offset == 0) {
-        // A resumed buffered packet carries an action, not its old parse.
-        bess::packet::ParsedFrame parsed;
-        if (!ParsePdrFrame(Bytes(p), p.total_len(), parsed)) {
-          Drop(s, Reason::kRouterMalformed); continue;
-        }
-        s.inner = {.offset = parsed.l3_offset, .ipv6 = parsed.l3 == bess::packet::L3Kind::kIpv6};
       }
-      // Classification checked this header, and meters/counters/steering
-      // have not touched the packet bytes within this module.
+      // Classification checked this header; meters, counters, steering and the
+      // buffer, which keeps its parse, do not touch the packet's bytes.
       if (route::WriteForwarded(std::span(p.head_data<uint8_t *>(), p.head_len()),
           s.inner.ipv6 ? route::L3Family::kIpv6 : route::L3Family::kIpv4,
           s.inner.offset, hop) != route::TtlResult::kForward) { Drop(s, Reason::kTtlExpired); continue; }
