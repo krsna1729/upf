@@ -30,7 +30,7 @@
 // UpfAppliance. It drops what it cannot answer for: a packet that is not an ARP
 // request, and a request whose target address the table does not hold. Every
 // other packet is the graph's business -- the module belongs on the ARP branch
-// of the ingress (deploy/upf.yaml's l2_sort), and a deployment that sent it the
+// of the ingress (deploy/upf.yaml's n6_nbr_sort and l2_sort), and a deployment that sent it the
 // rest of the traffic would drop it all.
 class UpfArpResponder final : public Module {
  public:

@@ -384,18 +384,14 @@ class Study {
     // N3/N9 ingress.
     Mod(b, "vif_n3n9", "Vif",
         R"({"default_gate": 0, "interfaces": [)"
-        R"({"id": 1, "vlan": 0, "mac_addr": "02:00:00:00:03:01", "ip_addr": "192.0.2.1", "route_domain": 0, "gate": 1},)"
-        R"({"id": 2, "vlan": 0, "mac_addr": "02:00:00:00:09:01", "ip_addr": "192.0.2.3", "route_domain": 0, "gate": 2}]})");
+        R"({"id": 1, "vlan": 0, "mac_addr": "02:00:00:00:03:01", "ip_addr": "192.0.2.1", "route_domain": 0, "gate": 1, "neighbor_gate": 3},)"
+        R"({"id": 2, "vlan": 0, "mac_addr": "02:00:00:00:09:01", "ip_addr": "192.0.2.3", "route_domain": 0, "gate": 2, "neighbor_gate": 4}]})");
     Mod(b, "tag_n3", "SetMetadata",
         R"({"attrs": [{"name": "endpoint_id", "size": 4, "value_int": 1},)"
         R"( {"name": "transport_route_domain", "size": 4, "value_int": 1}]})");
     Mod(b, "tag_n9", "SetMetadata",
         R"({"attrs": [{"name": "endpoint_id", "size": 4, "value_int": 2},)"
         R"( {"name": "transport_route_domain", "size": 4, "value_int": 2}]})");
-    Mod(b, "n3_eth_sort", "ExactMatch",
-        R"({"fields": [{"offset": 12, "num_bytes": 2}], "default_gate": 1})");
-    Mod(b, "n3_ipv6_sort", "ExactMatch",
-        R"({"fields": [{"offset": 12, "num_bytes": 2}], "default_gate": 1})");
     Mod(b, "decap0", "GtpuDecap", R"({"max_fteids": )" + fteidj + "}");
     Mod(b, "mt_ul_read", "MetadataTest",
         R"({"read": {"endpoint_id": 4, "fteid_context": 4, "qfi": 1}})");
@@ -421,13 +417,9 @@ class Study {
         R"({"attrs": [{"name": "vif_id", "size": 4, "value_int": 1}, {"name": "route_domain", "size": 4, "value_int": 0},)"
         R"( {"name": "fteid_context", "size": 4, "value_int": 0}, {"name": "qfi", "size": 1, "value_int": 255},)"
         R"( {"name": "action_id", "size": 4, "value_int": 0}, {"name": "next_hop_id", "size": 4, "value_int": 0}]})");
-    Mod(b, "l2_sort", "ExactMatch",
-        R"({"fields": [{"offset": 12, "num_bytes": 2}], "default_gate": 1})");
     Mod(b, "vif_n6", "Vif",
         R"({"default_gate": 0, "interfaces": [)"
-        R"({"id": 1, "vlan": 0, "mac_addr": "02:00:00:00:06:01", "ip_addr": "192.0.2.2", "route_domain": 0, "gate": 1}]})");
-    Mod(b, "n6_ipv6_sort", "ExactMatch",
-        R"({"fields": [{"offset": 12, "num_bytes": 2}], "default_gate": 1})");
+        R"({"id": 1, "vlan": 0, "mac_addr": "02:00:00:00:06:01", "route_domain": 0, "gate": 1, "neighbor_gate": 2}]})");
     Mod(b, "pdr_dl", "WildcardMatch",
         R"({"fields": [)" + tuple +
             R"(, {"attr_name": "route_domain", "num_bytes": 4}], "max_tuples": )" + dl_tuples +
@@ -457,12 +449,10 @@ class Study {
     C("vif_n3n9", 0, "sink_other");
     C("vif_n3n9", 1, "tag_n3");
     C("vif_n3n9", 2, "tag_n9");
-    C("tag_n3", 0, "n3_eth_sort");
-    C("tag_n9", 0, "n3_eth_sort");
-    C("n3_eth_sort", 0, "sink_other");  // ARP: the graph's ARP branch
-    C("n3_eth_sort", 1, "n3_ipv6_sort");
-    C("n3_ipv6_sort", 0, "sink_other");  // IPv6 ND: the graph's ND branch
-    C("n3_ipv6_sort", 1, "decap0");
+    C("vif_n3n9", 3, "sink_other");  // ARP and ND: the graph's neighbor branch
+    C("vif_n3n9", 4, "sink_other");
+    C("tag_n3", 0, "decap0");
+    C("tag_n9", 0, "decap0");
     C("decap0", 0, "mt_ul_read");
     C("mt_ul_read", 0, "parse_ul");
     C("parse_ul", 0, "pdr_ul");
@@ -475,13 +465,10 @@ class Study {
     C("cnt_ul", 0, "rt");
     C("rt", 0, "sink_n6");
     C("gen_dl_g", 0, "tag_n6");
-    C("tag_n6", 0, "l2_sort");
-    C("l2_sort", 0, "sink_other");  // ARP: replicate -> rt, arp_n6
-    C("l2_sort", 1, "vif_n6");
-    C("vif_n6", 0, "sink_other");
-    C("vif_n6", 1, "n6_ipv6_sort");
-    C("n6_ipv6_sort", 0, "sink_other");
-    C("n6_ipv6_sort", 1, "parse_dl");
+    C("tag_n6", 0, "vif_n6");
+    C("vif_n6", 0, "sink_other");  // broadcast ARP: l2_sort in the deployment
+    C("vif_n6", 1, "parse_dl");
+    C("vif_n6", 2, "sink_other");  // ARP and ND: the graph's neighbor branch
     C("pdr_dl", 0, "mt_dl");
     C("mt_dl", 0, "cnt_dl");
     C("mt_dl", 1, "cnt_dl");
@@ -493,17 +480,7 @@ class Study {
     C("rt_transport", 0, "sink_n3");
     C("rt_transport", 1, "sink_n3");
 
-    // Deployment-owned entries.
-    for (const char *em : {"n3_eth_sort", "l2_sort"}) {
-      Entry(b, std::string(em) + "/rules", "ExactMatchRuleKey", R"({"fields": [{"value_bin": "CAY="}]})",
-            "ExactMatchRuleValue", R"({"gate": 0})");
-    }
-    for (const char *em : {"n3_ipv6_sort", "n6_ipv6_sort"}) {
-      Entry(b, std::string(em) + "/rules", "ExactMatchRuleKey", R"({"fields": [{"value_bin": "ht0="}]})",
-            "ExactMatchRuleValue", R"({"gate": 0})");
-    }
-    }
-    else {
+    } else {
       // Session layout: QERs and tunnels are sized per session (two of
       // each per session here), so meter.capacity and encap.max_tunnels
       // stay 0; session/F-TEID spaces hold N residents, 1024 churn IDs when

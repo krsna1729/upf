@@ -102,7 +102,6 @@ def appliance(g, args, bad):
 
 def graph_upf(g, args, bad):
     """deploy/upf.yaml, with BESS's HostPunt on each wire where the graph drops."""
-    args['vif_n6']['interfaces'][0]['ip_addr'] = '198.51.100.1'
     args['rt']['interfaces'][0]['addresses'][0] = '198.51.100.1/24'
     g['resources']['rt/neighbors'] = [{'key': {'id': 1}, 'value': {'interface_id': 1, 'ipv4': '198.51.100.2'}}]
     g['resources']['arp_n6/entries'] = [{'key': {'ip': '198.51.100.1'}, 'value': {'mac_addr': LINKS['n6'][1]}}]
@@ -133,8 +132,8 @@ def graph_upf(g, args, bad):
             g['connections'] += [{'upstream': punt, 'ogate': k, 'downstream': f'lx_{n}_out'},
                                  {'upstream': f'lx_{n}_in', 'downstream': wire + '_out'}]
     # Every frame that missed: its MAC, GTP-U or the PDRs; and what no responder answered.
-    for module, wire in (('vif_n3n9', 'n3'), ('n3_nd_type', 'n3'), ('vif_n6', 'n6'), ('n6_nd_type', 'n6')):
-        (c,) = [c for c in g['connections'] if c['upstream'] == module and not c.get('ogate')]
+    for module, ogate, wire in (('vif_n3n9', 0, 'n3'), ('n3_nd_type', 0, 'n3'), ('l2_sort', 1, 'n6'), ('n6_nd_type', 0, 'n6')):
+        (c,) = [c for c in g['connections'] if c['upstream'] == module and c.get('ogate', 0) == ogate]
         c['downstream'] = 'punt_' + wire
     args['pdr_dl']['default_gate'] = 1
     # A Router takes the replies its resolver needs: Linux gets a copy.

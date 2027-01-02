@@ -160,7 +160,7 @@ Then connect what `deploy/upf.yaml` drops:
 |---|---|---|
 | `decap0` gate 4 | `punt_n3` | what is not GTP-U |
 | `pdr_dl` gate 1, with `default_gate: 1` | `punt_n6` | what no PDR matches |
-| `vif_n3n9`, `vif_n6` gate 0, instead of `sink_other` | `punt_n3`, `punt_n6` | multicast and broadcast |
+| `vif_n3n9` gate 0, `l2_sort` gate 1, instead of `sink_other` | `punt_n3`, `punt_n6` | multicast and broadcast |
 | `n3_nd_type`, `n6_nd_type` gate 0, instead of `sink_other` | `punt_n3`, `punt_n6` | solicitations no responder answered |
 | `rt_transport`, `rt` gate 10, with `copy_neighbor_reply_gate: 10` | `punt_n3`, `punt_n6` | a copy of ARP and ND replies |
 | `rt`, with `punt_neighbor_gate: 10` too | `punt_n6` | ARP requests on N6 that announce a neighbor |

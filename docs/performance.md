@@ -5551,4 +5551,32 @@ header:
 | appliance | 461 | 445 |
 | session-major | 459 | 447 |
 
-**Not covered.** Many sessions (tables larger than the cache) and a NIC.
+**No EtherType tables on the traffic.** The graphs looked every packet up to take ARP and
+neighbor discovery out of it: two tables each way in `deploy/upf.yaml`, one on the
+session graph's downlink. The Vif reads the type already and now sends those frames to a
+gate of their own (bess#255). Same method, on BESS `6ac45439` before; the last two rows
+give the session graph the ingress of `deploy/upf.yaml`:
+
+| Graph, direction | before | after |
+|---|---:|---:|
+| session graph, uplink (no table to remove) | 402 | 405 |
+| session graph, downlink | 416 | 386 |
+| with the production ingress, uplink | 491 | 432 |
+| with the production ingress, downlink | 449 | 380 |
+
+**Many sessions.** 16,384 sessions, a random one per packet, so that the tables no longer
+fit the nearest caches. Same method. Before is BESS `a2fffde7` with UPF `73a94ca`; after
+has bess#252 to #255 (the appliance rows: to #254):
+
+| Target, direction | before | after |
+|---|---:|---:|
+| graph, uplink | 570 | 541 |
+| graph, downlink | 632 | 546 |
+| appliance, downlink | 683 | 665 |
+| session-major, downlink | 552 | 534 |
+
+**IPv4 and IPv6 tunnels in one burst** cost the fused targets two route lookups since
+they stopped parsing their own outer header. Two sessions, one of each, a random one per
+packet: 734 to 722 cycles in the appliance, 730 to 723 in session-major.
+
+**Not covered.** A NIC. This host has none that DPDK drives.

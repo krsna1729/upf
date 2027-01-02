@@ -413,14 +413,17 @@ The PDR rule result writes the ActionId, meter IDs, next hop, and route domain
 into metadata. The Meter and Router read those values; the packet path does not
 chase the PFCP resource graph.
 
+Each Vif interface sends its ARP and ND frames, and the Vif's own answers, to a
+`neighbor_gate` of their own (BESS D-236). The tables that tell an answer from a
+peer's reply sit behind that gate, so no table reads a user packet's EtherType.
+
 
 ### Downlink
 
 ```mermaid
 flowchart TB
-    n6in["n6_in → tag_n6 → l2_sort"] -->|"ARP"| arp["arp_n6 answers → n6_out<br/>a copy feeds rt's neighbor input"]
-    n6in -->|"IP"| vif["vif_n6 · Vif"]
-    vif -->|"IPv4/IPv6"| pdr["pdr_dl · WCM<br/>inner tuple + route domain + fteid_context + QFI"]
+    vif["n6_in → tag_n6 → vif_n6 · Vif"] -->|"neighbor gate · ARP<br/>default gate · broadcast ARP"| arp["arp_n6 answers → n6_out<br/>a copy feeds rt's neighbor input"]
+    vif -->|"gate 1 · IPv4/IPv6"| pdr["pdr_dl · WCM<br/>inner tuple + route domain + fteid_context + QFI"]
     decap["decap0 gate 1 · admitted DL/N9"] --> pdr
     pdr --> chain["mt_dl (gates 0, 1) → pr_dl → cnt_dl → atsss → rt · inner Router"]
     pdr -->|"gate 1 · BUFF in buffer-path"| buf["cnt_buf → buf · PacketStore<br/>key_attrs: [action_id]"]

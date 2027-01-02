@@ -42,7 +42,7 @@ modules:
     arg:
       default_gate: 0
       interfaces:
-        - {id: 1, vlan: 0, mac_addr: "02:00:00:00:51:01", ip_addr: "198.51.100.1", ipv6_addr: "2001:db8:51::1", route_domain: 1, gate: 1}
+        - {id: 1, vlan: 0, mac_addr: "02:00:00:00:51:01", ip_addr: "198.51.100.1", ipv6_addr: "2001:db8:51::1", route_domain: 1, gate: 1, neighbor_gate: 2}
         - {id: 3, vlan: 0, mac_addr: "02:00:00:00:51:06", ip_addr: "198.51.100.6", route_domain: 3, gate: 3}
   - name: sink_other
     mclass: Sink
@@ -54,7 +54,12 @@ modules:
   # The Vif's own ARP/ND replies (sender = the interface's address) go back
   # out the port; the peer's replies go to the transport Router's resolver;
   # requests and solicitations end here (the Vif answered them); GTP-U goes to
-  # the decap.
+  # the decap. ARP and ND take the interface's neighbor gate, off the traffic.
+  - name: tag_nbr_n3
+    mclass: SetMetadata
+    arg:
+      attrs:
+        - {name: transport_route_domain, size: 4, value_int: 1}
   - name: tag_n3
     mclass: SetMetadata
     arg:
@@ -80,19 +85,13 @@ modules:
       fields:
         - {offset: 28, num_bytes: 4}
       default_gate: 1
-  - name: n3_ipv6_sort
-    mclass: ExactMatch
-    arg:
-      fields:
-        - {offset: 12, num_bytes: 2}
-      default_gate: 1
   - name: n3_nd_type
     mclass: ExactMatch
     arg:
       fields:
         - {offset: 20, num_bytes: 1}
         - {offset: 54, num_bytes: 1}
-      default_gate: 2
+      default_gate: 0
   - name: n3_nd_sender_sort
     mclass: ExactMatch
     arg:
@@ -229,18 +228,17 @@ connections:
   - {upstream: vif, downstream: tag_n3, ogate: 1}
   - {upstream: vif, downstream: tag_n6, ogate: 3}
 
-  - {upstream: tag_n3, downstream: n3_eth_sort}
+  - {upstream: tag_n3, downstream: decap0}
+  - {upstream: vif, downstream: tag_nbr_n3, ogate: 2}
+  - {upstream: tag_nbr_n3, downstream: n3_eth_sort}
   - {upstream: n3_eth_sort, downstream: n3_arp_opcode}
-  - {upstream: n3_eth_sort, downstream: n3_ipv6_sort, ogate: 1}
+  - {upstream: n3_eth_sort, downstream: n3_nd_type, ogate: 1}
   - {upstream: n3_arp_opcode, downstream: sink_other}
   - {upstream: n3_arp_opcode, downstream: n3_arp_sender_sort, ogate: 1}
   - {upstream: n3_arp_sender_sort, downstream: port_out}
   - {upstream: n3_arp_sender_sort, downstream: rt_transport, ogate: 1}
-  - {upstream: n3_ipv6_sort, downstream: n3_nd_type}
-  - {upstream: n3_ipv6_sort, downstream: decap0, ogate: 1}
   - {upstream: n3_nd_type, downstream: sink_other}
   - {upstream: n3_nd_type, downstream: n3_nd_sender_sort, ogate: 1}
-  - {upstream: n3_nd_type, downstream: decap0, ogate: 2}
   - {upstream: n3_nd_sender_sort, downstream: port_out}
   - {upstream: n3_nd_sender_sort, downstream: rt_transport, ogate: 1}
   - {upstream: decap0, downstream: mt_md, ogate: 0}
@@ -298,9 +296,6 @@ resources:
       value: {gate: 1}
   n3_arp_sender_sort/rules:
     - key: {fields: [{value_bin: "xjNkAQ=="}]}
-      value: {gate: 0}
-  n3_ipv6_sort/rules:
-    - key: {fields: [{value_bin: "ht0="}]}
       value: {gate: 0}
   n3_nd_type/rules:
     - key: {fields: [{value_bin: "Og=="}, {value_bin: "hw=="}]}
