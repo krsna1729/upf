@@ -1571,7 +1571,7 @@ capacity 22.7% and FAR capacity 5.7%, and cut the 1K replacement p99 36%
   in `SharedExactIndex` (`upf/fteids`, $72\text{ B} \times 2^k$) at
   747,094 and 1,494,204 keys.
 - **Throughput and churn:** A packet of the lab graph costs a `bessd` worker
-  **400 cycles uplink and 441 downlink** (2027-01-02, one session, no NIC);
+  **404 cycles uplink and 417 downlink** (2027-01-02, one session, no NIC);
   October's 7.25 Mpps per direction was a smaller graph. On two control P-cores (`upfd` +
   `bessd` control, `no_turbo=1`), 1M resident sessions sustain **1,000/s**
   N4 modifications at **3.24–4.29 ms p99** (using 12–22% of one `upfd` core)
@@ -1649,7 +1649,7 @@ routing adds a fixed **100.3 MiB per route domain** in `bessd`).
 
 | Workload / Metric | Sustained Rate | Latency (p50 / p99) | CPU Requirement (`no_turbo=1`, 2.6 GHz) | Overload / Loss Behavior | Evidence |
 |---|---:|---:|---|---|---|
-| **GTP-U Packet Hotpath (UL + DL)** | **400 cycles/packet uplink, 441 downlink**; about 6.2 Mpps total at 2.6 GHz `[INFERENCE]` from those | Batch-synchronous | **1.0 worker core** (`0` control CPU) | meter drops excess | [performance.md](performance.md#2027-01-02-where-the-session-graphs-cycles-went); one session, no NIC |
+| **GTP-U Packet Hotpath (UL + DL)** | **404 cycles/packet uplink, 417 downlink**; about 6.3 Mpps total at 2.6 GHz `[INFERENCE]` from those | Batch-synchronous | **1.0 worker core** (`0` control CPU) | meter drops excess | [performance.md](performance.md#2027-01-02-where-the-session-graphs-cycles-went); one session, no NIC |
 | **Idle 1M Control Plane (1s URR tick)** | 0 churn/s | — | **`bessd` ctl: 1.0–1.5% core** (`10.2 ms/s` P, `15.0 ms/s` E) | Dirty bitmap skips idle sessions (`0` RPCs) | `idle-isolation` (32 arms); P-shape rate delta within same-binary A/A spread (`aa-control`, 16 arms) |
 | **1,000 / s N4 FAR / PDR / QER Modify** | **1,000/s** (100% accepted) | p99 **3.24–4.29 ms** (90s: **9.8–13.8 ms**); 2026-11-19 10 s, no GC in window: **1.6–1.8 ms** normal, **0.4–0.6 ms** 2 MiB hugepages | **`upfd`: 0.12–0.22 P-core**; **`bessd` ctl: ~0.15 P-core** | **0** timeouts, **0** refusals, **0** UDP drops | `performance.md` (`GOGC` + `sparse` sweeps; 2026-11-19 re-measurement) |
 | **1,000 / s N4 Session Replace** | **1,000/s** (`2,000` tx/s) | p99 **588 ms** (`−36%` vs unary) | **~0.85 `upfd` P-core + ~0.65 `bessd` ctl P-core** | **0** timeouts, **0** refusals | `abba2` + `#74` streams |

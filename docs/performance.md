@@ -5530,4 +5530,14 @@ method, on BESS `6b5a13cf`, 8 windows in 4 alternating passes, median cycles per
 | session-major, uplink | 413 | 366 |
 | session-major, downlink | 549 | 498 |
 
+**A meter only where there is one.** The graph's meter measured every packet, read the
+clock and looked ids up even for packets without a meter (bess#252). Same host and
+method, with rates on the IP packet, on BESS `a2fffde7` before and with the change
+after, 8 windows in 4 alternating passes, median cycles per packet:
+
+| Target, direction | before | after |
+|---|---:|---:|
+| graph, uplink (one of two levels metered) | 409 | 404 |
+| graph, downlink (no meter) | 449 | 417 |
+
 **Not covered.** Many sessions (tables larger than the cache) and a NIC.
