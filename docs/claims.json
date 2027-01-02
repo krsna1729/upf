@@ -33,6 +33,18 @@
    "release": "16",
    "file": "docs/spec/38.415-v16.6.0.txt",
    "url": "https://www.3gpp.org/ftp/Specs/archive/38_series/38.415/38415-g60.zip"
+  },
+  "TS 29.214": {
+   "version": "16.8.0",
+   "release": "16",
+   "file": "docs/spec/29.214-v16.8.0.txt",
+   "url": "https://www.3gpp.org/ftp/Specs/archive/29_series/29.214/29214-g80.zip"
+  },
+  "TS 32.255": {
+   "version": "16.14.0",
+   "release": "16",
+   "file": "docs/spec/32.255-v16.14.0.txt",
+   "url": "https://www.3gpp.org/ftp/Specs/archive/32_series/32.255/32255-ge0.zip"
   }
  },
  "message_sections": {
@@ -3182,6 +3194,42 @@
       "state": "ok"
      },
      "TestFSEIDAddressesUseTheFailedPeersFamily": {
+      "state": "ok"
+     }
+    },
+    "state": "ok"
+   }
+  },
+  {
+   "id": "status-52",
+   "scope": "status",
+   "evidence": [
+    "TestLiveMeterChargesTheIPPacket",
+    "ci/session-path.sh"
+   ],
+   "part": "procedures",
+   "title": "a QER's rates count the subscriber's IP packet, as a URR's volume does",
+   "statement": "The bandwidth contains all the overhead coming from the IP-layer and the layers above, e.g. IP, UDP, RTP and RTP payload.",
+   "detail": "A packet costs a byte meter its IP length, from the IP header on, without Ethernet, GTP-U or padding, on the graph, the appliance and session-major. TS 29.244 does not name the octets its MBR and GBR count; the requested bandwidth of TS 29.214 5.3.14 does, and TS 32.255 5.1.2 says charged volumes reflect the data as delivered to and forwarded from the user. An operator whose rates are sold on a link adds that link's framing with byte_adjust (docs/datapath.md, What a rate counts).",
+   "messages": [
+    "Session Establishment"
+   ],
+   "message": "Session Establishment",
+   "kind": "conformance",
+   "clause": "5.3.14",
+   "spec": "TS 29.214",
+   "spec_version": "16.8.0",
+   "release": "16",
+   "file": "docs/spec/29.214-v16.8.0.txt",
+   "message_spec": "TS 29.244",
+   "message_spec_version": "16.9.1",
+   "message_clause": "7.5.2",
+   "result": {
+    "evidence": {
+     "TestLiveMeterChargesTheIPPacket": {
+      "state": "skip"
+     },
+     "ci/session-path.sh": {
       "state": "ok"
      }
     },

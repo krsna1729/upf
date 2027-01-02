@@ -620,9 +620,9 @@ func graphFor(cfg layout, eps []endpoint, p plan, ifaces []string) (map[string]a
 			"max_tuples":    8,
 			"result_fields": pdrResults("mt_dl", true),
 		}),
-		module("mt_ul", "Meter", map[string]any{"capacity": 65536, "levels": 2}),
+		module("mt_ul", "Meter", map[string]any{"capacity": 65536, "levels": 2, "byte_basis": "METER_BYTE_BASIS_L3", "byte_offset": 14}),
 		module("cnt_ul", "UrrCount", map[string]any{"capacity": 65536}),
-		module("mt_dl", "Meter", map[string]any{"capacity": 65536, "levels": 2}),
+		module("mt_dl", "Meter", map[string]any{"capacity": 65536, "levels": 2, "byte_basis": "METER_BYTE_BASIS_L3", "byte_offset": 14}),
 		module("cnt_dl", "UrrCount", map[string]any{"capacity": 65536}),
 		module("atsss", "AtsssSteer", map[string]any{"policy_attr": "steering_policy_id", "next_hop_attr": "next_hop_id", "tunnel_attr": "tunnel_id"}),
 		module("rt", "Router", map[string]any{

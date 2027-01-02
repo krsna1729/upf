@@ -90,6 +90,75 @@ func TestLiveTwoQERsComposeOneMeterStack(t *testing.T) {
 	expectDropped(seid, "flow QER level")
 }
 
+// TestLiveMeterChargesTheIPPacket pins what a QER's rate counts on every target:
+// the subscriber's IP packet, not the frame. The lane's packets are 37 IP
+// octets in 51-octet frames. A meter never passes a packet larger than its
+// burst, so a burst of 37 octets carries both directions and one of 36 carries
+// nothing.
+func TestLiveMeterChargesTheIPPacket(t *testing.T) {
+	target := os.Getenv("UPF_BESS_TARGET")
+	if target == "" {
+		t.Skip("set UPF_BESS_TARGET (ci/session-path.sh does) to run against a live bessd")
+	}
+	ctx := context.Background()
+	client, err := bess.Dial(ctx, target)
+	if err != nil {
+		t.Fatalf("dialing %s: %v", target, err)
+	}
+	defer client.Close()
+	if err := client.Refresh(ctx); err != nil {
+		t.Fatalf("reading the daemon's schema: %v", err)
+	}
+	c := New(liveConfig(), client, quietLogger())
+	// 1 kbit/s is 125 octets a second, so the Averaging Window (8.2.115) sets
+	// the burst: 296 ms is 37 octets, 288 ms is 36.
+	establish := func(seid uint64, windowMS uint32) uint64 {
+		limited := ie.NewCreateQER(ie.NewQERID(1),
+			ie.NewGateStatus(ie.GateStatusOpen, ie.GateStatusOpen),
+			ie.NewMBR(1, 1), ie.NewAveragingWindow(windowMS))
+		open := ie.NewCreateQER(ie.NewQERID(2),
+			ie.NewGateStatus(ie.GateStatusOpen, ie.GateStatusOpen),
+			ie.NewMBR(10_000_000, 10_000_000))
+		resp := c.Establish(twoQERPathEstablishment(seid, limited, open)).(*message.SessionEstablishmentResponse)
+		if got := cause(t, resp); got != ie.CauseRequestAccepted {
+			t.Fatalf("establishment cause %d", got)
+		}
+		return upFSEID(t, resp)
+	}
+	drop := func(seid uint64) {
+		if got := cause(t, c.Delete(message.NewSessionDeletionRequest(0, 0, seid, 2, 0))); got != ie.CauseRequestAccepted {
+			t.Fatalf("deletion cause %d", got)
+		}
+	}
+
+	// These windows, and the two below, end the batches that matched an earlier
+	// session (fenceUplinkBatches says why a count is enough).
+	waitForSource(t, ctx, client, "src_up")
+	waitForSource(t, ctx, client, "src_dn")
+	up, down := gatePackets(t, ctx, client, "mt_ul"), gatePackets(t, ctx, client, "enc")
+	seid := establish(0x7601, 296)
+	waitUntil(t, func() bool {
+		return gatePackets(t, ctx, client, "mt_ul") > up && gatePackets(t, ctx, client, "enc") > down
+	}, func() string { return "a burst of the packet's IP length carried no packet in one direction" })
+	drop(seid)
+
+	// The baselines are taken before the session exists: a meter that
+	// undercharges passes its one packet at once.
+	waitForSource(t, ctx, client, "src_up")
+	waitForSource(t, ctx, client, "src_dn")
+	up, down = gatePackets(t, ctx, client, "mt_ul"), gatePackets(t, ctx, client, "enc")
+	seid = establish(0x7602, 288)
+	waitForSource(t, ctx, client, "src_up")
+	waitForSource(t, ctx, client, "src_dn")
+	if n := gatePackets(t, ctx, client, "mt_ul") - up; n != 0 {
+		t.Errorf("uplink: %v packets passed a burst one octet below their IP length", n)
+	}
+	if n := gatePackets(t, ctx, client, "enc") - down; n != 0 {
+		t.Errorf("downlink: %v packets passed a burst one octet below their IP length", n)
+	}
+	drop(seid)
+}
+
 func twoQERPathEstablishment(cpSEID uint64, q1, q2 *ie.IE) *message.SessionEstablishmentRequest {
 	return message.NewSessionEstablishmentRequest(0, 0, cpSEID, 1, 0,
 		ie.NewNodeID("", "", "smf"),

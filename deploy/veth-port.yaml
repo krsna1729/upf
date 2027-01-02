@@ -173,7 +173,7 @@ modules:
   # -- the two chains the compiler writes into --------------------------------
   - name: mt_ul
     mclass: Meter
-    arg: {capacity: 65536, levels: 2}
+    arg: {capacity: 65536, levels: 2, byte_basis: METER_BYTE_BASIS_L3, byte_offset: 14}
   - name: cnt_ul
     mclass: UrrCount
     arg: {capacity: 65536}
@@ -181,7 +181,7 @@ modules:
   # match. The N6 Vif writes the attachment's domain before downlink matching.
   - name: mt_dl
     mclass: Meter
-    arg: {capacity: 65536, levels: 2}
+    arg: {capacity: 65536, levels: 2, byte_basis: METER_BYTE_BASIS_L3, byte_offset: 14}
   - name: cnt_dl
     mclass: UrrCount
     arg: {capacity: 65536}

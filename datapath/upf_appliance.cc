@@ -94,6 +94,9 @@ CommandResponse UpfAppliance::Init(const upb::UpfApplianceArg &arg) {
   outer_mtu_ = *mtu;
   if (arg.meter().levels() != 0 && arg.meter().levels() != 2)
     return CommandFailure(EINVAL, "meter levels must be 2");
+  meter_adjust_ = arg.meter().byte_adjust();
+  if (meter_adjust_ < -255 || meter_adjust_ > 255)
+    return CommandFailure(EINVAL, "meter byte_adjust must be -255 to 255");
   if (!session_layout_ && arg.has_session())
     return CommandFailure(EINVAL, "'session' configures UpfSessionAppliance, not UpfAppliance");
   if (!arg.encap().tunnel_attr().empty() || !arg.atsss().policy_attr().empty() ||

@@ -565,6 +565,13 @@ message UpfApplianceMeterArg {
   // sessions (`<module>/meters` in the session layout) stay locked. With one
   // worker plane the meters are lock-free anyway (one active worker).
   bool worker_exclusive = 3;
+  // A byte meter charges a packet its IP length, the octets its usage counts,
+  // plus this many (-255 to 255; never less than 0 in all). Zero is the 3GPP
+  // rate; the framing of the rated link makes it that link's: 14 for an
+  // untagged Ethernet header, 38 for all an Ethernet frame takes on the wire.
+  // The graph's Meter has the same number (docs/datapath.md, "What a rate
+  // counts").
+  int32 byte_adjust = 4;
 }
 message UpfApplianceRouterArg {
   uint32 max_next_hops = 1;

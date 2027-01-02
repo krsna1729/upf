@@ -98,6 +98,19 @@ TEST(ApplianceFrame, UsageOctetsExcludeEthernetAndPaddingForBothFamilies) {
   EXPECT_EQ(UsageOctets(v6, v6.size()), v6.size());
 }
 
+TEST(ApplianceFrame, AMeterChargesTheIpPacketPlusTheAdjustment) {
+  const auto v4 = Ipv4Frame();  // 50 IP octets, then Ethernet padding
+  const auto v6 = Ipv6Frame();
+  constexpr PdrL3 kIpv4{.offset = 14, .ipv6 = false}, kIpv6{.offset = 14, .ipv6 = true};
+  EXPECT_EQ(IpOctets(v4.data(), kIpv4), UsageOctets(v4, v4.size()));
+  EXPECT_EQ(IpOctets(v6.data(), kIpv6), UsageOctets(v6, v6.size()));
+  EXPECT_EQ(MeteredOctets(v4.data(), kIpv4, 0), 50u);
+  EXPECT_EQ(MeteredOctets(v4.data(), kIpv4, 38), 88u);
+  EXPECT_EQ(MeteredOctets(v4.data(), kIpv4, -20), 30u);
+  EXPECT_EQ(MeteredOctets(v4.data(), kIpv4, -255), 0u);
+  EXPECT_EQ(MeteredOctets(v6.data(), kIpv6, 14), 71u);
+}
+
 // The Linux handoff takes what is for the interface's own address and is not
 // GTP-U, and nothing else: not the subscribers' packets, nor a fragment whose
 // port is unknown.

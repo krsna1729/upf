@@ -25,7 +25,7 @@
    {"row": "PFCP establishment to packets, restart and replay", "all": ["ci/n4-path.sh"]},
    {"row": "IPv6 and dual-stack subscribers", "all": ["ci/subscriber-ipv6.sh TestLiveDualStackSubscriberCarriesIPv6"]},
    {"row": "Several network instances", "all": ["ci/session-instances.sh TestLiveTwoInstancesRouteIndependently"]},
-   {"row": "Rate limits (MBR, GBR, two QERs, packet rate)", "all": ["ci/session-path.sh TestLiveGBRSplitsTheMeter", "ci/session-path.sh TestLiveTwoQERsComposeOneMeterStack", "ci/session-path.sh TestLivePacketRateStopsTheTraffic"]},
+   {"row": "Rate limits (MBR, GBR, two QERs, packet rate)", "all": ["ci/session-path.sh TestLiveGBRSplitsTheMeter", "ci/session-path.sh TestLiveTwoQERsComposeOneMeterStack", "ci/session-path.sh TestLiveMeterChargesTheIPPacket", "ci/session-path.sh TestLivePacketRateStopsTheTraffic"]},
    {"row": "Usage reports and quota", "all": ["ci/session-report.sh TestLiveUsageReportReachesTheSMF", "ci/session-path.sh TestLiveQuotaEvaluationStopsTheTraffic"]},
    {"row": "Downlink buffering and its report", "all": ["ci/buffer-path.sh TestLiveDownlinkReportReachesTheSMF"]},
    {"row": "End Markers sent, and relayed behind their G-PDUs", "all": ["ci/session-path.sh TestLiveSessionSendsTheEndMarkerOnSNDEM", "ci/all-modes.sh"]},

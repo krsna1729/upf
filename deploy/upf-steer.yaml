@@ -422,7 +422,7 @@ modules:
   # to bound its shared meter ID pool. A Meter's default capacity is 1024.
   - name: mt_ul
     mclass: Meter
-    arg: {capacity: 65536, levels: 2, worker_exclusive: true}
+    arg: {capacity: 65536, levels: 2, byte_basis: METER_BYTE_BASIS_L3, byte_offset: 14, worker_exclusive: true}
   - name: cnt_ul
     mclass: UrrCount
     arg: {capacity: 65536}
@@ -442,7 +442,7 @@ modules:
   # and keeps outcome counters, so that drop is silent -- docs/datapath.md.
   - name: mt_dl
     mclass: Meter
-    arg: {capacity: 65536, levels: 2, worker_exclusive: true}
+    arg: {capacity: 65536, levels: 2, byte_basis: METER_BYTE_BASIS_L3, byte_offset: 14, worker_exclusive: true}
   - name: cnt_dl
     mclass: UrrCount
     arg: {capacity: 65536}

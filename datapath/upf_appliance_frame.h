@@ -98,5 +98,17 @@ inline uint64_t UsageOctets(std::span<const uint8_t> frame, size_t total) noexce
   }
   return total;
 }
+// The same for a frame the PDR parse accepted: it checked the lengths against
+// the frame, so the IP header it found gives them.
+inline uint32_t IpOctets(const uint8_t *frame, const PdrL3 &l3) noexcept {
+  const uint8_t *ip = frame + l3.offset;
+  return l3.ipv6 ? 40u + upf::datapath::GetWire16(ip + 4) : upf::datapath::GetWire16(ip + 2);
+}
+// What a byte meter charges: the octets usage counts, plus the operator's
+// per-packet overhead (UpfApplianceMeterArg.byte_adjust); never less than zero.
+inline uint32_t MeteredOctets(const uint8_t *frame, const PdrL3 &l3, int32_t adjust) noexcept {
+  const int64_t octets = int64_t{IpOctets(frame, l3)} + adjust;
+  return octets > 0 ? static_cast<uint32_t>(octets) : 0;
+}
 }  // namespace upf::appliance
 #endif

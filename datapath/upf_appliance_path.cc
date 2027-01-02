@@ -353,7 +353,7 @@ void UpfAppliance::CountSessions(Context *ctx, bess::PacketBatch *batch, State *
     const auto &s = states[i];
     if (!Active(s) || !(s.cell & ActionConfig::kCount)) continue;
     sessions_->Cells(s.session_id, s.cell & ActionConfig::kCellSlot).urr[s.direction].Add(
-        UsageOctets(Bytes(batch->packet(i)), batch->packet(i).total_len()), ctx->current_ns, shared);
+        IpOctets(batch->packet(i).head_data<const uint8_t *>(), s.inner), ctx->current_ns, shared);
     (s.direction == 0 ? changed_ul : changed_dl).Mark(
         sessions_->CounterSlot(s.session_id, s.cell & ActionConfig::kCellSlot));
   }
@@ -375,7 +375,8 @@ void UpfAppliance::MeterSessions(bess::PacketBatch *batch, State *states, size_t
           static_cast<uint16_t>((ref & ~uint32_t{ActionConfig::kSharedMeter}) - 1));
       if (ref & ActionConfig::kSharedMeter) {
         shared_at[shared] = i; ids[shared] = meter::MeterId(slot.shared());
-        costs[shared] = batch->packet(i).total_len(); compact[shared] = colors[i]; ++shared;
+        costs[shared] = MeteredOctets(batch->packet(i).head_data<const uint8_t *>(), s.inner, meter_adjust_);
+        compact[shared] = colors[i]; ++shared;
         continue;
       }
       own_at[owned] = i; own[owned] = &slot.meter();
@@ -392,7 +393,8 @@ void UpfAppliance::MeterSessions(bess::PacketBatch *batch, State *states, size_t
     };
     for (size_t j = 0; j < owned; ++j) {
       const size_t i = own_at[j];
-      result(states[i], i, own[j]->CheckColorAware(now, batch->packet(i).total_len(), colors[i]));
+      const uint32_t cost = MeteredOctets(batch->packet(i).head_data<const uint8_t *>(), states[i].inner, meter_adjust_);
+      result(states[i], i, own[j]->CheckColorAware(now, cost, colors[i]));
     }
     if (shared == 0) continue;
     const uint64_t found = meter_set_.Read()->CheckBatchColorAware(
@@ -415,7 +417,7 @@ void UpfAppliance::CountUsage(Context *ctx, bess::PacketBatch *batch, State *sta
       const auto &s = states[i];
       if (s.lane != Lane::kBuffer || !bank.paged_entries->Lookup(Id(s.action_id))) continue;
       bank.pages->Add(worker, s.action_id,
-          UsageOctets(Bytes(batch->packet(i)), batch->packet(i).total_len()));
+          IpOctets(batch->packet(i).head_data<const uint8_t *>(), s.inner));
       bool seen = false;
       for (size_t j = 0; j < count; ++j) seen |= counted[j] == s.action_id;
       if (!seen) counted[count++] = s.action_id;
@@ -459,7 +461,7 @@ void UpfAppliance::CountUsage(Context *ctx, bess::PacketBatch *batch, State *sta
     const Id id(s.action_id);
     if (id.value() == 0 || id.value() > capacity_ || !bank.entries->Lookup(id)) continue;
     plane.Add(id.value() - 1, 0, 1);
-    plane.Add(id.value() - 1, 1, UsageOctets(Bytes(batch->packet(i)), batch->packet(i).total_len()));
+    plane.Add(id.value() - 1, 1, IpOctets(batch->packet(i).head_data<const uint8_t *>(), s.inner));
     bool seen = false;
     for (size_t j = 0; j < count; ++j) seen |= counted[j] == id.value();
     if (!seen) counted[count++] = id.value();
@@ -505,7 +507,8 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
       meter::MeterColor compact[kBurst]; uint8_t positions[kBurst]; size_t count = 0;
       for (size_t i = 0; i < n; ++i) if (Active(states[i]) && states[i].meters[level]) {
         positions[count] = i; ids[count] = meter::MeterId(states[i].meters[level]);
-        costs[count] = batch->packet(i).total_len(); compact[count] = colors[i]; ++count;
+        costs[count] = MeteredOctets(batch->packet(i).head_data<const uint8_t *>(), states[i].inner, meter_adjust_);
+        compact[count] = colors[i]; ++count;
       }
       const uint64_t found = count ? set->CheckBatchColorAware(
           std::span(ids, count), std::span(costs, count), std::span(compact, count), now) : 0;
@@ -618,16 +621,9 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
       auto p = batch->packet(i);
       if (inner_destination_) {
         s.inner = {.offset = l3_offsets[k], .ipv6 = ipv6_frames[k]};
-      } else if (s.inner.offset == 0) {
-        // A resumed buffered packet carries an action, not its old parse.
-        bess::packet::ParsedFrame parsed;
-        if (!ParsePdrFrame(Bytes(p), p.total_len(), parsed)) {
-          Drop(s, Reason::kRouterMalformed); continue;
-        }
-        s.inner = {.offset = parsed.l3_offset, .ipv6 = parsed.l3 == bess::packet::L3Kind::kIpv6};
       }
-      // Classification checked this header, and meters/counters/steering
-      // have not touched the packet bytes within this module.
+      // Classification checked this header; meters, counters, steering and the
+      // buffer, which keeps its parse, do not touch the packet's bytes.
       if (route::WriteForwarded(std::span(p.head_data<uint8_t *>(), p.head_len()),
           s.inner.ipv6 ? route::L3Family::kIpv6 : route::L3Family::kIpv4,
           s.inner.offset, hop) != route::TtlResult::kForward) { Drop(s, Reason::kTtlExpired); continue; }

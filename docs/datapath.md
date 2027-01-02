@@ -818,6 +818,46 @@ quota tables. Journal replay starts fresh windows and can grant a seed again
 if its absolute validity has not expired. The journal does not recover how
 many packets the previous daemon charged.
 
+### What a rate counts
+
+A QER's MBR and GBR, and a URR's volume, count the subscriber's IP packet: its IP
+header and everything after it, without Ethernet, VLAN, GTP-U or padding.
+
+- TS 29.244 does not say which octets its rates count. The bandwidth an application
+  asks the policy function for does: it "contains all the overhead coming from the
+  IP-layer and the layers above" (TS 29.214 5.3.14).
+- Charged volumes "shall reflect the data as delivered to and forwarded from the
+  user" (TS 32.255 5.1.2).
+- The token-bucket meters count "bytes of IP packets", which "includes the IP header,
+  but not link specific headers" (RFC 2697 and RFC 2698, section 2).
+
+A rate that is sold for a link is another quantity: MEF 10.4 counts the Ethernet
+service frame through its FCS, and a broadband gateway rates the subscriber's line with
+the encapsulation the access node adds (TR-101 issue 2, 3.9.5). `byte_adjust`, a signed
+number of octets (-255 to 255) added to every packet, makes that conversion. It is
+set where the meters are created, and applies to all of them:
+
+| target | setting |
+|---|---|
+| graph | `mt_ul` and `mt_dl`: `{byte_basis: METER_BYTE_BASIS_L3, byte_offset: 14, byte_adjust: N}` |
+| appliance, session-major | `meter: {byte_adjust: N}` |
+
+| the rate is for | N |
+|---|---:|
+| IP packets (3GPP; the default) | 0 |
+| untagged Ethernet frames without FCS, as the meters counted before | 14 |
+| Ethernet frames with FCS (MEF 10.4); with one VLAN tag | 18; 22 |
+| PPPoE in Ethernet, with FCS and one VLAN tag | 30 |
+| all an untagged frame takes on the wire (preamble and gap too) | 38 |
+
+A graph whose `Meter` leaves `byte_basis` out counts the whole frame, which is the
+module's own default. With `METER_BYTE_BASIS_L3` the graph drops a rated N6 frame that still has a
+VLAN tag after `Vif` took one off; the appliances charge its IP packet. One number serves every session, so lines with different
+encapsulations cannot each have their own. Padding depends on the length and is not
+charged: an ATM cell's, or a minimum Ethernet frame's for an IP packet under 46
+octets. Usage is never adjusted: a URR reports IP octets whatever the rate counts. A
+new value takes effect when the graph is loaded again.
+
 ## Framework and library surface we use
 
 | surface | where we use it |
