@@ -3816,15 +3816,17 @@ Summary of the landed state on `upf/main` (`33208e5`) + `bess/develop`
    in `upf/fteids` (`SharedExactIndex`, $72\text{ B} \times 2^k$) at 747,094 and
    1,494,204 keys and a fixed **100.3 MiB per route domain** when destination
    routing is enabled.
-3. **Hotpath and control-plane capacity:** One worker core forwards **7.25 Mpps
-   per direction (14.5 Mpps total)**. On 1 `upfd` P-core + 1 `bessd` control
+3. **Hotpath and control-plane capacity:** One worker core forwarded **7.25 Mpps
+   per direction (14.5 Mpps total)** with the October graph; today's costs more
+   ([2027-01-02](#2027-01-02-where-the-session-graphs-cycles-went)). On 1 `upfd` P-core + 1 `bessd` control
    P-core (`no_turbo=1`), 1M sessions sustain **1,000/s** modifications at
    **3.24–4.29 ms p99** (12–22% of one `upfd` core) and saturate at **10,000/s
    URR**, **3,461–4,113/s FAR/PDR/QER**, and **1,007/s replacements**, refusing
    excess load above capacity (10K–100K/s) with **PFCP cause 75** and zero
    timeouts or UDP drops.
-4. **Floor vs. optimal tradeoff:** `bessd` packet hotpath and `bessd` memory
-   accounting are **at their structural floor**; `upfd` N4 overload/tick
+4. **Floor vs. optimal tradeoff:** `bessd` packet hotpath (allocations and layout;
+   its cycles were not, see [2027-01-02](#2027-01-02-where-the-session-graphs-cycles-went))
+   and `bessd` memory accounting are **at their structural floor**; `upfd` N4 overload/tick
    handling and `upfd` session memory (`GOGC=25`, pre-encoded wire payloads,
    persistent transaction streams) are **at their optimal Go tradeoff point**,
    sitting **427–647 B/session** above the theoretical `864–1,084 B/session`
@@ -4320,6 +4322,11 @@ uninstrumented runs.
 ROUNDS=3 SECONDS_RUN=5 ci/bench-graph.sh
 LATENCY=0 ROUNDS=1 SECONDS_RUN=3 ci/bench-graph.sh
 ```
+
+Use the script of `cf4bcf8` or before for these numbers. Later ones leave out two
+sources and let the uplink through its meter
+([2027-01-02](#2027-01-02-where-the-session-graphs-cycles-went)), so their rates and
+uplink latencies are not comparable with the ones here.
 
 ## 2026-12-22: one-million-session scale gate
 
@@ -5441,3 +5448,77 @@ active. Go 1.27.2, `GOMAXPROCS=2`, i9-13900H, `-benchtime=0.5s -count=3`:
 This is a single-process diagnostic of the receive/liveness boundary, not an
 N4 campaign timing or a new acceptance rating. The N4 queue refusal and
 per-session ordering behavior are unchanged.
+
+## 2027-01-02: where the session graph's cycles went
+
+**Question.** With turbo on, one core of this host carries 18.2 Mpps of October's
+`deploy/session-path.yaml` and 8.1 Mpps of today's (8.6 without the two sources left
+out below; the uplink still metered at 1000 kbit/s in all three). What does each added cycle buy?
+
+**Method.** October is UPF `b746fad` on BESS `0fb10e55` and DPDK 25.11.3; today is
+UPF `cf4bcf8` on BESS `6b5a13cf` and DPDK 26.11. Both are release builds
+(`-O3 -march=x86-64-v3`, GCC 16.2.1). One worker on an i9-13900H P-core, turbo
+off (at most 2.6 GHz; the clock was not fixed and the windows ran at about 1.6 to
+2.5 GHz), power-saver profile, not isolated; one session, one flow per direction,
+packets from BESS `Source` modules, no NIC. `perf stat` counted the worker thread's
+user-space cycles in 1 s windows with the worker paused between them, one direction
+at a time. Cycles per packet do not depend on the clock. The Error Indication and
+End Marker sources were left out and the session's MBR was raised, as
+`ci/bench-graph.sh` now does: with the 1000 kbit/s MBR nearly all uplink packets
+stopped at the meter, in October too. Samples with the branch stack charge each
+shared function to the module that called it.
+
+**Cycles per packet by module.** "With fixes" is this graph on bess#250 and with
+`GtpuDecap` parsing in place.
+
+| Uplink | October | today | with fixes |
+|---|---:|---:|---:|
+| GTP-U decap; F-TEID lookup (a classifier of its own in October) | 44 | 143 | 107 |
+| classifiers and action | 130 | 118 | 104 |
+| meter | 61 | 101 | 89 |
+| Router (N6) | 8 | 70 | 42 |
+| usage count, packet rate | 0 | 12 | 12 |
+| generator, metadata, sinks, scheduler | 28 | 55 | 53 |
+| **total** | **272** | **499** | **408** |
+
+| Downlink | October | today | with fixes |
+|---|---:|---:|---:|
+| classifier and action | 78 | 146 | 115 |
+| outer transport Router | 0 | 92 | 47 |
+| GTP-U encap | 71 | 85 | 74 |
+| Router (N6 next hop) | 9 | 60 | 45 |
+| meter | 11 | 55 | 35 |
+| N6 interface check | 0 | 35 | 24 |
+| EtherType sort | 0 | 31 | 24 |
+| usage count, packet rate, steering, IPv6 fragments | 0 | 23 | 27 |
+| generator, metadata, sinks, scheduler | 24 | 49 | 53 |
+| **total** | **193** | **576** | **444** |
+
+The module rows come from one sampled run per column, the last one on a prototype of
+the two changes; a few cycles between columns are noise. The A/B medians (8 windows, 4 alternating passes) are 500 to 400 uplink
+and 569 to 441 downlink.
+
+**Rates.** Short `LATENCY=0 ci/bench-graph.sh` rounds of today's graph gave 2.3 to
+4.7 Mpps of input in this power profile. The script neither fixes the clock nor pins
+the worker, so compare cycles, not these rates.
+
+**What was waste.** About 114 of the 302 cycles added per packet (the mean of the two
+directions) bought nothing:
+
+- Headers, keys and costs were stored in pieces and read back at once as wider
+  words, which waits for the stores: the decap's copies, the meter's byte count,
+  the interface check's MAC key and the outer IPv4 checksum. Blocked store forwards
+  fell from 8.8 to 0.4 per uplink packet.
+- The Router walked the whole buffer chain to test the one segment it writes, and
+  hashed flows in a router that can hold no next-hop group.
+- The classifiers chose each field's copy width again for every packet.
+
+**What the rest buys.** Routing and neighbor resolution for the outer packet, TTL and
+hop-limit handling, two meter levels charged by IP length, rules keyed by F-TEID
+context, QFI and route domain, the N6 interface check, and usage, rate and steering
+records.
+
+**Not covered.** Many sessions (tables larger than the cache), a NIC, and the fused
+targets with the fixes. Before them the fused graphs cost about 466 cycles per packet
+over both directions, against 504 for this graph in the same run, both with the uplink
+still stopped at its 1000 kbit/s meter.
