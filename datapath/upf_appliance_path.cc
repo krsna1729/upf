@@ -28,7 +28,6 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   const size_t n = batch->cnt();
   State states[kBurst]{};
   gtpu::ParsedGtpu parsed[kBurst]{};
-  gtpu::FteidId keys[kBurst]{};
   uint64_t values[kBurst];
   uint64_t candidates = 0, markers = 0;
   const uint16_t ingress = ctx->current_igate;
@@ -47,7 +46,7 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     // Port ingress normally owns the payload exclusively. Shared input needs
     // the same unavoidable copy the graph's Vif/Router make before mutation.
     auto handle = p.handle();
-    if (!bess::packet::EnsureWritable(handle)) { Drop(s, Reason::kNotWritable); continue; }
+    if (!bess::packet::WritableHead(handle, 14)) { Drop(s, Reason::kNotWritable); continue; }
     batch->handles()[i] = handle;
     p = bess::PacketRef(handle);
     if (marker != nullptr) {
@@ -106,12 +105,10 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
         // An End Marker is looked up too: its F-TEID's entry names the
         // tunnels it is relayed through (RelayEndMarkers).
         if (parsed[i].info.message_type == gtpu::kGtpuEndMarker) {
-          keys[i] = parsed[i].key;
           markers |= uint64_t{1} << i;
         }
         report_ready |= ControlGtpu(ctx, p, s); break;
       case gtpu::GtpuParseKind::kGpdu:
-        keys[i] = parsed[i].key;
         candidates |= uint64_t{1} << i;
         break;
     }
@@ -120,7 +117,7 @@ void UpfAppliance::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   // Exactly one F-TEID bulk admission for this ingress burst, pending entries
   // included in the unknown-tunnel control path rather than admitted.
   const uint64_t hits = (candidates | markers) ? fteids_->LookupBatch(
-      reinterpret_cast<const std::byte *>(keys), sizeof(keys[0]), values, n) : 0;
+      reinterpret_cast<const std::byte *>(&parsed[0].key), sizeof(parsed[0]), values, n) : 0;
   for (uint64_t m = candidates; m; m &= m - 1) {
     const size_t i = __builtin_ctzll(m);
     auto &s = states[i];
@@ -642,18 +639,18 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
         case upf::pb::UpfApplianceNextHopClass::OUTPUT:
           s.output_gate = cls->output_gate(); s.encap_ipv6 = false; s.lane = Lane::kOutput; break;
         case upf::pb::UpfApplianceNextHopClass::ENCAP: {
-          Tunnel local;
-          const Tunnel *t = nullptr;
+          TunnelView tunnel{};  // null addresses: no tunnel
           if (!session_layout_) {
-            t = tunnels_->Lookup(Id(tunnel_ids[k] ? tunnel_ids[k] : s.action_id));
+            const Tunnel *t = tunnels_->Lookup(Id(tunnel_ids[k] ? tunnel_ids[k] : s.action_id));
+            if (t) tunnel = ViewOf(*t);
           } else if (s.tunnel_action_index < sessions_->limits().max_actions) {
             const auto &c = sessions_->Config(s.session_id, s.version, s.tunnel_action_index);
-            if (c.action_id != 0 && c.has_tunnel()) { local = c.tunnel(); t = &local; }
+            if (c.action_id != 0 && c.has_tunnel()) tunnel = c.tunnel_view();
           }
-          if (!t) { Drop(s, Reason::kNoTunnel); break; }
-          if (!Encap(p, *t)) { Drop(s, Reason::kEncapFailed); break; }
-          s.transport_route_domain = t->transport_route_domain;
-          s.encap_ipv6 = t->family == 6;
+          if (!tunnel.local) { Drop(s, Reason::kNoTunnel); break; }
+          if (!Encap(p, tunnel)) { Drop(s, Reason::kEncapFailed); break; }
+          s.transport_route_domain = tunnel.transport_route_domain;
+          s.encap_ipv6 = tunnel.family == 6;
           s.lane = Lane::kTransport; break;
         }
         case upf::pb::UpfApplianceNextHopClass::REINJECT_DL:
@@ -673,7 +670,7 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
   }
 }
 
-bool UpfAppliance::Encap(bess::PacketRef p, const Tunnel &t) const {
+bool UpfAppliance::Encap(bess::PacketRef p, const TunnelView &t) const {
   if (!p.is_linear() || p.total_len() < 34) return false;
   const auto *frame = p.head_data<const uint8_t *>();
   const auto ether = gtpu::GetWire16(frame + 12);
