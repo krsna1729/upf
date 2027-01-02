@@ -124,7 +124,7 @@ modules:
         - {attr_name: packet_rate_id, value_offset: 20, num_bytes: 4}
   - name: mt_ul
     mclass: Meter
-    arg: {capacity: 65536, levels: 2}
+    arg: {capacity: 65536, levels: 2, byte_basis: METER_BYTE_BASIS_L3, byte_offset: 14}
   - name: cnt_ul
     mclass: UrrCount
     arg: {capacity: 65536}
@@ -184,7 +184,7 @@ modules:
         - {attr_name: steering_policy_id, value_offset: 24, num_bytes: 4}
   - name: mt_dl
     mclass: Meter
-    arg: {capacity: 65536, levels: 2}
+    arg: {capacity: 65536, levels: 2, byte_basis: METER_BYTE_BASIS_L3, byte_offset: 14}
   - name: cnt_dl
     mclass: UrrCount
     arg: {capacity: 65536}

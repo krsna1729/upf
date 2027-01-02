@@ -1,0 +1,24 @@
+TS 32.255 V16.14.0 -- excerpt (clause 5.1.2); see README.md for provenance.
+
+5.1.2	Requirements 
+The following are high-level charging requirements specific to the packet domain, derived from the requirements in TS 22.115 [101], TS 22.261 [102], TS 23.501 [200], TS 23.502 [201] and TS 23.503 [202].
+-	The SMF shall support converged online and offline charging.
+-	The SMF may support offline only charging.
+-	The SMF shall support PDU session charging using service based interface.
+-	The SMF shall support network slice instance charging.
+-	The SMF shall collect charging information per PDU session for UEs served under 3GPP access and non-3GPP access (untrusted non-3GPP access, trusted non-3GPP access and wireline).
+-	Every PDU session shall be assigned a unique identity number for billing purposes per PLMN. (i.e. the Charging Id).
+-	Data volumes on both the uplink and downlink directions shall be counted separately. The data volumes shall reflect the data as delivered to and forwarded from the user.
+-	The charging mechanisms shall provide the date and time information when the PDU session starts.
+-	The SMF shall be capable of handling the Charging Characteristics. Charging Characteristics can be specific to a subscription or subscribed DNN. 
+-	The SMF may be capable of identifying data volumes, elapsed time or events for individual service data flows (flow based charging). One PCC rule identifies one service data flow.
+-	SMF shall allow reporting of the service or the detected application usage per rating group or per combination of the rating group and service id. This reporting level can be activated per PCC rule.
+-	The quota management shall be per rating group per PDU session.
+-	If there are multiple UPFs for one PDU session, the quota management may be one for all UPFs or separate per UPF and the usage and charging information reporting per UPF.
+-	The SMF shall support charging for PDU Session types of IP, Ethernet and Unstructured. 
+-	In Home Routed scenario, the SMF shall collect charging information per PDU session and, based on Home Operator policy and agreement between Home and Visit Operators, shall be able to collect charging information per Qos Flow for in-bound and out-bound roamers in Home Routed scenario. 
+-	For interworking between 5GS and EPC, the dedicated PGW-C + SMF shall collect charging information using the same mechanisms as the SMF. 
+-	The SMF shall support PDU session charging when the PDU session is served by both I-SMF and SMF.
+-	The SMF shall support charging for MA PDU Connectivity Service over 3GPP access and non-3GPP access.
+-	The SMF in VPLMN and in HPLMN shall support charging for MA PDU Connectivity Service in roaming Home Routed scenario with UE registered to the same VPLMN for 3GPP access and non-3GPP access.  
+  -	The SMF in HPLMN shall support charging for MA PDU Connectivity Service in roaming Home Routed scenario with UE registered in different PLMNs. 

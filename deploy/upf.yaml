@@ -369,9 +369,11 @@ modules:
   # the same reason the tables are.
   # upfd uses these Meter capacities and the packet-rate table capacities
   # to bound its shared meter ID pool. A Meter's default capacity is 1024.
+  # The rates count the IP packet behind the 14-octet Ethernet header;
+  # byte_adjust adds a link's framing (docs/datapath.md, "What a rate counts").
   - name: mt_ul
     mclass: Meter
-    arg: {capacity: 65536, levels: 2}
+    arg: {capacity: 65536, levels: 2, byte_basis: METER_BYTE_BASIS_L3, byte_offset: 14}
   - name: cnt_ul
     mclass: UrrCount
     arg: {capacity: 65536}
@@ -391,7 +393,7 @@ modules:
   # and keeps outcome counters, so that drop is silent -- docs/datapath.md.
   - name: mt_dl
     mclass: Meter
-    arg: {capacity: 65536, levels: 2}
+    arg: {capacity: 65536, levels: 2, byte_basis: METER_BYTE_BASIS_L3, byte_offset: 14}
   - name: cnt_dl
     mclass: UrrCount
     arg: {capacity: 65536}

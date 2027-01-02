@@ -98,5 +98,12 @@ inline uint64_t UsageOctets(std::span<const uint8_t> frame, size_t total) noexce
   }
   return total;
 }
+// What a byte meter charges a frame: the octets its usage counts, plus the
+// operator's per-packet overhead (UpfApplianceMeterArg.byte_adjust); never
+// less than zero.
+inline uint32_t MeteredOctets(std::span<const uint8_t> frame, size_t total, int32_t adjust) noexcept {
+  const int64_t octets = static_cast<int64_t>(UsageOctets(frame, total)) + adjust;
+  return octets > 0 ? static_cast<uint32_t>(octets) : 0;
+}
 }  // namespace upf::appliance
 #endif

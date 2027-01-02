@@ -375,7 +375,8 @@ void UpfAppliance::MeterSessions(bess::PacketBatch *batch, State *states, size_t
           static_cast<uint16_t>((ref & ~uint32_t{ActionConfig::kSharedMeter}) - 1));
       if (ref & ActionConfig::kSharedMeter) {
         shared_at[shared] = i; ids[shared] = meter::MeterId(slot.shared());
-        costs[shared] = batch->packet(i).total_len(); compact[shared] = colors[i]; ++shared;
+        costs[shared] = MeteredOctets(Bytes(batch->packet(i)), batch->packet(i).total_len(), meter_adjust_);
+        compact[shared] = colors[i]; ++shared;
         continue;
       }
       own_at[owned] = i; own[owned] = &slot.meter();
@@ -392,7 +393,9 @@ void UpfAppliance::MeterSessions(bess::PacketBatch *batch, State *states, size_t
     };
     for (size_t j = 0; j < owned; ++j) {
       const size_t i = own_at[j];
-      result(states[i], i, own[j]->CheckColorAware(now, batch->packet(i).total_len(), colors[i]));
+      const uint32_t cost =
+          MeteredOctets(Bytes(batch->packet(i)), batch->packet(i).total_len(), meter_adjust_);
+      result(states[i], i, own[j]->CheckColorAware(now, cost, colors[i]));
     }
     if (shared == 0) continue;
     const uint64_t found = meter_set_.Read()->CheckBatchColorAware(
@@ -505,7 +508,8 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
       meter::MeterColor compact[kBurst]; uint8_t positions[kBurst]; size_t count = 0;
       for (size_t i = 0; i < n; ++i) if (Active(states[i]) && states[i].meters[level]) {
         positions[count] = i; ids[count] = meter::MeterId(states[i].meters[level]);
-        costs[count] = batch->packet(i).total_len(); compact[count] = colors[i]; ++count;
+        costs[count] = MeteredOctets(Bytes(batch->packet(i)), batch->packet(i).total_len(), meter_adjust_);
+        compact[count] = colors[i]; ++count;
       }
       const uint64_t found = count ? set->CheckBatchColorAware(
           std::span(ids, count), std::span(costs, count), std::span(compact, count), now) : 0;

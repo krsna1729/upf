@@ -17,6 +17,8 @@ implemented, and a newer text is not evidence for this implementation.
 |---|---|---|---|
 | TS 29.244 — Interface between the Control Plane and the User Plane Nodes | 16.9.1 | `29.244-v16.9.1.txt` | https://www.3gpp.org/ftp/Specs/archive/29_series/29.244/29244-g91.zip |
 | TS 29.281 — GPRS Tunnelling Protocol User Plane (GTPv1-U) | 16.2.0 | `29.281-v16.2.0.txt` | https://www.3gpp.org/ftp/Specs/archive/29_series/29.281/29281-g20.zip |
+| TS 29.214 — Policy and charging control over Rx reference point | 16.8.0 | `29.214-v16.8.0.txt` | https://www.3gpp.org/ftp/Specs/archive/29_series/29.214/29214-g80.zip |
+| TS 32.255 — 5G data connectivity domain charging; stage 2 | 16.14.0 | `32.255-v16.14.0.txt` | https://www.3gpp.org/ftp/Specs/archive/32_series/32.255/32255-ge0.zip |
 | TS 38.415 — PDU Session User Plane Protocol | 16.6.0 | `38.415-v16.6.0.txt` | https://www.3gpp.org/ftp/Specs/archive/38_series/38.415/38415-g60.zip |
 | TS 23.501 — System architecture for the 5G System (5GS) | 16.9.0 | `23.501-v16.9.0.txt` | https://www.3gpp.org/ftp/Specs/archive/23_series/23.501/23501-g90.zip |
 | TS 23.502 — Procedures for the 5G System (5GS) | 16.9.0 | `23.502-v16.9.0.txt` | https://www.3gpp.org/ftp/Specs/archive/23_series/23.502/23502-g90.zip |
@@ -34,6 +36,8 @@ The archive and excerpt hashes make the copies checkable:
 |---|---|---|
 | TS 29.244 V16.9.1 | `88c0e4d30643bb49403214c09c749bd4c70da0ecbd32f6c9eb182b995da4dac7` | `051dd0652107e7ee9451d8a4e9b512f465e07be6de98f8645c1c0c078897f813` |
 | TS 29.281 V16.2.0 | `1cd5d70ebbe60393c215cf259196e7ac18622bea540c8c12d80fefceb10fdece` | `0fe1face5e6e76953e3fd37e69f7270d8fe44d541c99fe71e7c002787a2f12d5` |
+| TS 29.214 V16.8.0 | `993816a3ec7e83f24cd6472e08e39d8ad2675a4174a01fc57dcb95e259ee8cdf` | `1f290821830909665f9a5ac2bafca623225448bbe16c6eee4c0547d75bd5002b` |
+| TS 32.255 V16.14.0 | `0a0ed77aa737684a06b054161649c3c5e08af6de0acca8937062f03ed48f642f` | `8ebbdf7aa00214eb8bf93cd661b64181e3714b2ec168bc411289cc9cf7f34538` |
 | TS 38.415 V16.6.0 | `0a54fa84efb85eb7c377160e4458cb8cf90f91cce57f5598fd5f06da4c7c9f6f` | `c326a896f403343c981c91d92bb96c7ae24d8d54eaff747b69b490d962c296a8` |
 | TS 23.501 V16.9.0 | `c88a8dbc0d7cfb36b9c77140a5133649fcd02834c7b91a6943e5b58a7c086052` | `5c1cb69106a95154fa6d94ae7f6a21a12aec338389c865d90bac731cf7c2ae51` |
 | TS 23.502 V16.9.0 | `8a4ac102596e64fda6251c3af0b8a54cdbb61c35f4c48d852bf7413b9ea13e1e` | `7e1fb731941745d3aa622332b4ad334e3612fd7be39b77a243b30cc419a0dea1` |
@@ -61,6 +65,9 @@ UPF security assurance requirements. Each is the last Release 16 revision. The T
 TS 33.310 and TS 33.513 archives hold `.doc` files, the others `.docx`; each was converted the
 same way. The two private-use characters LibreOffice wrote for TS 33.210 5.6.2's arrows are
 kept as written.
+
+TS 29.214 and TS 32.255 are the clauses [datapath.md](../datapath.md#what-a-rate-counts) quotes: what a
+requested bandwidth contains, and what a charged data volume reflects.
 
 **Audit within the pinned release.** `go-pfcp` names TS 29.244 V16.7.0 as its
 conformance baseline, so the 15 clauses this tree cited there were compared
