@@ -222,9 +222,9 @@ void GtpuDecap::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
   if (removed) batch->set_cnt(kept);
   const size_t count = batch->cnt();
   gate_idx_t ogates[bess::PacketBatch::kMaxBurst];
-  upf::datapath::FteidId keys[bess::PacketBatch::kMaxBurst]{};
-  bess::packet::ParsedFrame outer[bess::PacketBatch::kMaxBurst]{};
-  bess::tunnel::GtpuInfo info[bess::PacketBatch::kMaxBurst]{};
+  // Parsed in place and looked up in place: a copy of a header just written
+  // field by field waits for those stores.
+  upf::datapath::ParsedGtpu frames[bess::PacketBatch::kMaxBurst];
   bool candidate[bess::PacketBatch::kMaxBurst]{};
   bool end_marker[bess::PacketBatch::kMaxBurst]{};
   uint64_t values[bess::PacketBatch::kMaxBurst]{};
@@ -239,7 +239,7 @@ void GtpuDecap::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     if (endpoint_id == 0) continue;
     const std::span<const uint8_t> frame(pkt.head_data<const uint8_t *>(),
                                          pkt.head_len());
-    upf::datapath::ParsedGtpu parsed;
+    upf::datapath::ParsedGtpu &parsed = frames[i];
     const auto kind = upf::datapath::ParseGtpuAdmission(
         frame, pkt.total_len(), port_, endpoint_id, &parsed);
     if (kind != upf::datapath::GtpuParseKind::kGpdu) {
@@ -253,20 +253,16 @@ void GtpuDecap::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
       // An End Marker is looked up too: its F-TEID's entry names the tunnels
       // it is relayed through.
       if (parsed.info.message_type == upf::datapath::kGtpuEndMarker) {
-        keys[i] = parsed.key;
         end_marker[i] = true;
       }
       continue;
     }
-    outer[i] = parsed.outer;
-    info[i] = parsed.info;
-    keys[i] = parsed.key;
     candidate[i] = true;
   }
 
-  const auto *key_bytes = reinterpret_cast<const std::byte *>(keys);
+  const auto *key_bytes = reinterpret_cast<const std::byte *>(&frames[0].key);
   const uint64_t hits = count == 0 ? 0 : fteid_table_->LookupBatch(
-      key_bytes, sizeof(keys[0]), values, count);
+      key_bytes, sizeof(frames[0]), values, count);
 
   for (size_t i = 0; i < count; ++i) {
     const uint64_t bit = uint64_t{1} << i;
@@ -305,15 +301,13 @@ void GtpuDecap::ProcessBatch(Context *ctx, bess::PacketBatch *batch) {
     bess::PacketRef pkt = batch->packet(i);
     if (not pkt.is_linear()) continue;
 
-    const auto &gtpu = info[i];
+    const upf::datapath::ParsedGtpu &parsed = frames[i];
+    const auto &gtpu = parsed.info;
     const std::span<const uint8_t> frame(pkt.head_data<const uint8_t *>(),
                                          pkt.head_len());
     const uint8_t version = frame[gtpu.tunnel.inner_offset] >> 4;
     if (version != 4 && version != 6) continue;
 
-    upf::datapath::ParsedGtpu parsed;
-    parsed.outer = outer[i];
-    parsed.info = gtpu;
     const auto decap_metadata =
         upf::datapath::BuildGtpuDecapMetadata(frame, parsed, context);
 
