@@ -598,21 +598,20 @@ TEST(EndMarkerRelay, OneEndMarkerInABurstLeavesOnceThroughItsFteidsTunnel) {
       Gtpu4(kEndMarker, false, false, kPending),
       Gtpu4(kEndMarker, false, false, kUnknown),
   };
-  FteidId keys[8]{};
+  upf::datapath::ParsedGtpu frames[8];
   bool end_marker[8]{};
   uint64_t values[8]{};
   for (size_t i = 0; i < burst.size(); ++i) {
-    upf::datapath::ParsedGtpu parsed;
+    upf::datapath::ParsedGtpu &parsed = frames[i];
     const auto kind = upf::datapath::ParseGtpuAdmission(
         burst[i], burst[i].size(), 2152, kEndpoint, &parsed);
     ASSERT_NE(kind, upf::datapath::GtpuParseKind::kMalformed);
-    keys[i] = parsed.key;
     end_marker[i] = kind == upf::datapath::GtpuParseKind::kControl &&
                     parsed.info.message_type == kEndMarker;
   }
   const uint64_t hits = table.index->LookupBatch(
-      reinterpret_cast<const std::byte *>(keys), sizeof(keys[0]), values,
-      burst.size());
+      reinterpret_cast<const std::byte *>(&frames[0].key), sizeof(frames[0]),
+      values, burst.size());
   struct Relayed {
     std::vector<uint8_t> frame;
     uint32_t domain;
