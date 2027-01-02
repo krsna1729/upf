@@ -5543,7 +5543,8 @@ after, 8 windows in 4 alternating passes, median cycles per packet:
 **The outer header is not read back.** The fused targets parsed the outer header they had
 just written, to route it. They now give the router the tunnel's IPv4 peer (bess#253).
 An IPv6 tunnel, or a transport router with next-hop groups, still parses. Same method,
-downlink, both on BESS `a2fffde7`:
+downlink, both on a BESS `a2fffde7` daemon; the plugin "after" was built with bess#253's
+header:
 
 | Target | before | after |
 |---|---:|---:|
