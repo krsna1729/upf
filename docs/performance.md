@@ -5581,6 +5581,19 @@ A first version built the addresses in an array and copied that: the same stall 
 another place, and no gain. `UpfPdrParse` itself, in `deploy/upf.yaml`, is not in the
 session graph and was not measured.
 
+**Per burst, not per packet.** The fused targets called the ARP and Neighbor Discovery
+handler for every packet and looked its interface up again each time. They now test the
+type first, and try the previous packet's interface first. They also ran passes over the
+burst that no packet needed: the other direction's classification and usage count, and
+the buffering pass. Same method, after the change above:
+
+| Target, direction | before | type test, interface | and passes |
+|---|---:|---:|---:|
+| appliance, uplink | 366 | 347 | 345 |
+| appliance, downlink | 432 | 409 | 399 |
+| session-major, uplink | 352 | 331 | 327 |
+| session-major, downlink | 435 | 408 | 406 |
+
 **Many sessions.** 16,384 sessions, a random one per packet, so that the tables no longer
 fit the nearest caches. The same method, but one run no longer gives one figure: what a
 start puts where in memory moves it, in one run by up to a fifth. Each row is therefore
