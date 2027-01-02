@@ -87,13 +87,13 @@ if "mclass: UpfAppliance" in text:
 # are learned by the Router from ARP, not injected into tunnel entries.
 new = replace_once(
     new,
-    r'^        - \{id: 1, vlan: 0, mac_addr: "02:00:00:00:03:01", ip_addr: "192\.0\.2\.1", ipv6_addr: "[^"]*", route_domain: 0, gate: 1\}$',
-    f'        - {{id: 1, vlan: 0, mac_addr: "{n3_mac}", ip_addr: "{n3_ip}", ipv6_addr: "2001:db8:1::1", route_domain: 0, gate: 1}}',
+    r'^        - \{id: 1, vlan: 0, mac_addr: "02:00:00:00:03:01", ip_addr: "192\.0\.2\.1", ipv6_addr: "[^"]*", route_domain: 0, gate: 1, neighbor_gate: 3\}$',
+    f'        - {{id: 1, vlan: 0, mac_addr: "{n3_mac}", ip_addr: "{n3_ip}", ipv6_addr: "2001:db8:1::1", route_domain: 0, gate: 1, neighbor_gate: 3}}',
     "N3 Vif identity")
 new = replace_once(
     new,
-    r'^        - \{id: 1, vlan: 0, mac_addr: "02:00:00:00:06:01", ip_addr: "192\.0\.2\.2", ipv6_addr: "[^"]*", route_domain: 0, gate: 1\}$',
-    f'        - {{id: 1, vlan: 0, mac_addr: "{n6_mac}", ip_addr: "{dn_gw}", ipv6_addr: "2001:db8:6::1", route_domain: 0, gate: 1}}',
+    r'^        - \{id: 1, vlan: 0, mac_addr: "02:00:00:00:06:01", ipv6_addr: "[^"]*", route_domain: 0, gate: 1, neighbor_gate: 2\}$',
+    f'        - {{id: 1, vlan: 0, mac_addr: "{n6_mac}", ipv6_addr: "2001:db8:6::1", route_domain: 0, gate: 1, neighbor_gate: 2}}',
     "N6 Vif identity")
 new = replace_once(
     new,

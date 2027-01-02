@@ -388,13 +388,16 @@ func matchFields(attrs ...map[string]any) []map[string]any {
 	}, attrs...)
 }
 
+// neighborGate + an attachment's Vif gate is its neighbor gate.
+const neighborGate = 100
+
 // graphFor is the production path with the layout's ports in front. Per
 // attachment: the Vif's gate (or, on a direct layout, the port's destination
-// MAC) feeds a tag that writes the attachment's metadata, then an EtherType
-// split: ARP replies from a peer go to the attachment's Router resolver and
-// the Vif's own replies out of the port, IPv4 goes to route_check, which
-// keys on the Vif's route domain and sends N3/N9 into decap0 and N6 into
-// pdr_dl. route_check, endpoint_check and endpoint_check_dl are the lane's
+// MAC) feeds a tag that writes the attachment's metadata. IPv4 goes on to
+// route_check, which keys on the Vif's route domain and sends N3/N9 into
+// decap0 and N6 into pdr_dl. ARP takes the Vif's neighbor gate (on a direct
+// layout, an EtherType split): a peer's replies go to the attachment's Router
+// resolver, the Vif's own out of the port. route_check, endpoint_check and endpoint_check_dl are the lane's
 // observation points, each a pass-through for traffic that is classified
 // right. Out of the graph, every Router gate that serves an attachment goes
 // to that attachment's port, through a VLANPush when the attachment is tagged.
@@ -458,7 +461,7 @@ func graphFor(cfg layout, eps []endpoint, p plan, ifaces []string) (map[string]a
 				ep := attachmentOn(eps, i, name)
 				interfaces = append(interfaces, map[string]any{
 					"id": ep.gate, "vlan": ep.vlan, "mac_addr": ep.mac, "ip_addr": ep.ip,
-					"route_domain": ep.domain, "gate": ep.gate,
+					"route_domain": ep.domain, "gate": ep.gate, "neighbor_gate": neighborGate + ep.gate,
 				})
 				ingress[name] = struct {
 					module string
@@ -506,11 +509,9 @@ func graphFor(cfg layout, eps []endpoint, p plan, ifaces []string) (map[string]a
 			tag, eth, op, sender := "tag_"+key, "eth_"+key, "arpop_"+key, "arpsnd_"+key
 			modules = append(modules,
 				module(tag, "SetMetadata", map[string]any{"attrs": attrs}),
-				module(eth, "ExactMatch", map[string]any{"fields": []map[string]any{{"offset": 12, "num_bytes": 2}}, "default_gate": 1}),
 				module(op, "ExactMatch", map[string]any{"fields": []map[string]any{{"offset": 20, "num_bytes": 2}}, "default_gate": 0}),
 				module(sender, "ExactMatch", map[string]any{"fields": []map[string]any{{"offset": 28, "num_bytes": 4}}, "default_gate": 1}),
 			)
-			resources[eth+"/rules"] = []map[string]any{rule([][]byte{be16(0x0806)}, 0)}
 			resources[op+"/rules"] = []map[string]any{rule([][]byte{be16(2)}, 1)}
 			resources[sender+"/rules"] = []map[string]any{rule([][]byte{ip}, 0)}
 			// An N6 attachment's ARP replies feed rt's resolver, a path into
@@ -543,16 +544,25 @@ func graphFor(cfg layout, eps []endpoint, p plan, ifaces []string) (map[string]a
 				egressTarget = egressModule
 			}
 			in := ingress[name]
+			traffic, trafficGate := tag, (*uint32)(nil)
+			if cfg.direct {
+				traffic, trafficGate = eth, gate(1)
+				modules = append(modules, module(eth, "ExactMatch", map[string]any{"fields": []map[string]any{{"offset": 12, "num_bytes": 2}}, "default_gate": 1}))
+				resources[eth+"/rules"] = []map[string]any{rule([][]byte{be16(0x0806)}, 0)}
+				connections = append(connections, wire(tag, eth, nil), wire(eth, op, gate(0)))
+			} else {
+				nbr := "tagnbr_" + key
+				modules = append(modules, module(nbr, "SetMetadata", map[string]any{"attrs": attrs}))
+				connections = append(connections, wire(in.module, nbr, gate(neighborGate+in.gate)), wire(nbr, op, nil))
+			}
 			connections = append(connections,
 				wire(in.module, tag, gate(in.gate)),
-				wire(tag, eth, nil),
-				wire(eth, op, gate(0)),
 				// N3/N9 and N6 ingress never share a module before the PDR
 				// path: N3/N9 write endpoint_id and decap0 writes the F-TEID
 				// context, while N6 writes its own fteid_context and qfi. One
 				// shared check would put two writer scopes on one reader, and
 				// BESS gives such a reader no offset.
-				wire(eth, routeCheckOf(name), gate(1)),
+				wire(traffic, routeCheckOf(name), trafficGate),
 				wire(op, "sink_other", gate(0)),
 				wire(op, sender, gate(1)),
 				wire(sender, egress, gate(0)),

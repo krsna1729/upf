@@ -72,7 +72,6 @@ def graph_upf(g, modules, layout):
     for i, name in enumerate(('n3', 'n6')):
         (port,) = [p for p in g['ports'] if p['name'] == name]
         port['arg'] = {'vdev': f'net_af_packet{i},iface=r{i},qpairs=1'}
-    modules['vif_n6']['interfaces'][0]['ip_addr'] = LOCAL['n6']
     modules['rt'].update(AGING)
     modules['rt_transport'].update(AGING)
     modules['rt']['interfaces'][0]['addresses'][0] = LOCAL['n6'] + '/24'

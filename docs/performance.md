@@ -5551,4 +5551,42 @@ header:
 | appliance | 461 | 445 |
 | session-major | 459 | 447 |
 
-**Not covered.** Many sessions (tables larger than the cache) and a NIC.
+**No EtherType tables on the traffic.** The graphs looked every packet up to take ARP and
+neighbor discovery out of it: two tables each way in `deploy/upf.yaml`, one on the
+session graph's downlink. The Vif reads the type already and now sends those frames to a
+gate of their own (bess#255). Same method, on BESS `6ac45439` before; the last two rows
+give the session graph the ingress of `deploy/upf.yaml`:
+
+| Graph, direction | before | after |
+|---|---:|---:|
+| session graph, uplink (no table to remove) | 402 | 405 |
+| session graph, downlink | 416 | 386 |
+| with the production ingress, uplink | 491 | 432 |
+| with the production ingress, downlink | 449 | 380 |
+
+**Many sessions.** 16,384 sessions, a random one per packet, so that the tables no longer
+fit the nearest caches. The same method, but one run no longer gives one figure: what a
+start puts where in memory moves it, in one run by up to a fifth. Each row is therefore
+the run's two medians, and the instructions, which do not move, show what is left to do.
+Graph: BESS `a2fffde7` against bess#252 to #255 with this graph. Appliances: UPF before
+and after #269, on one BESS, one run each.
+
+| Target, direction | before | after | instructions |
+|---|---:|---:|---:|
+| graph, downlink, run 1 | 718 | 655 | 1,992 to 1,721 |
+| graph, downlink, run 2 | 680 | 567 | |
+| graph, downlink, run 3 | 644 | 600 | |
+| graph, uplink, run 1 | 554 | 536 | 1,646 to 1,591 |
+| graph, uplink, run 2 | 568 | 550 | |
+| appliance, downlink | 683 | 665 | |
+| session-major, downlink | 552 | 534 | |
+
+The downlink is faster in every run. The uplink's and the appliances' 18 cycles are smaller
+than one run's spread, and agree only in sign.
+
+**IPv4 and IPv6 tunnels in one burst.** Since the fused targets stopped parsing their own
+outer header (#269), such a burst takes two route lookups, one per family. It is not
+slower for it: two sessions, one of each, a random one per packet, cost 734 cycles before
+#269 and 722 after in the appliance, 730 and 723 in session-major.
+
+**Not covered.** A NIC. This host has none that DPDK drives.

@@ -35,8 +35,8 @@
 #
 # The N6 side is the deployed graph's (deploy/upf.yaml carries the comments):
 # vif_n6 matches the frames addressed to the interface and is where its ARP
-# answer is built, l2_sort sends that answer back out of the port rather than
-# into the chain, and merge_n6 stands for the port itself -- the router's
+# answer is built, its neighbor gate sends that answer back out of the port
+# rather than into the chain, and merge_n6 stands for the port itself -- the router's
 # frames and the interface's own leave by it together. dump_n6 is the uplink's
 # exit, where ci/session-path.sh reads the frame that left toward N6. The
 # Router decrements the TTL in both of its modes, so the chains carry no
@@ -156,8 +156,8 @@ modules:
   # The hop count is the Router's, as in the deployment.
   - name: rt
     mclass: Router
-  # The port: the router's frames and the interface's own (l2_sort's ARP gate)
-  # leave by it together, and dump_n6 is where the lane reads them.
+  # The port: the router's frames and the interface's own (vif_n6's neighbor
+  # gate) leave by it together, and dump_n6 is where the lane reads them.
   - name: merge_n6
     mclass: Merge
   - name: dump_n6
@@ -178,21 +178,15 @@ modules:
         # frame arriving on a real N6 port is.
         - "AgAAAAYBAgAAAAYCCABFuAAlAAFAAEARH9EICAgICi0AAhOIADUAEQAAaGVsbG8tdXBm"
   # The N6 port's interface, as the deployment wires it (deploy/upf.yaml has
-  # the comments): the Vif matches by (VLAN, MAC) and answers ARP, l2_sort
-  # sends the interface's own frames back out of the port rather than into
-  # the chain, and a frame naming no interface is dropped in sink_other.
+  # the comments): the Vif matches by (VLAN, MAC) and answers ARP, its
+  # neighbor gate sends the interface's own frames back out of the port rather
+  # than into the chain, and a frame naming no interface is dropped in sink_other.
   - name: vif_n6
     mclass: Vif
     arg:
       default_gate: 0
       interfaces:
-        - {id: 1, vlan: 0, mac_addr: "02:00:00:00:06:01", ip_addr: "192.0.2.2", route_domain: 0, gate: 1}
-  - name: l2_sort
-    mclass: ExactMatch
-    arg:
-      fields:
-        - {offset: 12, num_bytes: 2}  # the frame's EtherType (Eth)
-      default_gate: 1
+        - {id: 1, vlan: 0, mac_addr: "02:00:00:00:06:01", ip_addr: "192.0.2.2", route_domain: 0, gate: 1, neighbor_gate: 2}
   - name: sink_other
     mclass: Sink
   - name: pdr_dl
@@ -299,13 +293,12 @@ connections:
   - {upstream: dump_n6, downstream: sink_n6}
 
   - {upstream: src_dn, downstream: rewrite_dn}
-  # The interface's gate: its IP frames enter the downlink table, and its own
-  # answer (l2_sort's rule) joins the port.
+  # The interface's gate: its IP frames enter the downlink table. Its neighbor
+  # gate: its own answers join the port.
   - {upstream: rewrite_dn, downstream: tag_n6}
   - {upstream: tag_n6, downstream: vif_n6}
-  - {upstream: vif_n6, downstream: l2_sort, ogate: 1}
-  - {upstream: l2_sort, downstream: pdr_dl, ogate: 1}
-  - {upstream: l2_sort, downstream: merge_n6}
+  - {upstream: vif_n6, downstream: pdr_dl, ogate: 1}
+  - {upstream: vif_n6, downstream: merge_n6, ogate: 2}
   - {upstream: vif_n6, downstream: sink_other}
   - {upstream: pdr_dl, downstream: mt_dl}
   - {upstream: mt_dl, downstream: pr_dl}
@@ -351,10 +344,3 @@ resources:
   rt_transport/routes:
     - key: {ipv4: "0.0.0.0", prefix_length: 0, domain: 1}
       value: {next_hop_id: 1}
-
-  # l2_sort's one rule: an ARP frame (0x0806) -- the Vif's own answer -- leaves
-  # by the port instead of entering the chain. Everything else takes the
-  # default gate, into the downlink table.
-  l2_sort/rules:
-    - key: {fields: [{value_bin: "CAY="}]}
-      value: {gate: 0}
