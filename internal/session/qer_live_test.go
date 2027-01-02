@@ -138,17 +138,21 @@ func TestLiveMeterChargesTheIPPacket(t *testing.T) {
 	}, func() string { return "a burst of the packet's IP length carried no packet in one direction" })
 	drop(seid)
 
+	// These windows end the batches that matched the deleted session
+	// (fenceUplinkBatches says why a count is enough). The baselines are taken
+	// before the next session exists: a meter that undercharges passes its one
+	// packet at once.
+	waitForSource(t, ctx, client, "src_up")
+	waitForSource(t, ctx, client, "src_dn")
+	up, down = gatePackets(t, ctx, client, "mt_ul"), gatePackets(t, ctx, client, "enc")
 	seid = establish(0x7602, 288)
-	for _, dir := range []struct{ source, passed string }{{"src_up", "mt_ul"}, {"src_dn", "enc"}} {
-		// The first window ends the batches that matched the deleted session
-		// (fenceUplinkBatches says why a count is enough).
-		waitForSource(t, ctx, client, dir.source)
-		before := gatePackets(t, ctx, client, dir.passed)
-		produced := waitForSource(t, ctx, client, dir.source)
-		if after := gatePackets(t, ctx, client, dir.passed); after != before {
-			t.Errorf("%s: %v packets passed a burst one octet below their IP length while %s produced %v",
-				dir.passed, after-before, dir.source, produced)
-		}
+	waitForSource(t, ctx, client, "src_up")
+	waitForSource(t, ctx, client, "src_dn")
+	if n := gatePackets(t, ctx, client, "mt_ul") - up; n != 0 {
+		t.Errorf("uplink: %v packets passed a burst one octet below their IP length", n)
+	}
+	if n := gatePackets(t, ctx, client, "enc") - down; n != 0 {
+		t.Errorf("downlink: %v packets passed a burst one octet below their IP length", n)
 	}
 	drop(seid)
 }
