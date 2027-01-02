@@ -7,6 +7,12 @@
 # directions' delivery counted over a window, with p50/p99/p99.9 latency per
 # direction from a Timestamp at ingress and a Measure at egress.
 #
+# Two things differ from the lab graph, so that the rate is the chains' own:
+# the Error Indication and End Marker sources are left out (they send one packet
+# per scheduler round, which the printed columns do not count), and the session's
+# MBR is above what a core carries, so the uplink is not dropped at its meter but
+# runs on through the counter and the Router.
+#
 #   ci/bench-graph.sh                  # 3 rounds of 5 s
 #   ROUNDS=5 SECONDS_RUN=10 ci/bench-graph.sh
 #   LATENCY=0 ci/bench-graph.sh        # no Timestamp/Measure: instrumentation control
@@ -90,7 +96,22 @@ for _ in $(seq 1 60); do "$BESSCTL" -s "127.0.0.1:$BESS_PORT" status >/dev/null 
 # The graph's marker port on a per-run path: BESS unlinks a path when it binds,
 # so a fixed /tmp socket would be taken from any other daemon using it.
 MARKER_SOCK=$TMPDIR/m-$BESS_PORT.sock # n4-path's short form: sun_path is 108 bytes
-sed "s|/tmp/upf-end-marker.sock|$MARKER_SOCK|" "$GRAPH" >"$WORK/graph.yaml"
+sed "s|/tmp/upf-end-marker.sock|$MARKER_SOCK|" "$GRAPH" >"$WORK/lab.yaml"
+python3 - "$WORK/lab.yaml" "$WORK/graph.yaml" <<'PY'
+import sys
+
+import yaml
+
+uncounted = {"src_err", "rewrite_err", "src_em", "rewrite_em"}
+with open(sys.argv[1]) as f:
+    graph = yaml.safe_load(f)
+graph["modules"] = [m for m in graph["modules"] if m["name"] not in uncounted]
+graph["connections"] = [
+    c for c in graph["connections"] if not uncounted & {c["upstream"], c["downstream"]}
+]
+with open(sys.argv[2], "w") as f:
+    yaml.safe_dump(graph, f, sort_keys=False)
+PY
 if [ "$LATENCY" = 1 ]; then
   python3 "$ROOT/ci/latency-graph.py" "$WORK/graph.yaml" "$WORK/latency.yaml"
   ACTIVE_GRAPH=$WORK/latency.yaml
@@ -108,7 +129,7 @@ for _ in $(seq 1 20); do
   "$BESSCTL" -s "127.0.0.1:$BESS_PORT" status >/dev/null 2>&1 && sleep 0.25 && break
 done
 "$WORK/n4bench" -upf "127.0.0.1:$N4_PORT" -mode establish -sessions 1 -workers 1 \
-  -fteid "$FTEID" -ue-pool "$UE/32" -gnb "$GNB" -n3 "$N3" -timeout 5s >"$WORK/n4bench.txt" 2>&1 || {
+  -fteid "$FTEID" -ue-pool "$UE/32" -gnb "$GNB" -n3 "$N3" -mbr 100000000 -timeout 5s >"$WORK/n4bench.txt" 2>&1 || {
   echo "bench-graph: the establish was refused; logs are $WORK" >&2
   tail -20 "$WORK/n4bench.txt" "$WORK/upfd.log" >&2
   exit 1
@@ -176,8 +197,8 @@ for r in $(seq 1 "$ROUNDS"); do
 done
 echo
 echo "columns: decapped_to_N6 = dump_u's output (the uplink after the decap, before the"
-echo "         PDR); metered_ul = rt gate 0 (what reached N6 through the SMF's QER, so"
-echo "         the session's MBR shapes it); dl_to_N3 = dump_d's output (the downlink"
+echo "         PDR); metered_ul = rt gate 0 (what reached N6 through the meter, whose"
+echo "         MBR of 100 Gbit/s drops nothing at these rates); dl_to_N3 = dump_d's output (the downlink"
 echo "         through the PDR, action, meter and encap, unmetered in this session);"
 echo "         input_Mpps = both chains' input per second, Mpps."
 if [ "$LATENCY" = 1 ]; then

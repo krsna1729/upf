@@ -40,6 +40,15 @@ type Session struct {
 	GnBIP  string // the gNB's N3 address (IPv4 or IPv6): the outer header's destination
 	N3IP   string // the UPF's N3 address: the F-TEID the UPF answers with
 	SDF    string // the uplink filter; empty: the default permit for port 53
+	MBR    uint64 // the QER's uplink and downlink MBR, kbit/s; 0: 1000 and 2000
+}
+
+// mbr is the QER's MBR IE for a session.
+func (s Session) mbr() *ie.IE {
+	if s.MBR == 0 {
+		return ie.NewMBR(1000, 2000)
+	}
+	return ie.NewMBR(s.MBR, s.MBR)
 }
 
 // sdf is the filter to send for a session.
@@ -117,7 +126,7 @@ func Establish(seq uint32, s Session) *message.SessionEstablishmentRequest {
 		ie.NewCreateQER(
 			ie.NewQERID(1),
 			ie.NewGateStatus(ie.GateStatusOpen, ie.GateStatusOpen),
-			ie.NewMBR(1000, 2000),
+			s.mbr(),
 		),
 	)
 }

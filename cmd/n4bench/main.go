@@ -312,6 +312,7 @@ func run() error {
 		"the gNB's N3 address (the outer header's destination), IPv4 or IPv6; a comma-separated "+
 			"list gives session i the (i mod n)-th")
 	n3 := flag.String("n3", "192.0.2.1", "the UPF's N3 address (the F-TEID it is asked for)")
+	mbr := flag.Uint64("mbr", 0, "each session's MBR both ways, kbit/s (0: 1000 uplink, 2000 downlink)")
 	jsonOut := flag.String("json", "", "write the samples to this file")
 	hold := flag.Duration("hold", 0,
 		"after a successful run, keep the association (answering the UPF's heartbeats) this long, "+
@@ -359,6 +360,9 @@ func run() error {
 	}
 
 	params := sessionParams(*sessions, uint32(*fteid), base, strings.Split(*gnb, ","), *n3)
+	for i := range params {
+		params[i].MBR = *mbr
+	}
 	seids := make([]uint64, *sessions) // the UPF-side SEID of each session
 
 	phase := newPacer(*rate)
