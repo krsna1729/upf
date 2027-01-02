@@ -94,7 +94,7 @@ func TestLiveTwoQERsComposeOneMeterStack(t *testing.T) {
 // the subscriber's IP packet, not the frame. The lane's packets are 37 IP
 // octets in 51-octet frames. A meter never passes a packet larger than its
 // burst, so a burst of 37 octets carries both directions and one of 36 carries
-// nothing (read on the uplink).
+// nothing.
 func TestLiveMeterChargesTheIPPacket(t *testing.T) {
 	target := os.Getenv("UPF_BESS_TARGET")
 	if target == "" {
@@ -139,12 +139,16 @@ func TestLiveMeterChargesTheIPPacket(t *testing.T) {
 	drop(seid)
 
 	seid = establish(0x7602, 288)
-	fenceUplinkBatches(t, ctx, client)
-	up = gatePackets(t, ctx, client, "mt_ul")
-	produced := waitForSource(t, ctx, client, "src_up")
-	if after := gatePackets(t, ctx, client, "mt_ul"); after != up {
-		t.Errorf("%v packets passed a burst one octet below their IP length while the source produced %v",
-			after-up, produced)
+	for _, dir := range []struct{ source, passed string }{{"src_up", "mt_ul"}, {"src_dn", "enc"}} {
+		// The first window ends the batches that matched the deleted session
+		// (fenceUplinkBatches says why a count is enough).
+		waitForSource(t, ctx, client, dir.source)
+		before := gatePackets(t, ctx, client, dir.passed)
+		produced := waitForSource(t, ctx, client, dir.source)
+		if after := gatePackets(t, ctx, client, dir.passed); after != before {
+			t.Errorf("%s: %v packets passed a burst one octet below their IP length while %s produced %v",
+				dir.passed, after-before, dir.source, produced)
+		}
 	}
 	drop(seid)
 }
