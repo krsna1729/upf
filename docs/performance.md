@@ -3824,8 +3824,9 @@ Summary of the landed state on `upf/main` (`33208e5`) + `bess/develop`
    URR**, **3,461–4,113/s FAR/PDR/QER**, and **1,007/s replacements**, refusing
    excess load above capacity (10K–100K/s) with **PFCP cause 75** and zero
    timeouts or UDP drops.
-4. **Floor vs. optimal tradeoff:** `bessd` packet hotpath and `bessd` memory
-   accounting are **at their structural floor**; `upfd` N4 overload/tick
+4. **Floor vs. optimal tradeoff:** `bessd` packet hotpath (allocations and layout;
+   its cycles were not, see [2027-01-02](#2027-01-02-where-the-session-graphs-cycles-went))
+   and `bessd` memory accounting are **at their structural floor**; `upfd` N4 overload/tick
    handling and `upfd` session memory (`GOGC=25`, pre-encoded wire payloads,
    persistent transaction streams) are **at their optimal Go tradeoff point**,
    sitting **427–647 B/session** above the theoretical `864–1,084 B/session`
@@ -4321,6 +4322,11 @@ uninstrumented runs.
 ROUNDS=3 SECONDS_RUN=5 ci/bench-graph.sh
 LATENCY=0 ROUNDS=1 SECONDS_RUN=3 ci/bench-graph.sh
 ```
+
+Use the script of `cf4bcf8` or before for these numbers. Later ones leave out two
+sources and let the uplink through its meter
+([2027-01-02](#2027-01-02-where-the-session-graphs-cycles-went)), so their rates and
+uplink latencies are not comparable with the ones here.
 
 ## 2026-12-22: one-million-session scale gate
 
@@ -5446,12 +5452,14 @@ per-session ordering behavior are unchanged.
 ## 2027-01-02: where the session graph's cycles went
 
 **Question.** With turbo on, one core of this host carries 18.2 Mpps of October's
-`deploy/session-path.yaml` and 8.1 Mpps of today's. What does each added cycle buy?
+`deploy/session-path.yaml` and 8.1 Mpps of today's (8.6 without the two sources left
+out below; the uplink still metered at 1000 kbit/s in all three). What does each added cycle buy?
 
 **Method.** October is UPF `b746fad` on BESS `0fb10e55` and DPDK 25.11.3; today is
 UPF `cf4bcf8` on BESS `6b5a13cf` and DPDK 26.11. Both are release builds
-(`-O3 -march=x86-64-v3`, GCC 16.2.1). One worker on an i9-13900H P-core at 2.6 GHz,
-turbo off, power-saver profile, not isolated; one session, one flow per direction,
+(`-O3 -march=x86-64-v3`, GCC 16.2.1). One worker on an i9-13900H P-core, turbo
+off (at most 2.6 GHz; the clock was not fixed and the windows ran at about 1.6 to
+2.5 GHz), power-saver profile, not isolated; one session, one flow per direction,
 packets from BESS `Source` modules, no NIC. `perf stat` counted the worker thread's
 user-space cycles in 1 s windows with the worker paused between them, one direction
 at a time. Cycles per packet do not depend on the clock. The Error Indication and
@@ -5512,4 +5520,5 @@ records.
 
 **Not covered.** Many sessions (tables larger than the cache), a NIC, and the fused
 targets with the fixes. Before them the fused graphs cost about 466 cycles per packet
-over both directions, with the uplink still stopped at its 1000 kbit/s meter.
+over both directions, against 504 for this graph in the same run, both with the uplink
+still stopped at its 1000 kbit/s meter.

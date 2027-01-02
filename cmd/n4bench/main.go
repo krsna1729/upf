@@ -342,6 +342,12 @@ func run() error {
 	} else if *stageCount != 0 {
 		return fmt.Errorf("-stage-count is only valid with -mode stage")
 	}
+	if *mbr != 0 && *mode == "stage" {
+		return fmt.Errorf("-mbr is not valid with -mode stage: its fixture sets its own")
+	}
+	if *mbr >= 1<<40 {
+		return fmt.Errorf("-mbr %d does not fit the MBR IE's 40 bits", *mbr)
+	}
 	base, err := poolBase(*uePool, *sessions)
 	if err != nil {
 		return err

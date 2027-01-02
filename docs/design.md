@@ -434,16 +434,15 @@ graph (whose module count, ports and NIC decide its own number): the whole
 graph (both chains, the plugin's decap and encap, one session programmed over
 N4) carried 7.25 Mpps per direction and 14.5 Mpps together on one worker core in
 October 2026, before the outer transport Router, two-level meters, the N6
-interface check and usage counts were in it. **It does not today:** a packet
-costs 500 cycles uplink and 569 downlink against 272 and 193 then
+interface check and usage counts were in it. **It no longer does:** on 2027-01-02
+(`cf4bcf8`) a packet cost 500 cycles uplink and 569 downlink against 272 and 193 then
 ([performance.md](performance.md#2027-01-02-where-the-session-graphs-cycles-went)).
 The October figure is three rounds of `ci/bench-graph.sh` from an earlier host/graph run before
 latency instrumentation, 7.254/7.273/7.254 Mpps (the 2026-12-22 uninstrumented
 control in [performance.md](performance.md#2026-12-22-graph-p50p99p999-latency-next-to-throughput)
-is lower on the shared host; absolute Mpps is host- and load-dependent). That is
-the ceiling of the graph's own generator, whose `Source` bursts at most 32 packets
-(about 227K scheduler iterations a second), so it is a floor for the chains rather
-than their limit; the per-packet numbers above are what bound them. That run
+is lower on the shared host; absolute Mpps is host- and load-dependent). The
+worker's cycles per packet and its clock set the rate; the `Source` modules have no
+limit of their own and cost about 4 of those cycles. That run
 also showed the meter working: the session's QER MBR (1000 kbit/s, from
 `cmd/n4bench`'s message) let 0.003 Mpps of the uplink's 7.25 through to N6, which is the 0.0025 Mpps
 that MBR allows for 51-byte packets plus a token bucket's slack.
@@ -1581,7 +1580,9 @@ capacity 22.7% and FAR capacity 5.7%, and cut the 1K replacement p99 36%
   worker queues and admission guards answer excess requests with **PFCP cause
   75** with zero timeouts, zero UDP drops, and uninterrupted heartbeats.
 - **Floor vs. optimal tradeoff status:**
-  - **`bessd` packet hotpath:** **At floor** (zero hotpath allocations; flat
+  - **`bessd` packet hotpath:** judged at floor on 2026-11-16 for allocations and
+    memory layout, **not for cycles**: about 114 per packet were waste on 2027-01-02
+    ([performance.md](performance.md#2027-01-02-where-the-session-graphs-cycles-went)) (zero hotpath allocations; flat
     920 B session slots, flat action index, inline keys, lockless 16-bit masked
     counter bitmaps; ±0.7% Mpps invariance).
   - **`bessd` control path & memory accounting:** **At floor and accounted**
@@ -1659,7 +1660,7 @@ routing adds a fixed **100.3 MiB per route domain** in `bessd`).
 
 | Subsystem | Verdict | Achieved State and Remaining Structural Boundaries |
 |---|---|---|
-| **`bessd` Hotpath (Packet Path)** | **At Floor** | Zero hotpath allocations; flat `920 B` `SessionSlot`, flat action index (`#75`), inline rule keys (`#77`), lockless worker-local `CounterChanges` bitmaps with 16-bit word masks (`#78`). Packet rate stayed within **±0.7% Mpps** across all control/memory PRs; both queued micro-optimizations (`D-204` batch head ownership, two-store `PacketRef::reset`) regressed `live_perf` and were dropped. |
+| **`bessd` Hotpath (Packet Path)** | **At floor for allocations and layout (2026-11-16); not for cycles** | About 114 cycles per packet were waste on 2027-01-02 ([performance.md](performance.md#2027-01-02-where-the-session-graphs-cycles-went)). Zero hotpath allocations; flat `920 B` `SessionSlot`, flat action index (`#75`), inline rule keys (`#77`), lockless worker-local `CounterChanges` bitmaps with 16-bit word masks (`#78`). Packet rate stayed within **±0.7% Mpps** across all control/memory PRs; both queued micro-optimizations (`D-204` batch head ownership, two-store `PacketRef::reset`) regressed `live_perf` and were dropped. |
 | **`bessd` Control Path & Memory Accounting** | **At Floor & Accounted** | Dormant buffer tables paged in 1,024-ID chunks (`113.1 MB → 53 KB`, `#78`); session mirrors/owners moved to flat framework arrays (`−67.7 MiB`, `#76`); duplicate cold F-TEID `std::map` removed (`−84.9 MiB`, `#77`); remaining cold F-TEID and snapshot allocations charged at exact glibc chunk size (`AdmittedGlibcAllocator`, `#78`/`#152`). Unassigned loaded glibc growth is **2.59 MB out of 302.20 MB (0.86%)**. The only remaining non-linear steps are `SharedExactIndex`'s power-of-two `rte_hash` ($204\text{ MiB}$ at $10^6$ keys) and `std::map` nodes (`112 B/node`) in `fteid_records`. Scaling accepted native-transaction churn past ~3.5–4.1K/s requires sharding sessions across multiple `bessd` instances or batching multiple session changes per transaction. |
 | **`upfd` Hotpath (N4 Read Loop, Overload & URR Tick)** | **At Optimal Tradeoff** | Full worker queues immediately return **PFCP cause 75** with zero UDP drops and live heartbeats (`#78`); 4 MiB UDP receive buffer absorbs bursts (`#73`); URR tick reads only dirty/due sessions via `get_changes` bitmaps (`0` RPCs for idle volume sessions); heap admission estimates live heap between collections and reopens 0.05 under its share (250K fill under 380 MiB: 0.697 of the limit vs 0.738 on live alone); closed admission wakes one background watcher at most once/s and runs `runtime.GC()` only after `Stats().Deleted` advances (`#78`). |
 | **`upfd` Control Path & Session Memory** | **Within the fixture's memory target; churn still saturates** | Live heap `1,512 → 1,319 → 1,195 B/session` after #81 and #88. Slabs cut the scanned heap `339 → 94 B/session` and objects `11.02 → 2.03`. At 1M with `GOGC=25`, the paired slab run cut peak `upfd` cgroup memory `2,062–2,090 → 1,786–1,791 MiB` and FAR GC share `38–42% → 18%`. FAR reached `9.26–9.32K/s` at `10K/s` offered; replace reached `2.35–2.39K` complete cycles/s. See `performance.md` plan #2 for the paired runs and the `1–1.25 KiB/session` engineering target, not a lower bound. |

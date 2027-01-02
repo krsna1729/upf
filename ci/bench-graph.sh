@@ -18,7 +18,7 @@
 #   LATENCY=0 ci/bench-graph.sh        # no Timestamp/Measure: instrumentation control
 #
 # This is a composition number, not a peak: the packets come from BESS's own
-# Source modules one per scheduler iteration, so it reports the graph's cost per
+# Source modules, a burst of 32 per scheduler round, so it reports the graph's cost per
 # packet on this host -- which is the figure the per-module costs in
 # ci/bench-chain.sh compose into. For a NIC-bound number, the same graph on the
 # bound ports with TRex is the measurement (docs/design.md's verification plan).
