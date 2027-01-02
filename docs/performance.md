@@ -5564,6 +5564,23 @@ give the session graph the ingress of `deploy/upf.yaml`:
 | with the production ingress, uplink | 491 | 432 |
 | with the production ingress, downlink | 449 | 380 |
 
+**The PDR key in whole words.** The fused targets and `UpfPdrParse` copied a packet's
+addresses into a parse record and from there into the key: stored as 4 bytes, loaded as
+32, a blocked store forward per packet. An untagged IPv4 packet without options now goes
+straight into the key. Same method, on BESS bess#255; blocked store forwards fell from
+about 1.4 to 0.4 per packet:
+
+| Target, direction | before | after |
+|---|---:|---:|
+| appliance, uplink | 376 | 368 |
+| appliance, downlink | 444 | 430 |
+| session-major, uplink | 360 | 350 |
+| session-major, downlink | 447 | 434 |
+
+A first version built the addresses in an array and copied that: the same stall in
+another place, and no gain. `UpfPdrParse` itself, in `deploy/upf.yaml`, is not in the
+session graph and was not measured.
+
 **Many sessions.** 16,384 sessions, a random one per packet, so that the tables no longer
 fit the nearest caches. The same method, but one run no longer gives one figure: what a
 start puts where in memory moves it, in one run by up to a fifth. Each row is therefore
