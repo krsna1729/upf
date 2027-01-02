@@ -33,7 +33,7 @@ decision document in BESS) that points to the run.
 
 | Area | Device / driver | Status | Required evidence |
 |---|---|---|---|
-| Physical NIC over VFIO, MTU/jumbo, scatter RX, queue count | Intel `ice`, NVIDIA/Mellanox `mlx5` | not run | BESS port up, link status, VFIO bind, hugepage and normal-page run, RX/TX counters |
+| Physical NIC, MTU/jumbo, scatter RX, queue count | Intel `ice` on `vfio-pci`; NVIDIA/Mellanox `mlx5` on its kernel driver | not run | BESS port up, link status, kernel driver in use, hugepage and normal-page run, RX/TX counters |
 | RSS key, hash fields, RETA, IPv4/IPv6 destination offsets, `L3_PREn` | Intel and Mellanox | not run | `cmd/nic-qualify` report for n6 v4/v6; accepted and refused candidates recorded |
 | N3 GTP-U TEID affinity and queue spread | Intel and Mellanox | not run | `cmd/nic-qualify -direction n3` report; same-TEID flows stay on one queue, different TEIDs spread |
 | `rte_flow` per-pattern RSS, MARK, async/template, rule capacity | Intel and Mellanox | not run | Flow-rule owner lifecycle, rule count, MARK delivery, async/template API results |
@@ -49,9 +49,19 @@ decision document in BESS) that points to the run.
    the BESS commit recorded in its `.github/bess.sha`; verify the BESS checkout
    matches that SHA. Build `datapath/build/libupf_datapath.so` and `cmd/upfd` on
    that pair.
-2. Bind the DUT ports to VFIO for DPDK. Keep one port for N6 or loop back two
-   ports with a cable. The runner needs a route from the transmit port to the
-   receive port.
+2. Give DPDK the DUT ports, and only those:
+   - Intel `ice`: bind each DUT port to `vfio-pci`. First list its IOMMU group
+     (`/sys/bus/pci/devices/<address>/iommu_group/devices`). VFIO takes a group
+     as a whole, so do not bind when the group holds the port that carries SSH.
+   - NVIDIA/Mellanox `mlx5`: do not bind. It is a bifurcated driver, and such
+     ports "should not be unbound from their kernel drivers" (DPDK 25.11 Linux
+     guide, 7.1); leave them on `mlx5_core`. DPDK builds this driver only where
+     the `libibverbs` development files are installed.
+   - Start `bessd` with `-pci_allow=<DUT addresses>`. Without it DPDK may probe
+     every NIC it has a driver for, the management port included.
+
+   Keep one port for N6 or loop back two ports with a cable. The runner needs a
+   route from the transmit port to the receive port.
 3. Keep one control CPU free for `bessd` and `upfd`. Keep the packet workers on
    another CPU set; do not pin workers to the CPU that runs the tool.
 4. Have TRex available on the traffic host (or a second cabled port pair) for
@@ -152,7 +162,7 @@ For each NIC and firmware:
    worker.
 6. Exercise the live owner move under traffic and check exact meter/URR totals
    and no drops or duplicates.
-7. Check offloads, VFIO, AF_XDP, `MBUF_FAST_FREE`, lockless TX and the
+7. Check offloads, VFIO (`ice`), AF_XDP, `MBUF_FAST_FREE`, lockless TX and the
    `rte_flow` rules named in the matrix. Record each result with the device
    and firmware.
 
