@@ -353,7 +353,7 @@ void UpfAppliance::CountSessions(Context *ctx, bess::PacketBatch *batch, State *
     const auto &s = states[i];
     if (!Active(s) || !(s.cell & ActionConfig::kCount)) continue;
     sessions_->Cells(s.session_id, s.cell & ActionConfig::kCellSlot).urr[s.direction].Add(
-        UsageOctets(Bytes(batch->packet(i)), batch->packet(i).total_len(), s.inner), ctx->current_ns, shared);
+        IpOctets(batch->packet(i).head_data<const uint8_t *>(), s.inner), ctx->current_ns, shared);
     (s.direction == 0 ? changed_ul : changed_dl).Mark(
         sessions_->CounterSlot(s.session_id, s.cell & ActionConfig::kCellSlot));
   }
@@ -375,8 +375,7 @@ void UpfAppliance::MeterSessions(bess::PacketBatch *batch, State *states, size_t
           static_cast<uint16_t>((ref & ~uint32_t{ActionConfig::kSharedMeter}) - 1));
       if (ref & ActionConfig::kSharedMeter) {
         shared_at[shared] = i; ids[shared] = meter::MeterId(slot.shared());
-        costs[shared] = MeteredOctets(Bytes(batch->packet(i)), batch->packet(i).total_len(),
-                                      s.inner, meter_adjust_);
+        costs[shared] = MeteredOctets(batch->packet(i).head_data<const uint8_t *>(), s.inner, meter_adjust_);
         compact[shared] = colors[i]; ++shared;
         continue;
       }
@@ -394,8 +393,7 @@ void UpfAppliance::MeterSessions(bess::PacketBatch *batch, State *states, size_t
     };
     for (size_t j = 0; j < owned; ++j) {
       const size_t i = own_at[j];
-      const uint32_t cost = MeteredOctets(Bytes(batch->packet(i)), batch->packet(i).total_len(),
-                                          states[i].inner, meter_adjust_);
+      const uint32_t cost = MeteredOctets(batch->packet(i).head_data<const uint8_t *>(), states[i].inner, meter_adjust_);
       result(states[i], i, own[j]->CheckColorAware(now, cost, colors[i]));
     }
     if (shared == 0) continue;
@@ -419,7 +417,7 @@ void UpfAppliance::CountUsage(Context *ctx, bess::PacketBatch *batch, State *sta
       const auto &s = states[i];
       if (s.lane != Lane::kBuffer || !bank.paged_entries->Lookup(Id(s.action_id))) continue;
       bank.pages->Add(worker, s.action_id,
-          UsageOctets(Bytes(batch->packet(i)), batch->packet(i).total_len(), s.inner));
+          IpOctets(batch->packet(i).head_data<const uint8_t *>(), s.inner));
       bool seen = false;
       for (size_t j = 0; j < count; ++j) seen |= counted[j] == s.action_id;
       if (!seen) counted[count++] = s.action_id;
@@ -463,7 +461,7 @@ void UpfAppliance::CountUsage(Context *ctx, bess::PacketBatch *batch, State *sta
     const Id id(s.action_id);
     if (id.value() == 0 || id.value() > capacity_ || !bank.entries->Lookup(id)) continue;
     plane.Add(id.value() - 1, 0, 1);
-    plane.Add(id.value() - 1, 1, UsageOctets(Bytes(batch->packet(i)), batch->packet(i).total_len(), s.inner));
+    plane.Add(id.value() - 1, 1, IpOctets(batch->packet(i).head_data<const uint8_t *>(), s.inner));
     bool seen = false;
     for (size_t j = 0; j < count; ++j) seen |= counted[j] == id.value();
     if (!seen) counted[count++] = id.value();
@@ -509,8 +507,7 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
       meter::MeterColor compact[kBurst]; uint8_t positions[kBurst]; size_t count = 0;
       for (size_t i = 0; i < n; ++i) if (Active(states[i]) && states[i].meters[level]) {
         positions[count] = i; ids[count] = meter::MeterId(states[i].meters[level]);
-        costs[count] = MeteredOctets(Bytes(batch->packet(i)), batch->packet(i).total_len(),
-                                     states[i].inner, meter_adjust_);
+        costs[count] = MeteredOctets(batch->packet(i).head_data<const uint8_t *>(), states[i].inner, meter_adjust_);
         compact[count] = colors[i]; ++count;
       }
       const uint64_t found = count ? set->CheckBatchColorAware(

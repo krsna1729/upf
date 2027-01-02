@@ -851,7 +851,7 @@ set where the meters are created, and applies to all of them:
 | all an untagged frame takes on the wire (preamble and gap too) | 38 |
 
 A graph whose `Meter` leaves `byte_basis` out counts the whole frame, which is the
-module's own default. At this basis the graph drops a rated N6 frame that still has a
+module's own default. With `METER_BYTE_BASIS_L3` the graph drops a rated N6 frame that still has a
 VLAN tag after `Vif` took one off; the appliances charge its IP packet. One number serves every session, so lines with different
 encapsulations cannot each have their own. Padding depends on the length and is not
 charged: an ATM cell's, or a minimum Ethernet frame's for an IP packet under 46
