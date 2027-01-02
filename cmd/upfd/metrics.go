@@ -298,7 +298,7 @@ func writeRouteBridges(b *strings.Builder, routes []*routeBridge) {
 		{"routes", "Owned routes the router confirmed.", func(s state) int { return s.Router.Routes }},
 		{"neighbors", "Owned neighbor bindings the router confirmed.", func(s state) int { return s.Router.Neighbors }},
 		{"groups", "Owned next-hop groups the router confirmed.", func(s state) int { return s.Router.Groups }},
-		{"starved", "Routes left as they were: no free next-hop id, group id or resolver entry.", func(s state) int { return s.Router.Starved }},
+		{"starved", "Routes left as they were: no free next-hop id, group id, resolver entry or room in the route table.", func(s state) int { return s.Router.Starved }},
 		{"collisions", "Linux routes withheld: a route the bridge does not own holds the key.", func(s state) int { return len(s.Router.Collisions) }},
 		{"quarantined", "Next-hop and group ids of an unresolved transaction, never reused.", func(s state) int { return s.Router.Quarantined }},
 	} {

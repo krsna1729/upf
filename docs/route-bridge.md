@@ -142,7 +142,8 @@ outside it in place with their routes, and logs a warning. With a smaller range
 `groups` no metric shows them. To go back, withdraw the multipath routes from Linux first.
 
 BESS's routing.md has the rules for weights and for a range that is too small;
-`upf_route_bridge_starved` counts the routes that lack an id or resolver room.
+`upf_route_bridge_starved` counts the routes that lack an id, resolver room or
+room in the route table.
 
 ## New gateways
 
