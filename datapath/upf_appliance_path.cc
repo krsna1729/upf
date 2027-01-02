@@ -647,6 +647,8 @@ void UpfAppliance::MeterCountRoute(Context *ctx, bess::PacketBatch *batch, State
           if (!Encap(p, tunnel)) { Drop(s, Reason::kEncapFailed); break; }
           s.transport_route_domain = tunnel.transport_route_domain;
           s.encap_ipv6 = tunnel.family == 6;
+          if (tunnel.family == 4 && !transport_router_->has_groups())
+            s.outer_ipv4 = gtpu::GetWire32(tunnel.peer + 12);
           s.lane = Lane::kTransport; break;
         }
         case upf::pb::UpfApplianceNextHopClass::REINJECT_DL:

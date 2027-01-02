@@ -198,7 +198,9 @@ decision: `Router::LookupNextHops` in hop mode, or `route::ResolveFrames`
 grouped by the packet's route domain when `router.route_by_destination` is set
 (the same TTL/hop-limit decrement and MAC rewrite as the graph Router); the
 next-hop class decides `OUTPUT` (N6), `ENCAP` (`WriteGtpOuterHeaders`, then the
-transport router grouped per domain through `route::ResolveFrames`) or
+transport router grouped per domain: `route::ResolveWrittenIpv4` by the tunnel's
+IPv4 peer, without parsing the header just written, or `route::ResolveFrames` for an
+IPv6 tunnel and when the transport router holds next-hop groups) or
 `REINJECT_DL` (one bounded re-pass into the DL PDR with the UL result's route
 domain; a second reinjection is counted as `repass_limit`). A PDR whose gate is
 1 is held: the frame's whole decision (`FrameState`) is stored beside it, and
