@@ -8,6 +8,7 @@
 #include "gtpu_wire.h"
 #include "packet_parse.h"
 #include "upf_pdr_key.h"
+#include "utils/endian.h"
 namespace upf::appliance {
 inline bool ParsePdrFrame(std::span<const uint8_t> frame, size_t total,
                           bess::packet::ParsedFrame &parsed) noexcept {
@@ -20,19 +21,14 @@ inline bool ParsePdrFrame(std::span<const uint8_t> frame, size_t total,
          (parsed.l3 == bess::packet::L3Kind::kIpv4);
 }
 
-// Shared by the graph extractor and both appliance layouts. IPv4 occupies
-// the first four bytes of each 16-byte address and has a distinct family.
-// Only TCP/UDP may supply ports: a port matcher must never hit on fragment
-// data, ICMP echo identifiers, or zero-filled metadata.
-inline bool BuildPdrKey(std::span<const uint8_t> frame, size_t total, bool downlink,
-                        uint32_t domain, uint32_t context, uint8_t qfi,
-                        std::span<std::byte> key, PdrL3 *l3 = nullptr) noexcept {
-  if (key.size() < (downlink ? kPdrDlBytes : kPdrUlBytes)) return false;
+// The key of any frame ParsePdrFrame accepts. BuildPdrKey takes the common ones.
+[[gnu::noinline]] inline bool BuildParsedPdrKey(std::span<const uint8_t> frame, size_t total,
+                                                bool downlink, uint32_t domain, uint32_t context,
+                                                uint8_t qfi, uint8_t *out, PdrL3 *l3) noexcept {
   bess::packet::ParsedFrame parsed;
   if (!ParsePdrFrame(frame, total, parsed)) return false;
   const bool ipv6 = parsed.l3 == bess::packet::L3Kind::kIpv6;
   if (l3 != nullptr) *l3 = {.offset = parsed.l3_offset, .ipv6 = ipv6};
-  auto *out = reinterpret_cast<uint8_t *>(key.data());
   std::memcpy(out, parsed.src.data(), 16);
   std::memcpy(out + 16, parsed.dst.data(), 16);
   const bool ports = parsed.l4 == bess::packet::L4Kind::kTcp ||
@@ -44,6 +40,43 @@ inline bool BuildPdrKey(std::span<const uint8_t> frame, size_t total, bool downl
   out[kPdrFlowOffset + 2] = ports ? 1 : 0;
   out[kPdrFlowOffset + 3] = qfi;
   upf::datapath::PutWire32(out + kPdrFlowOffset + 4, context);
+  if (downlink) upf::datapath::PutWire32(out + kPdrUlBytes, domain);
+  return true;
+}
+
+// Shared by the graph extractor and both appliance layouts. IPv4 occupies
+// the first four bytes of each 16-byte address and has a distinct family.
+// Only TCP/UDP may supply ports: a port matcher must never hit on fragment
+// data, ICMP echo identifiers, or zero-filled metadata.
+inline bool BuildPdrKey(std::span<const uint8_t> frame, size_t total, bool downlink,
+                        uint32_t domain, uint32_t context, uint8_t qfi,
+                        std::span<std::byte> key, PdrL3 *l3 = nullptr) noexcept {
+  if (key.size() < (downlink ? kPdrDlBytes : kPdrUlBytes)) return false;
+  auto *out = reinterpret_cast<uint8_t *>(key.data());
+  // Untagged IPv4 without options: the parse's own checks, then the key from the
+  // packet to its place in whole words. Through a record it would be stored in
+  // pieces and loaded at once, which waits for the stores: a stall per packet.
+  const auto fast = bess::packet::CheckFastIpv4(frame, total);
+  if (!fast.taken) [[unlikely]]
+    return BuildParsedPdrKey(frame, total, downlink, domain, context, qfi, out, l3);
+  const bool whole = fast.status == bess::packet::ParseStatus::kOk;
+  if (!whole && fast.status != bess::packet::ParseStatus::kFragment) return false;
+  if (l3 != nullptr) *l3 = {.offset = 14, .ipv6 = false};
+  const bool ports = whole && (fast.protocol == 6 || fast.protocol == 17);
+  const auto word = [&](size_t at) {
+    uint32_t v;
+    std::memcpy(&v, frame.data() + at, sizeof(v));
+    return v;
+  };
+  const auto put = [&](size_t at, auto v) { std::memcpy(out + at, &v, sizeof(v)); };
+  put(0, uint64_t{word(bess::packet::kFastIpv4Src)});
+  put(8, uint64_t{0});
+  put(16, uint64_t{word(bess::packet::kFastIpv4Dst)});
+  put(24, uint64_t{0});
+  put(32, ports ? word(bess::packet::kFastIpv4L4) : uint32_t{0});
+  put(kPdrFlowOffset, bess::utils::be64_t(uint64_t{4} << 56 | uint64_t{fast.protocol} << 48 |
+                                          uint64_t{ports} << 40 | uint64_t{qfi} << 32 | context)
+                          .raw_value());
   if (downlink) upf::datapath::PutWire32(out + kPdrUlBytes, domain);
   return true;
 }

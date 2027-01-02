@@ -82,6 +82,68 @@ TEST(ApplianceFrame, NoninitialIpv6FragmentDoesNotSupplyPorts) {
   EXPECT_FALSE(BuildPdrKey(f, f.size(), false, 0, 0, 0xff, key));
 }
 
+// The key as the full parse gives it, whatever the frame: the common frame's
+// own path must accept the same frames and write the same bytes.
+TEST(ApplianceFrame, TheKeyIsTheFullParsesKeyForEveryHeaderByte) {
+  const auto reference = [](std::span<const uint8_t> f, size_t total, uint32_t domain,
+                            uint32_t context, uint8_t qfi, std::array<uint8_t, kPdrDlBytes> &k,
+                            PdrL3 &l3) {
+    bess::packet::ParsedFrame p;
+    if (!ParsePdrFrame(f, total, p)) return false;
+    l3 = {.offset = p.l3_offset, .ipv6 = p.l3 == bess::packet::L3Kind::kIpv6};
+    const bool ports = p.l4 == bess::packet::L4Kind::kTcp || p.l4 == bess::packet::L4Kind::kUdp;
+    std::memcpy(k.data(), p.src.data(), 16);
+    std::memcpy(k.data() + 16, p.dst.data(), 16);
+    upf::datapath::PutWire16(k.data() + 32, ports ? p.src_port : 0);
+    upf::datapath::PutWire16(k.data() + 34, ports ? p.dst_port : 0);
+    k[36] = l3.ipv6 ? 6 : 4;
+    k[37] = p.protocol;
+    k[38] = ports;
+    k[39] = qfi;
+    upf::datapath::PutWire32(k.data() + 40, context);
+    upf::datapath::PutWire32(k.data() + 44, domain);
+    return true;
+  };
+  size_t accepted = 0, refused = 0;
+  const auto compare = [&](std::span<const uint8_t> f, size_t total, bool dl) {
+    std::array<uint8_t, kPdrDlBytes> want{};
+    std::array<std::byte, kPdrDlBytes> key{};
+    PdrL3 want_l3, l3;
+    const bool ok = reference(f, total, 0x0a0b0c0d, 0x01020304, 9, want, want_l3);
+    ASSERT_EQ(ok, BuildPdrKey(f, total, dl, 0x0a0b0c0d, 0x01020304, 9,
+                              std::span(key).first(dl ? kPdrDlBytes : kPdrUlBytes), &l3));
+    (ok ? accepted : refused)++;
+    if (!ok) return;
+    ASSERT_EQ(0, std::memcmp(key.data(), want.data(), dl ? kPdrDlBytes : kPdrUlBytes));
+    ASSERT_EQ(want_l3.offset, l3.offset);
+    ASSERT_EQ(want_l3.ipv6, l3.ipv6);
+  };
+  for (const uint8_t protocol : {6, 17, 1, 58, 50}) {
+    auto base = Ipv4Frame();
+    base[23] = protocol;
+    if (protocol == 17) base[39] = 30;  // the UDP length
+    for (const bool dl : {false, true}) {
+      for (size_t at = 12; at < 54; ++at) {
+        for (int value = 0; value < 256; ++value) {
+          auto f = base;
+          f[at] = static_cast<uint8_t>(value);
+          SCOPED_TRACE(testing::Message() << "protocol " << +protocol << ", byte " << at << " = " << value);
+          compare(f, f.size(), dl);
+          compare(f, 1500, dl);
+          if (HasFatalFailure()) return;
+        }
+      }
+      for (size_t len = 0; len <= base.size(); ++len) {
+        compare(std::span(base).first(len), len, dl);
+        compare(std::span(base).first(len), base.size(), dl);
+        if (HasFatalFailure()) return;
+      }
+    }
+  }
+  EXPECT_GT(accepted, 50000u);
+  EXPECT_GT(refused, 10000u);
+}
+
 TEST(ApplianceFrame, UsageOctetsExcludeEthernetAndPaddingForBothFamilies) {
   auto v4 = Ipv4Frame();
   EXPECT_EQ(UsageOctets(v4, v4.size()), 50u);
