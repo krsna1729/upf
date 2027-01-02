@@ -5565,15 +5565,24 @@ give the session graph the ingress of `deploy/upf.yaml`:
 | with the production ingress, downlink | 449 | 380 |
 
 **Many sessions.** 16,384 sessions, a random one per packet, so that the tables no longer
-fit the nearest caches. Same method. The graph rows compare BESS `a2fffde7` with bess#252
-to #255 and this graph; the appliance rows, UPF before and after #269 on one BESS:
+fit the nearest caches. The same method, but one run no longer gives one figure: what a
+start puts where in memory moves it, in one run by up to a fifth. Each row is therefore
+the run's two medians, and the instructions, which do not move, show what is left to do.
+Graph: BESS `a2fffde7` against bess#252 to #255 with this graph. Appliances: UPF before
+and after #269, on one BESS, one run each.
 
-| Target, direction | before | after |
-|---|---:|---:|
-| graph, uplink | 570 | 541 |
-| graph, downlink | 632 | 546 |
-| appliance, downlink | 683 | 665 |
-| session-major, downlink | 552 | 534 |
+| Target, direction | before | after | instructions |
+|---|---:|---:|---:|
+| graph, downlink, run 1 | 718 | 655 | 1,992 to 1,721 |
+| graph, downlink, run 2 | 680 | 567 | |
+| graph, downlink, run 3 | 644 | 600 | |
+| graph, uplink, run 1 | 554 | 536 | 1,646 to 1,591 |
+| graph, uplink, run 2 | 568 | 550 | |
+| appliance, downlink | 683 | 665 | |
+| session-major, downlink | 552 | 534 | |
+
+The downlink is faster in every run. The uplink's and the appliances' 18 cycles are smaller
+than one run's spread, and agree only in sign.
 
 **IPv4 and IPv6 tunnels in one burst.** Since the fused targets stopped parsing their own
 outer header (#269), such a burst takes two route lookups, one per family. It is not
