@@ -146,16 +146,17 @@ std::expected<SessionValue::Pdr, std::string> DecodePdr(const upf::pb::UpfSessio
 }  // namespace
 
 Tunnel ActionConfig::tunnel() const noexcept {
+  const TunnelView v = tunnel_view();
   Tunnel t;
-  t.teid = teid;
-  t.family = qfi & kIpv6 ? 6 : 4;
-  std::memcpy(t.local, local, 16);
-  std::memcpy(t.peer, peer, 16);
-  t.transport_route_domain = transport_route_domain & ~kPduUplink;
-  t.qfi = qfi & kQfi;
-  t.has_qfi = qfi & kHasQfi;
-  t.pdu_type = transport_route_domain & kPduUplink ? PduSessionType::kUplink : PduSessionType::kDownlink;
-  t.marking = marking;
+  t.teid = v.teid;
+  t.family = v.family;
+  std::memcpy(t.local, v.local, sizeof(t.local));
+  std::memcpy(t.peer, v.peer, sizeof(t.peer));
+  t.transport_route_domain = v.transport_route_domain;
+  t.qfi = v.qfi;
+  t.has_qfi = v.has_qfi;
+  t.pdu_type = v.pdu_type;
+  t.marking = v.marking;
   return t;
 }
 

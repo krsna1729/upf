@@ -237,7 +237,7 @@ class UpfAppliance : public Module {
   CommandResponse InitBuffer(const upf::pb::UpfApplianceArg &);
   void BufferTask(Context *, bess::PacketBatch *);
   void ReleaseBuffer();
-  bool Encap(bess::PacketRef, const upf::appliance::Tunnel &) const;
+  bool Encap(bess::PacketRef, const upf::appliance::TunnelView &) const;
   const upf::appliance::Interface *FindInterface(uint16_t ingress, uint16_t vlan,
       const bess::utils::Ethernet::Address &) const noexcept;
 

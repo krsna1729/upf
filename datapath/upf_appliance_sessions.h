@@ -88,6 +88,23 @@ namespace upf::appliance {
 
 using upf::datapath::Tunnel;
 
+// What the encap reads of a tunnel. The addresses stay where the entry has
+// them: a whole Tunnel built per packet is read back before its stores settle.
+struct TunnelView {
+  const uint8_t *local, *peer;
+  uint32_t teid, transport_route_domain;
+  uint16_t marking;
+  uint8_t family, qfi;
+  bool has_qfi;
+  PduSessionType pdu_type;
+};
+
+inline TunnelView ViewOf(const Tunnel &t) noexcept {
+  return {.local = t.local, .peer = t.peer, .teid = t.teid,
+          .transport_route_domain = t.transport_route_domain, .marking = t.marking,
+          .family = t.family, .qfi = t.qfi, .has_qfi = t.has_qfi, .pdu_type = t.pdu_type};
+}
+
 // One action of one session version: exactly one cache line, the FAR and its
 // tunnel together. IPv4 addresses sit in the last four bytes of local/peer.
 struct alignas(RTE_CACHE_LINE_SIZE) ActionConfig {
@@ -109,6 +126,16 @@ struct alignas(RTE_CACHE_LINE_SIZE) ActionConfig {
   uint8_t local[16]{}, peer[16]{};
 
   bool has_tunnel() const noexcept { return cell & kHasTunnel; }
+  TunnelView tunnel_view() const noexcept {
+    return {.local = local, .peer = peer, .teid = teid,
+            .transport_route_domain = transport_route_domain & ~kPduUplink,
+            .marking = marking,
+            .family = static_cast<uint8_t>(qfi & kIpv6 ? 6 : 4),
+            .qfi = static_cast<uint8_t>(qfi & kQfi),
+            .has_qfi = (qfi & kHasQfi) != 0,
+            .pdu_type = transport_route_domain & kPduUplink ? PduSessionType::kUplink
+                                                            : PduSessionType::kDownlink};
+  }
   Tunnel tunnel() const noexcept;
 };
 static_assert(sizeof(ActionConfig) == RTE_CACHE_LINE_SIZE);

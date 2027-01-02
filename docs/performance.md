@@ -5514,11 +5514,20 @@ directions) bought nothing:
 - The classifiers chose each field's copy width again for every packet.
 
 **What the rest buys.** Routing and neighbor resolution for the outer packet, TTL and
-hop-limit handling, two meter levels charged by IP length, rules keyed by F-TEID
+hop-limit handling, two meter levels, rules keyed by F-TEID
 context, QFI and route domain, the N6 interface check, and usage, rate and steering
 records.
 
-**Not covered.** Many sessions (tables larger than the cache), a NIC, and the fused
-targets with the fixes. Before them the fused graphs cost about 466 cycles per packet
-over both directions, against 504 for this graph in the same run, both with the uplink
-still stopped at its 1000 kbit/s meter.
+**The fused targets.** They repeated two of these costs: a copy of each F-TEID key,
+and the walk of the buffer chain before the first write. The session-major layout also
+built a whole tunnel record per downlink packet. All three are gone. Same host and
+method, on BESS `6b5a13cf`, 8 windows in 4 alternating passes, median cycles per packet:
+
+| Target, direction | before | after |
+|---|---:|---:|
+| appliance, uplink | 429 | 380 |
+| appliance, downlink | 518 | 497 |
+| session-major, uplink | 413 | 366 |
+| session-major, downlink | 549 | 498 |
+
+**Not covered.** Many sessions (tables larger than the cache) and a NIC.
