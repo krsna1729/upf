@@ -5565,8 +5565,8 @@ give the session graph the ingress of `deploy/upf.yaml`:
 | with the production ingress, downlink | 449 | 380 |
 
 **Many sessions.** 16,384 sessions, a random one per packet, so that the tables no longer
-fit the nearest caches. Same method. Before is BESS `a2fffde7` with UPF `73a94ca`; after
-has bess#252 to #255 (the appliance rows: to #254):
+fit the nearest caches. Same method. The graph rows compare BESS `a2fffde7` with bess#252
+to #255 and this graph; the appliance rows, UPF before and after #269 on one BESS:
 
 | Target, direction | before | after |
 |---|---:|---:|
@@ -5575,8 +5575,9 @@ has bess#252 to #255 (the appliance rows: to #254):
 | appliance, downlink | 683 | 665 |
 | session-major, downlink | 552 | 534 |
 
-**IPv4 and IPv6 tunnels in one burst** cost the fused targets two route lookups since
-they stopped parsing their own outer header. Two sessions, one of each, a random one per
-packet: 734 to 722 cycles in the appliance, 730 to 723 in session-major.
+**IPv4 and IPv6 tunnels in one burst.** Since the fused targets stopped parsing their own
+outer header (#269), such a burst takes two route lookups, one per family. It is not
+slower for it: two sessions, one of each, a random one per packet, cost 734 cycles before
+#269 and 722 after in the appliance, 730 and 723 in session-major.
 
 **Not covered.** A NIC. This host has none that DPDK drives.

@@ -160,17 +160,21 @@ modules:
   - name: replicate_n6_arp
     mclass: Replicate
     arg: {gates: [0, 1]}
-  # The resolver branches' metadata. vif_id names the Router interface ARP and
-  # ND arrive on, with its domain: vif_n6 writes neither on its default gate,
-  # where broadcast ARP leaves. tunnel_id: these frames reach rt (and so, in the
-  # graph, enc) without passing atsss; rt consumes them, but enc's required
-  # tunnel_id read needs a writer on every path into it.
-  - name: tag_nbr_n6
+  # vif_n6 writes vif_id and route_domain on an interface's gates, not on its
+  # default gate, where broadcast ARP leaves. rt's resolver reads both.
+  - name: tag_bcast_n6
     mclass: SetMetadata
     arg:
       attrs:
         - {name: vif_id, size: 4, value_int: 1}
         - {name: route_domain, size: 4, value_int: 0}
+  # ARP and ND reach rt (and so, in the graph, enc) without passing atsss. rt
+  # consumes them, but enc's required tunnel_id read needs a writer on every
+  # path into it.
+  - name: tag_nbr_n6
+    mclass: SetMetadata
+    arg:
+      attrs:
         - {name: tunnel_id, size: 4, value_int: 0}
   # The ARP responder: it answers for the addresses its "entries" resource
   # holds -- the interface's own (below) and one entry per session per UE
@@ -191,7 +195,8 @@ modules:
     arg:
       default_gate: 0
       interfaces:
-        # The N6 identity: hop 1's source MAC, the pool gateway, and domain 0.
+        # The N6 identity: hop 1's source MAC and domain 0. No ip_addr:
+        # arp_n6 answers for the address.
         - {id: 1, vlan: 0, mac_addr: "02:00:00:00:06:01", ipv6_addr: "2001:db8:6::1", route_domain: 0, gate: 1, neighbor_gate: 2}
   - name: sink_other
     mclass: Sink
@@ -488,7 +493,8 @@ connections:
   - {upstream: vif_n6, downstream: n6_nbr_sort, ogate: 2}
   - {upstream: n6_nbr_sort, downstream: replicate_n6_arp}
   - {upstream: n6_nbr_sort, downstream: n6_nd_type, ogate: 1}
-  - {upstream: vif_n6, downstream: l2_sort}
+  - {upstream: vif_n6, downstream: tag_bcast_n6}
+  - {upstream: tag_bcast_n6, downstream: l2_sort}
   - {upstream: l2_sort, downstream: replicate_n6_arp}
   - {upstream: replicate_n6_arp, downstream: tag_nbr_n6}
   - {upstream: tag_nbr_n6, downstream: rt}

@@ -413,9 +413,10 @@ The PDR rule result writes the ActionId, meter IDs, next hop, and route domain
 into metadata. The Meter and Router read those values; the packet path does not
 chase the PFCP resource graph.
 
-Each Vif interface sends its ARP and ND frames, and the Vif's own answers, to a
-`neighbor_gate` of their own (BESS D-236). The tables that tell an answer from a
-peer's reply sit behind that gate, so no table reads a user packet's EtherType.
+In `deploy/upf.yaml` each Vif interface sends its ARP and ND frames, and the Vif's
+own answers, to a `neighbor_gate` of their own (BESS D-236). The tables that tell an
+answer from a peer's reply sit behind that gate, so no table on the traffic reads the
+EtherType. `deploy/iface-path.yaml` and `deploy/veth-port.yaml` still sort it in tables.
 
 
 ### Downlink
@@ -769,8 +770,9 @@ and retirement invariant.
   own, `core/modules/arp_responder.cc`): the opcode flips, the Ethernet
   addresses swap, the requester's hardware address and address become the
   reply's target, and the entry's become its sender. ARP replies, unknown ARP
-  requests, and other packet types are dropped; the module sits before the Vif
-  on N6 ingress, not on an ARP-only branch.
+  requests, and other packet types are dropped; the module sits on
+  the ARP branch behind the N6 Vif, off the traffic. That Vif must have no
+  `ip_addr`, or it answers first and its reply goes to this module, not the port.
 * **The entries** are the deployment's own address (one resource line in the
   graph) and one per live session per UE address, written and erased in the
   session's own transaction (`internal/session/arp.go`), so a refused message
@@ -1229,7 +1231,7 @@ The UPF's N3, N6 and N9 reference points can share a port. `Vif`
 sends it through that interface's output gate. It writes `route_domain` and
 `vif_id`, which the Router reads by default to associate ARP/ND traffic with
 its interface. `deploy/upf.yaml` uses a separate N6 Vif, with `arp_n6`
-before it to answer for the UPF and subscriber addresses; the N3/N9 Vif feeds
+on its ARP branch to answer for the UPF and subscriber addresses; the N3/N9 Vif feeds
 endpoint tags and the GTP-U path. `deploy/veth-port.yaml` uses one Vif for its
 three logical interfaces.
 

@@ -629,8 +629,8 @@ Two gaps this arm exposed; the first is closed:
    `GenericDecap`+`GenericEncap` gap-filler is deleted from `ci/interop/graph.py`;
    what the renderer still does is translate the graph's addresses to this rig's
    veths -- the hop's MACs, and the N6 interface's own (the `vif_n6`
-   `deploy/upf.yaml` now has, which matches the rig's data network and answers
-   for its gateway address; the rig's permanent neighbour means no ARP is
+   `deploy/upf.yaml` now has, which matches the rig's data network; `arp_n6`
+   answers for its gateway address; the rig's permanent neighbour means no ARP is
    exchanged). The deployed behaviour has a lane of its own: `ci/session-path.sh`
    byte-checks the addresses in the frame that left `dump_n6`.
 2. **Finding 20** (above): the URR windows, not the packets.

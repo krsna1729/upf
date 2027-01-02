@@ -388,6 +388,9 @@ func matchFields(attrs ...map[string]any) []map[string]any {
 	}, attrs...)
 }
 
+// neighborGate + an attachment's Vif gate is its neighbor gate.
+const neighborGate = 100
+
 // graphFor is the production path with the layout's ports in front. Per
 // attachment: the Vif's gate (or, on a direct layout, the port's destination
 // MAC) feeds a tag that writes the attachment's metadata. IPv4 goes on to
@@ -398,9 +401,6 @@ func matchFields(attrs ...map[string]any) []map[string]any {
 // observation points, each a pass-through for traffic that is classified
 // right. Out of the graph, every Router gate that serves an attachment goes
 // to that attachment's port, through a VLANPush when the attachment is tagged.
-// neighborGate + an attachment's Vif gate is its neighbor gate.
-const neighborGate = 100
-
 func graphFor(cfg layout, eps []endpoint, p plan, ifaces []string) (map[string]any, error) {
 	if len(ifaces) < len(cfg.groups) {
 		return nil, fmt.Errorf("layout requires %d PMD interfaces, got %d", len(cfg.groups), len(ifaces))
